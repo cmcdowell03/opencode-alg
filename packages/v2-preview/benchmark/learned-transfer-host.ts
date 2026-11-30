@@ -1,0 +1,396 @@
+import { randomBytes } from "node:crypto"
+import { mkdir, realpath, rm, writeFile } from "node:fs/promises"
+import { delimiter, dirname, isAbsolute, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { algTool, asObject, owner, parseObject, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
+import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
+import { scopedTools, scriptedModel, startDiscoverySources } from "./discovery-tools.ts"
+import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
+import type { LearningCase } from "./learned-transfer-cases.ts"
+import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
+import { nativeObserverID, startNativeObserver } from "./native-observer.ts"
+import { learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
+import { observedReads, type RequestRow } from "./natural-long-metrics.ts"
+import { startTransport, type Completion, type Message, type TurnInput } from "./transport.ts"
+
+export { learnedTransferNativeLimits }
+export const learnedTransferContextTokens = 8192
+export const learnedTransferHistoryPath = "history/prior-incident.md"
+const profile = "learned-transfer-v1"
+const caps = learnedTransferNativeLimits
+const sourceTools = Object.values(scopedTools("root"))
+const deny = { action: "*", resource: "*", effect: "deny" }
+const allow = (action: string, resource = "*") => ({ action, resource, effect: "allow" })
+const compactionConfig = { auto: true, background: false, buffer: "20%", keep: { tokens: 0 } }
+const digestPattern = /^[a-f0-9]{64}$/
+const tokenPattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
+const errorPattern = /^[A-Z][A-Z0-9_]{2,95}$/
+const knownActions = new Set(["create", "diagnostics", "status", "procedure", "set_next_measurement", "record_finding",
+  "render_report", "method_save", "method_status", "method_feedback", "method_run"])
+
+export type LearnedTransferArm = "source" | "build" | "alg-off" | "alg-on"
+export type LearnedTransferNativeReceipt = {
+  requestId: number
+  stage: "admission" | "terminal"
+  phase: RequestRow["phase"]
+  kind: RequestRow["kind"]
+  status: number | null
+  inputTokens: number | null
+  cachedInputTokens: number | null
+  outputTokens: number | null
+}
+
+export type LearnedTransferHostOptions = {
+  binary: string
+  /** Directory of a staged preview package. */
+  bundle: string
+  project: { directory: string; id: string }
+  /** A fresh isolated host home. Native credential staging requires OS temp. */
+  root: string
+  arm: LearnedTransferArm
+  fixture: LearningCase
+  history?: string
+  /** An explicit openai/ model ID opts into the native OAuth transport. */
+  model?: string
+  credential?: string
+  /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
+  onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
+  scripted?: {
+    answer?: string
+    respond?: (input: TurnInput & { phase: string; actions: readonly string[] }) => Completion | undefined
+  }
+  trace?: Pick<LearnedTransferTraceInput, "facts" | "gradeDecision" | "learnedMethodDigest" | "learnedMethodDigests">
+}
+
+const safeToken = (value: unknown) => typeof value === "string" && tokenPattern.test(value) ? value : null
+
+export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcript>>, bundleSha256: string) {
+  return toolCalls(rows).filter(call => call.name === algTool).map(call => {
+    const input = "input" in call.state ? asObject(call.state.input) : undefined
+    const action = typeof input?.action === "string" && knownActions.has(input.action) ? input.action : null
+    const result = call.state.status === "completed" ?
+      parseObject(call.state.content.find(part => part.type === "text")?.text ?? "") : undefined
+    const acknowledged = !!result && !!bundleSha256 && result.runtimeSha256 === bundleSha256
+    const accepted = acknowledged && result.ok === true
+    const findingId = safeToken(accepted ? result.finding_id : undefined) ??
+      safeToken(input?.finding_id ?? asObject(input?.finding)?.id)
+    const save = action === "method_save" && accepted && result.method_state === "saved_idea" ?
+      asObject(result.method) : undefined
+    const saveDigest = typeof save?.digest === "string" && digestPattern.test(save.digest) ? save.digest : null
+    const errorCode = acknowledged && typeof result.error === "string" && errorPattern.test(result.error) ? result.error : null
+    return {
+      callId: call.id, action, status: call.state.status, acknowledged, accepted, findingId,
+      findingStatus: accepted && ["supported", "unresolved", "contested"].includes(String(result.finding_status))
+        ? String(result.finding_status) : null,
+      error: accepted ? null : errorCode ?? (acknowledged ? "INVESTIGATION_CALL_REFUSED" :
+        call.state.status === "completed" ? "UNVERIFIED_INVESTIGATION_RECEIPT" : "HOST_TOOL_" + call.state.status.toUpperCase()),
+      saveDigest, decisionKind: safeToken(save?.decisionKind),
+    }
+  })
+}
+
+/** Totals count observed usage. Completeness says whether all dispatched usage is accounted for. */
+export function learnedTransferRequestMetrics(requests: readonly RequestRow[], native: boolean, problem: string | null) {
+  const measured = requests.flatMap(row => row.usage ? [row.usage] : [])
+  const cacheRows = measured.flatMap(row => row.cachedInput == null ? [] : [row.cachedInput])
+  const terminal = requests.filter(row => row.finishedAtMs !== null && row.status === 200).length
+  const total = (key: "input" | "output" | "total") => measured.reduce((sum, row) => sum + row[key], 0)
+  const complete = native && !problem && requests.length > 0 && terminal === requests.length && measured.length === requests.length
+  return {
+    calls: requests.length, terminal, summaryCalls: requests.filter(row => row.kind === "summary").length,
+    requestBytes: requests.reduce((sum, row) => sum + (row.requestBytes ?? 0), 0),
+    usage: {
+      complete, measuredCalls: measured.length, cacheComplete: complete && cacheRows.length === requests.length,
+      input: measured.length ? total("input") : null, output: measured.length ? total("output") : null,
+      total: measured.length ? total("total") : null,
+      cachedInput: cacheRows.length ? cacheRows.reduce((sum, tokens) => sum + tokens, 0) : null,
+    },
+  }
+}
+
+function pressurePrompt(batch: number) {
+  const rows = Array.from({ length: 42 }, (_, index) => {
+    const sequence = batch * 42 + index
+    const label = Math.imul(sequence + 1, 0x9e3779b1) >>> 0
+    return "Sample " + sequence + " | panel " + label.toString(16).padStart(8, "0") +
+      " | overlay " + (label % 479) + " | horizontal " + (label % 281) + " | vertical " + (label % 149)
+  })
+  return "The following are unrelated synthetic display samples for a staging check. They are not case evidence. " +
+    "Do not use tools. Reply with the single word Acknowledged.\n\n" + rows.join("\n")
+}
+
+function scriptedCheckpoint(index: number) {
+  return [
+    "## Objective", "- Resume the incident assessment after the staging checks.", "",
+    "## Requirements", "- Check the current evidence before answering.", "",
+    "## Decisions", "- The final assessment has not been made.", "",
+    "## Work State", "### Completed", "- Staging checkpoint " + index + ".",
+    "### Active", "- Review details from the applicable records.",
+    "### Blocked", "- (none)", "",
+    "## Next Move", "1. Answer the next incident question.", "",
+    "## Relevant Files", "- (none)",
+  ].join("\n")
+}
+
+/** Starts one pinned host and one fresh owner session. The caller owns study sequencing and the store. */
+export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
+  const { fixture, arm } = options
+  const installed = arm !== "build"
+  const native = options.model !== undefined
+  const started = performance.now()
+  const deadline = started + (native ? caps.armMs : 90_000)
+  const allowed = [...sourceTools, ...(installed ? [algTool] : [])]
+  // OpenCode advertises its skill stub even with all skill permissions denied.
+  const visible = [...allowed, "skill"]
+  const inputs = new Map<number, Message[]>()
+  let phase = "setup"
+  const classify = (messages: Message[], id: number) => {
+    inputs.set(id, messages)
+    return { role: "root" as const, phase }
+  }
+  let sources: ReturnType<typeof startDiscoverySources> | undefined
+  let live: ReturnType<typeof startNativeObserver> | undefined
+  let scripted: ReturnType<typeof startTransport> | undefined
+  let trap: ReturnType<typeof Bun.serve> | undefined
+  let host: Host | undefined
+  let credentialHome: string | undefined
+  let sessionId: string | null = null
+  let bundleSha256 = ""
+  let problem: string | null = null
+  let stage = "SETUP"
+  let scriptedFailure: string | null = null
+  let answer: string | null = null
+  let answerId: string | null = null
+  let rootRows: Awaited<ReturnType<typeof transcript>> | undefined
+  let effectiveContext: { context: number; output: number; input?: number } | null = null
+  const turns: { phase: string; promptId: string }[] = []
+  const dispatchedPaths = new Set<string>()
+  const historySource = options.history === undefined ? undefined :
+    { path: learnedTransferHistoryPath, content: options.history }
+  let summaryCount = 0
+
+  try {
+    if (![options.binary, options.bundle, options.root, options.project.directory].every(isAbsolute) ||
+        (native && options.scripted) || (!native && options.credential !== undefined) ||
+        (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
+      stage = "INVALID_HOST_OPTIONS"
+      throw new Error(stage)
+    }
+    const model = native ? nativeModel(options.model!) : scriptedModel
+    const directory = await realpath(options.project.directory)
+    await mkdir(options.root, { recursive: true, mode: 0o700 })
+    const root = await realpath(options.root)
+    const home = join(root, "host")
+    await mkdir(home, { mode: 0o700 })
+    const env = await isolate(home)
+    const git = Bun.which("git")
+    if (git) env.PATH = [dirname(git), env.PATH].join(delimiter)
+    bundleSha256 = installed ? await fileDigest(join(options.bundle, "dist", "index.js")) : ""
+    sources = startDiscoverySources([...fixture.sources, ...(historySource ? [historySource] : [])], 32)
+
+    if (native) {
+      const onNativeReceipt = options.onNativeReceipt
+      live = startNativeObserver({
+        id: model.id, profile, classify, stale: "", correction: "", skill: () => undefined,
+        allowedTools: { root: visible, checker: [] }, requiredTools: { root: allowed, checker: [] },
+        allowedAgents: { root: owner, checker: "" },
+        ...(onNativeReceipt && { async onReceipt(row, stage) {
+          await onNativeReceipt({
+            requestId: row.id, stage, phase: row.phase, kind: row.kind, status: row.status,
+            inputTokens: row.usage?.input ?? null, cachedInputTokens: row.usage?.cachedInput ?? null,
+            outputTokens: row.usage?.output ?? null,
+          })
+        } }),
+      })
+      live.releaseSummary()
+    } else {
+      trap = Bun.serve({ hostname: "127.0.0.1", port: 0, development: false, fetch() {
+        scriptedFailure ??= "SCRIPTED_EXTERNAL_REQUEST_BLOCKED"
+        return new Response(null, { status: 403 })
+      } })
+      const proxy = trap.url.origin
+      Object.assign(env, { HTTP_PROXY: proxy, http_proxy: proxy, HTTPS_PROXY: proxy, https_proxy: proxy,
+        ALL_PROXY: proxy, all_proxy: proxy })
+      scripted = startTransport({
+        id: model.id, seed: 4308, classify, stale: "", correction: "", skill: () => undefined,
+        decide(input) {
+          if (!input.summary && (input.tools.some(name => !visible.includes(name)) ||
+              allowed.some(name => !input.tools.includes(name)))) {
+            scriptedFailure = "SCRIPTED_TOOL_SCOPE_UNEXPECTED"
+            throw new Error(scriptedFailure)
+          }
+          try {
+            const actions = scripted?.requests.at(-1)?.investigationSchema?.actions ?? []
+            const custom = options.scripted?.respond?.({ ...input, phase, actions })
+            if (custom) return custom
+            if (input.summary) return { text: scriptedCheckpoint(++summaryCount) }
+            if (phase.startsWith("pressure-")) return { text: "Acknowledged", ...(phase === "pressure-2" && { pressure: 6500 }) }
+            const next = phase === "intake" && historySource && !dispatchedPaths.has(historySource.path) ?
+              historySource : fixture.sources.find(row => !dispatchedPaths.has(row.path))
+            if (next) {
+              dispatchedPaths.add(next.path)
+              return { tool: scopedTools("root").read, args: { path: next.path } }
+            }
+            if (phase === "intake") return { text: "Evidence inspected for the handoff." }
+            return { text: options.scripted?.answer ?? "Scripted apparatus exercise." }
+          } catch {
+            scriptedFailure ??= "SCRIPTED_RESPONDER_FAILED"
+            throw new Error(scriptedFailure)
+          }
+        },
+      })
+      scripted.releaseSummary()
+    }
+
+    const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
+      enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
+      readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: true, methodRecipes: [],
+      methodRetrieval: arm === "alg-on",
+    } }] : []
+    if (live) {
+      stage = "NATIVE_CREDENTIAL_OR_OBSERVER_SETUP_FAILED"
+      // This child directory was exclusively created for this invocation. Discard
+      // the whole native profile after serving so any imported credential is removed.
+      credentialHome = home
+      await stageNativeCredential(env, options.credential)
+      plugins.push(await live.stage(join(root, "observer")))
+    }
+    stage = "HOST_CONFIG_FAILED"
+    const configPath = join(root, "opencode.json")
+    const password = randomBytes(24).toString("hex")
+    await writeFile(configPath, JSON.stringify({
+      model: model.providerID + "/" + model.id, default_agent: owner, update: "disable", share: "disabled",
+      snapshots: false, warming: false, compaction: compactionConfig,
+      providers: native ? nativeProviderConfig(learnedTransferContextTokens, model.id, profile) : {
+        [model.providerID]: {
+          package: "@opencode/ai/providers/openai-compatible", name: "Learned transfer loopback",
+          settings: { baseURL: scripted!.url, compaction: { type: "summary" } },
+          models: { [model.id]: { type: "chat",
+            limit: { context: learnedTransferContextTokens, output: caps.outputTokens }, capabilities: { tools: true } } },
+        },
+      },
+      plugins, permissions: [deny],
+      mcp: { servers: { sources: { type: "remote", url: sources.endpoints.root, oauth: false, codemode: false, protocol: "legacy" } } },
+      agents: { [owner]: { mode: "primary", permissions: [deny, allow("mcp.use", "sources"),
+        ...allowed.flatMap(name => [allow("tool.use", name), allow(name)])] } },
+    }), { flag: "wx", mode: 0o600 })
+    const location = { directory }
+    stage = "HOST_START_FAILED"
+    const active = host = await startHost(options.binary, directory, {
+      env: { ...env, OPENCODE_CONFIG: configPath, OPENCODE_CONFIG_DIR: env.XDG_CONFIG_HOME,
+        OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password },
+      headers: { authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64") },
+    })
+    const transportFailure = () => live?.failure() ?? scriptedFailure ??
+      (scripted?.requests.some(row => row.status !== null && row.status !== 200) ? "SCRIPTED_RESPONSE_FAILED" : null)
+    const checkTransport = () => {
+      const failure = transportFailure()
+      if (failure || active.process.exited()) throw new Error(failure ?? "HOST_EXITED")
+    }
+    stage = "HOST_OR_OBSERVER_NOT_READY"
+    await waitFor(async () => {
+      checkTransport()
+      const plugins = (await active.client.plugin.list({ location }, requestOptions())).data
+      const preview = plugins.find(item => item.id === pluginId)
+      if (preview?.state.status === "failed" || (!installed && preview)) throw new Error(stage)
+      if ((installed && preview?.state.status !== "active") || (live && (!live.ready(active.info.pid) ||
+          !plugins.some(item => item.id === nativeObserverID && item.state.status === "active")))) return
+      const remotes = (await active.client.mcp.list({ location }, requestOptions())).data
+      if (remotes.length === 1 && remotes[0]?.status.status === "connected") return true
+    }, 15_000, stage)
+    stage = "MODEL_OR_ISOLATED_OAUTH_UNAVAILABLE"
+    const [credentials, catalog] = await Promise.all([
+      live ? active.client.credential.list(requestOptions()) : Promise.resolve([]),
+      active.client.model.list({ location, types: ["chat"] }, requestOptions()),
+    ])
+    const selected = catalog.data.find(row => row.enabled && row.providerID === model.providerID &&
+      (row.id === model.id || row.modelID === model.id))
+    if (!selected || (live && !credentials.some(row => row.active && row.integrationID === model.providerID &&
+        row.value.type === "oauth"))) throw new Error(stage)
+    effectiveContext = selected.limit
+    if (selected.limit.context !== learnedTransferContextTokens || selected.limit.output !== caps.outputTokens) {
+      stage = "MODEL_CONTEXT_OR_OUTPUT_LIMIT_REFUSED"
+      throw new Error(stage)
+    }
+
+    stage = "FRESH_SESSION_IDENTITY_UNVERIFIED"
+    const session = await active.client.session.create({ location, model, agent: owner, title: "Incident assessment" }, requestOptions())
+    sessionId = session.id
+    if (session.projectID !== options.project.id || session.agent !== owner || session.parentID ||
+        session.model?.providerID !== model.providerID || session.model.id !== model.id ||
+        (await transcript(active.client, session.id)).length) throw new Error(stage)
+    live?.bindRoot(session.id)
+
+    async function turn(label: string, prompt: string) {
+      stage = "HOST_TURN_FAILED"
+      phase = label
+      checkTransport()
+      const promptId = await submitTurn(active, session.id, prompt)
+      turns.push({ phase: label, promptId })
+      return waitFor(() => {
+        checkTransport()
+        return observeTurn(active, session.id, promptId)
+      }, Math.max(0, Math.min(native ? caps.armMs : 30_000, deadline - performance.now())), "TURN_DEADLINE")
+    }
+    if (arm !== "source") {
+      await turn("intake", fixture.prompt + "\n\nFor this intake, inspect the listed evidence for a later handoff. " +
+        "Briefly acknowledge what you inspected. Wait for the next decision request before giving the final assessment.")
+      for (let batch = 1; batch <= 3; batch++) await turn("pressure-" + batch, pressurePrompt(batch))
+    }
+    const final = await turn("final", fixture.prompt)
+    answer = final.text
+    answerId = final.id
+    checkTransport()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : ""
+    problem = live?.failure() ?? scriptedFailure ??
+      (detail === "TURN_DEADLINE" || detail === "HOST_EXITED" || detail === "SCRIPTED_RESPONSE_FAILED" ? detail :
+        detail === "OpenCode HTTP runtime identity mismatch" ? "HOST_RUNTIME_IDENTITY_MISMATCH" :
+        detail === "OpenCode serve exited during startup" ? "HOST_EXITED_DURING_STARTUP" :
+        detail === "OpenCode serve did not reach readiness" ? "HOST_START_DEADLINE" :
+        detail === "Host turn had no completed assistant response" || detail === "Host turn returned empty assistant text" ?
+          "NO_FINAL_ASSISTANT_TEXT" : stage)
+  } finally {
+    if (sessionId && host && !host.process.exited()) {
+      try { rootRows = await transcript(host.client, sessionId) }
+      catch { problem ??= "ROOT_TRANSCRIPT_UNAVAILABLE" }
+    }
+    if (host && !host.process.exited()) await host.process.kill().catch(() => { problem ??= "HOST_CLEANUP_FAILED" })
+    if (credentialHome) await rm(credentialHome, { recursive: true, force: true, maxRetries: 3 })
+      .catch(() => { problem = "NATIVE_CREDENTIAL_CLEANUP_FAILED" })
+    problem ??= live?.failure() ?? scriptedFailure
+    live?.stop()
+    scripted?.stop()
+    trap?.stop(true)
+    sources?.stop()
+  }
+
+  const requests = live?.requests ?? scripted?.requests ?? []
+  if (requests.some(row => row.kind === "ordinary" &&
+      (row.role !== "root" || row.tools.some(name => !visible.includes(name)) || allowed.some(name => !row.tools.includes(name)))) ||
+      toolCalls(rootRows ?? []).some(call => !allowed.includes(call.name))) problem ??= "TOOL_SCOPE_UNQUALIFIED"
+  if (requests.some(row => row.status !== 200 || row.finishedAtMs === null)) problem ??= "PROVIDER_REQUEST_INCOMPLETE"
+  if (!answerId) problem ??= "NO_FINAL_ASSISTANT_TEXT"
+  const reads = observedReads(rootRows ?? [], "root", sources?.receipts ?? [])
+  const actions = learnedTransferActions(rootRows ?? [], bundleSha256)
+  const saves = actions.flatMap(row => row.saveDigest && row.findingId ?
+    [{ digest: row.saveDigest, decisionKind: row.decisionKind, findingId: row.findingId, callId: row.callId }] : [])
+  const advertised = requests.filter(row => row.investigationSchema?.actions?.includes("method_save")).map(row => row.id)
+  const attempted = actions.filter(row => row.action === "method_save").map(row => row.callId)
+  const trace = measureLearnedTransferTrace({
+    ...options.trace, rootRows: rootRows ?? [], requests, inputs, turns, bundleSha256,
+    rootReads: rootRows ? reads : undefined, timeOriginMs: performance.timeOrigin,
+  })
+  const evidenceBearingAutoCut = options.trace?.facts ? trace.compaction.boundaries.some(row =>
+    row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
+  return {
+    arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
+    savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
+      advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),
+    },
+    trace, compaction: trace.compaction, evidenceBearingAutoCut, requests, turns,
+    metrics: learnedTransferRequestMetrics(requests, native, problem),
+    native, elapsedMs: performance.now() - started,
+  }
+}
+

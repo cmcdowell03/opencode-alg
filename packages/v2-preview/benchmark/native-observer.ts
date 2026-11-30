@@ -168,15 +168,18 @@ export function startNativeObserver(options: {
           if (problem) return fail(problem)
           const role = input.sessionID === root ? "root" : input.sessionID === checker ? "checker" : "other"
           if (role === "other") return fail("NATIVE_UNBOUND_SESSION")
-          if (options.allowedAgents && input.agent !== options.allowedAgents[role])
+          if (options.allowedAgents && !(options.profile === "learned-transfer-v1" && input.kind === "compaction") &&
+              input.agent !== options.allowedAgents[role])
             return fail("NATIVE_AGENT_IDENTITY_MISMATCH")
           if (options.profile === "discovery-v1" && input.kind !== "primary") return fail("NATIVE_DISCOVERY_NONPRIMARY_BLOCKED")
-          if (options.profile === "handoff-v1" && input.kind !== "primary" && input.kind !== "compaction")
+          if ((options.profile === "handoff-v1" || options.profile === "learned-transfer-v1") &&
+              input.kind !== "primary" && input.kind !== "compaction")
             return fail("NATIVE_HANDOFF_GENERATION_KIND_BLOCKED")
           if (input.kind === "compaction" && role !== "root") return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
           const allowedTools = options.allowedTools?.[role]
+          const requireTools = options.profile !== "learned-transfer-v1" || input.kind === "primary"
           if ((allowedTools && input.tools.some(tool => !allowedTools.includes(tool))) ||
-              options.requiredTools?.[role].some(tool => !input.tools.includes(tool)))
+              (requireTools && options.requiredTools?.[role].some(tool => !input.tools.includes(tool))))
             return fail("NATIVE_TOOL_SCOPE_UNEXPECTED")
           if (requests.length >= limits.calls) return fail("NATIVE_PROVIDER_CALL_BUDGET")
           if (outputTokens + (outstanding + 1) * limits.outputTokens > limits.armOutputTokens)
@@ -354,7 +357,7 @@ async function setup(ctx: Plugin.Context) {
   if (ctx.app.version !== "2.3.2" || typeof control !== "string" ||
       !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(control) || typeof key !== "string" ||
       !/^[a-f0-9]{48}$/.test(key) || typeof id !== "string" ||
-      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1"))
+      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1" && profile !== "learned-transfer-v1"))
     throw new Error("NATIVE_OBSERVER_OPTIONS_INVALID")
   nativeModel("openai/" + id)
 

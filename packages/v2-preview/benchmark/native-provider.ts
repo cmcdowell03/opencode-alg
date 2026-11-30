@@ -29,8 +29,20 @@ export const discoveryNativeLimits = {
   armMs: 20 * 60_000,
 } as const
 
-export type NativeProfile = "discovery-v1" | "handoff-v1"
-export const limitsFor = (profile?: NativeProfile) => profile ? discoveryNativeLimits : nativeLimits
+export const learnedTransferNativeLimits = {
+  ...discoveryNativeLimits,
+  calls: 16,
+  armRequestBytes: 2 * 1024 * 1024,
+  armResponseBytes: 4 * 1024 * 1024,
+  outputTokens: 2048,
+  armOutputTokens: 10_000,
+  requestMs: 60_000,
+  armMs: 300_000,
+} as const
+
+export type NativeProfile = "discovery-v1" | "handoff-v1" | "learned-transfer-v1"
+export const limitsFor = (profile?: NativeProfile) => profile === "learned-transfer-v1" ? learnedTransferNativeLimits :
+  profile ? discoveryNativeLimits : nativeLimits
 
 export function nativeModel(value: string) {
   const id = /^openai\/([a-z0-9][a-z0-9._-]{0,95})$/i.exec(value)?.[1]

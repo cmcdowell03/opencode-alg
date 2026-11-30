@@ -128,6 +128,11 @@ method delivery in Build and both ALG arms. The second exercises execution
 of a pinned mapping under a fresh owner session. The reports distinguish
 scripted behavior from live-model performance.
 
+The [live method-transfer pilot](benchmark/learned-transfer.md) tests whether
+an owner spontaneously saves a useful method during ordinary work. Its three
+held-out incidents compare Build and both retrieval settings after automatic
+compaction, with independent checks on the decision and its cited evidence.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 
