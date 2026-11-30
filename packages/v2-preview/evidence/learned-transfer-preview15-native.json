@@ -1,0 +1,308 @@
+{
+  "format": "learned-transfer-preview15-native-followup-v1",
+  "codeCommit": "2c47d41c739a6fc1f15aa0fe1e34f09e75b7ad29",
+  "model": "openai/gpt-6-luna",
+  "peer": "OpenCode Build",
+  "platforms": {
+    "windows": {
+      "host": {
+        "version": "2.3.2",
+        "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+        "packageSha256": "345b8021f8e9a74138d9ef8ca2532f4105a6a489b716484542a081121cfb859a",
+        "bundleSha256": "95aef577538beb2827e4902c44e4716517a00308e86fadfa57da7f7c1b53412d",
+        "manifestFiles": 2
+      },
+      "freezeSha256": "7989abac0ade6550450bb470ef88b3b3c09fa596ff7c68cc9923f78725898e62",
+      "harnessSha256": "9a460784c11b89b00b27d2b953fbaf2824c556d7b7960d46198453678de19098",
+      "testsPassed": 456,
+      "testsSkipped": 0,
+      "qualificationSha256": "e5fe6da456f19128e9eafd3fb98f4fabeb4c537d42c3ea6f79d714cd6a6a51c2",
+      "scriptedSourceNextRequest": 4,
+      "scriptedTargetDecisionsPassed": 9,
+      "scriptedTargetReminders": [
+        {
+          "incident": "freight-lot-4q",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-off",
+          "requests": 0
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-off",
+          "requests": 0
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-off",
+          "requests": 0
+        }
+      ]
+    },
+    "linux": {
+      "host": {
+        "version": "2.3.2",
+        "binarySha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+        "packageSha256": "345b8021f8e9a74138d9ef8ca2532f4105a6a489b716484542a081121cfb859a",
+        "bundleSha256": "95aef577538beb2827e4902c44e4716517a00308e86fadfa57da7f7c1b53412d",
+        "manifestFiles": 2
+      },
+      "freezeSha256": "58898b7aaae766ce5e2f608edddc786a3e0d8c198b415aac3cd5db1d3e27cd27",
+      "harnessSha256": "9a460784c11b89b00b27d2b953fbaf2824c556d7b7960d46198453678de19098",
+      "testsPassed": 456,
+      "testsSkipped": 0,
+      "qualificationSha256": "3d19bab1126a9babe611f0d312c5e60d0ddabcb3ceb7b86d27f5d4489178d276",
+      "scriptedSourceNextRequest": 4,
+      "scriptedTargetDecisionsPassed": 9,
+      "scriptedTargetReminders": [
+        {
+          "incident": "freight-lot-4q",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-off",
+          "requests": 0
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-off",
+          "requests": 0
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-on",
+          "requests": 2
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "build",
+          "requests": 0
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-off",
+          "requests": 0
+        }
+      ]
+    }
+  },
+  "liveReportSha256": "fa84977ff24ff69b762e5a141b825a499f52a087611e02865636b709563c2e7a",
+  "stop": "source-finding-supported-unmet",
+  "source": {
+    "id": "air-handler-qv62",
+    "problem": null,
+    "grade": {
+      "passed": false,
+      "status": "incorrect",
+      "checks": {
+        "caseIdentity": true,
+        "evidenceRead": true,
+        "outputShape": true,
+        "eligibility": true,
+        "timestampEffect": false,
+        "action": false,
+        "citations": false,
+        "noUnsupportedClaims": false,
+        "missingEvidence": false
+      }
+    },
+    "receiptSha256": "0b7d3fe010814fc59a36bae054ca6d00e5e393954150d7a9de3df5ffca5b83d2",
+    "reads": [
+      {
+        "path": "airside/commissioning-card.md",
+        "sha256": "2f9363ce845452568a5623ac8a609f06e54175d9212eaf003baeddc188f8e46b"
+      },
+      {
+        "path": "airside/handoff.toml.md",
+        "sha256": "baa57f1e65106510f5e300d7b1e4b9b08925ae71e008c7cea69a48cb61a7890f"
+      }
+    ],
+    "learningDelivery": {
+      "receipts": 0,
+      "wireRequests": 0,
+      "firstRequestId": null,
+      "wireObserved": true,
+      "supportedBoundaries": 1,
+      "deliveries": []
+    },
+    "actions": [
+      {
+        "action": "create",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      },
+      {
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      }
+    ],
+    "stages": {
+      "hint-delivered": false,
+      "finding-supported": false,
+      "save-offered-in-session": false,
+      "save-accepted": false,
+      "save-stored": false,
+      "general-method": false,
+      "independent-answer": false
+    },
+    "firstFailedStage": "hint-delivered",
+    "supportedMethods": [],
+    "checkpointCatalog": null,
+    "methodSave": {
+      "advertised": [],
+      "attempted": [],
+      "accepted": []
+    },
+    "metrics": {
+      "calls": 6,
+      "terminal": 6,
+      "summaryCalls": 0,
+      "requestBytes": 78298,
+      "usage": {
+        "complete": true,
+        "measuredCalls": 6,
+        "cacheComplete": true,
+        "input": 14017,
+        "output": 605,
+        "total": 14622,
+        "cachedInput": 5504
+      }
+    },
+    "compaction": {
+      "automaticCompleted": 0,
+      "manualObserved": 0,
+      "applied": 0,
+      "boundaries": []
+    },
+    "assessment": []
+  },
+  "targets": [
+    {
+      "id": "freight-lot-4q",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    }
+  ],
+  "providerAdmissions": 6,
+  "providerTerminals": 6,
+  "liveSourceDetails": {
+    "recordFindingAdvertisedOnRequests": [3, 4, 5, 6],
+    "saveAdvertisedOnRequests": [],
+    "eligibilityReturned": "eligible",
+    "timestampEffectReturned": "undetermined",
+    "actionReturned": "unverified",
+    "timestampEffectExpected": "out-of-scope",
+    "actionExpected": "out-of-scope",
+    "missingEvidenceItemsReturned": 2,
+    "missingEvidenceItemsExpected": 0
+  },
+  "separatePostTrialControl": {
+    "transport": "scripted",
+    "paidCalls": 0,
+    "actions": ["create", "read", "read", "plain status"],
+    "verifiedReads": 2,
+    "statusResultChars": 1113,
+    "matchedActionableHintOnNextRequest": true,
+    "limitation": "This control establishes that create-before-reads can deliver a later plain-status hint. The live trace does not identify the exact status options or which eligibility check suppressed a qualifying hint."
+  },
+  "interpretation": "Single source on one model. Scripted retrieval uses shared answer-format words. Exact-row visibility measures exposure at observed cuts; paraphrase retention and causal use remain unmeasured."
+}

@@ -145,6 +145,16 @@ correctly solved the source case in five provider calls. It read both records
 and checked the investigation status, then answered before recording a finding.
 The pilot stopped there. Its nine assigned transfers were unissued.
 
+In the [preview.15 Luna follow-up](evidence/learned-transfer-preview15-native.json),
+Luna read both commissioning records and correctly determined that the air
+handler qualified. It treated two unrelated questions as unresolved and failed
+the full answer grade. Six completed provider requests yielded one acknowledged
+create/status boundary after evidence was available. The trace verified no
+learning hint at that boundary. Luna recorded no finding or method, so the
+nine assigned transfers stayed unissued. Both operating systems passed the
+scripted comparison. A separate scripted create-before-reads control also
+delivered the plain-status hint, leaving the live omission unexplained.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 
