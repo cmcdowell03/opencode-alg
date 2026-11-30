@@ -1,0 +1,66 @@
+{
+  "format": "learning-opportunity-qualification-v1",
+  "codeCommit": "63fd97b",
+  "version": "0.1.0-preview.15",
+  "hostVersion": "2.3.2",
+  "bundleSha256": "95aef577538beb2827e4902c44e4716517a00308e86fadfa57da7f7c1b53412d",
+  "liveModelUptakeMeasuredOnThisVersion": false,
+  "platforms": {
+    "windows": {
+      "testsPassed": 446,
+      "testsSkipped": 0,
+      "typesPassed": true,
+      "hostBinarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+      "packageSha256": "345b8021f8e9a74138d9ef8ca2532f4105a6a489b716484542a081121cfb859a",
+      "opportunityReplay": {
+        "passed": true,
+        "modelCalls": 0,
+        "verifiedSourceReads": 2,
+        "opportunityAfter": "create",
+        "acknowledgedFinding": true,
+        "durableSave": true,
+        "postFindingOpportunity": false
+      },
+      "previousTransferDecisionPasses": {
+        "build": 7,
+        "alg-off": 7,
+        "alg-on": 7
+      },
+      "pinChecks": {
+        "authoredVersionSaved": true,
+        "coldPinnedExecutionWitnessed": true,
+        "changedMappingRejected": true,
+        "revocationRejected": true,
+        "loopbackOnly": true
+      }
+    },
+    "linux": {
+      "testsPassed": 446,
+      "testsSkipped": 0,
+      "typesPassed": true,
+      "hostBinarySha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+      "packageSha256": "345b8021f8e9a74138d9ef8ca2532f4105a6a489b716484542a081121cfb859a",
+      "opportunityReplay": {
+        "passed": true,
+        "modelCalls": 0,
+        "verifiedSourceReads": 2,
+        "opportunityAfter": "create",
+        "acknowledgedFinding": true,
+        "durableSave": true,
+        "postFindingOpportunity": false
+      },
+      "previousTransferDecisionPasses": {
+        "build": 7,
+        "alg-off": 7,
+        "alg-on": 7
+      },
+      "pinChecks": {
+        "authoredVersionSaved": true,
+        "coldPinnedExecutionWitnessed": true,
+        "changedMappingRejected": true,
+        "revocationRejected": true,
+        "loopbackOnly": true
+      }
+    }
+  }
+}
