@@ -1,0 +1,60 @@
+import { isDeepStrictEqual } from "node:util"
+import type { SessionMessageInfo } from "@opencode/client"
+import { algTool, asObject, owner, parseObject } from "../acceptance/host.ts"
+import { sha256 } from "../acceptance/runtime.ts"
+import type { RequestRow } from "./natural-long-metrics.ts"
+import { wireTextParts } from "./skill-delivery.ts"
+import type { Message } from "./transport.ts"
+
+type Read = { callId: string; path: string; messageId: string }
+
+// The first subsequent owner request is the opportunity to act. Repeated history on
+// later requests cannot retroactively prove that the original hint was actionable.
+export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | undefined, requests: readonly RequestRow[],
+  inputs: ReadonlyMap<number, readonly Message[]>, reads: readonly Read[], runtime: string, timeOrigin: number) {
+  const ordinary = requests.filter(row => row.kind === "ordinary" && row.role === "root")
+    .sort((a, b) => a.startedAtMs - b.startedAtMs || a.id - b.id)
+  const supported = new Set<string>()
+  const deliveries: { action: string; callId: string; receiptSha256: string; nextRequestId: number | null;
+    matched: boolean; actionable: boolean }[] = []
+  let supportedBoundaries = 0
+  for (const message of rows ?? []) {
+    if (message.type === "user" || message.type === "compaction") supported.clear()
+    if (message.type !== "assistant" || message.agent !== owner || message.error) continue
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.executed || part.state.status !== "completed" || part.time.completed == null) continue
+      if (part.name === "sources_discovery_read") {
+        const read = reads.find(read => read.messageId === message.id && read.callId === part.id)
+        if (read) supported.add(read.path)
+        continue
+      }
+      const action = asObject(part.state.input)?.action
+      if (part.name !== algTool || (action !== "create" && action !== "status")) continue
+      const raw = part.state.content.find(item => item.type === "text")?.text
+      const receipt = raw && parseObject(raw)
+      if (!raw || !receipt || !runtime || receipt.runtimeSha256 !== runtime || receipt.ok !== true) continue
+      if (supported.size) supportedBoundaries++
+      const hint = asObject(receipt.learning_opportunity)
+      if (hint?.action !== "record_finding" || !Number.isSafeInteger(hint.expected_decision_revision) ||
+          hint.expected_decision_revision !== receipt.decision_revision || typeof receipt.decision_revision !== "number" ||
+          receipt.decision_revision < 0 || typeof hint.guidance !== "string" || !hint.guidance.length ||
+          Buffer.byteLength(hint.guidance) > 192 || !Array.isArray(hint.support) ||
+          !hint.support.length || hint.support.length > 3 || new Set(hint.support).size !== hint.support.length ||
+          !hint.support.every(ref => supported.has(ref))) continue
+      const completed = part.time.completed
+      const next = ordinary.find(row => timeOrigin + row.startedAtMs >= completed)
+      const matched = !!next && next.status === 200 && next.finishedAtMs !== null && !!inputs.get(next.id)?.some(
+        item => item.role === "tool" && item.tool_call_id === part.id &&
+          wireTextParts(item.content).some(text => isDeepStrictEqual(parseObject(text), receipt)))
+      deliveries.push({action, callId: part.id, receiptSha256: sha256(raw), nextRequestId: next?.id ?? null,
+        matched, actionable: matched && !!next?.investigationSchema?.actions?.includes("record_finding")})
+    }
+  }
+  const delivered = [...new Set(deliveries.filter(row => row.actionable).map(row => row.nextRequestId!))]
+  return {
+    receipts: deliveries.length, wireRequests: delivered.length, firstRequestId: delivered[0] ?? null,
+    wireObserved: rows !== undefined && ordinary.length > 0 &&
+      ordinary.every(row => inputs.has(row.id) && row.status === 200 && row.finishedAtMs !== null),
+    supportedBoundaries, deliveries,
+  }
+}

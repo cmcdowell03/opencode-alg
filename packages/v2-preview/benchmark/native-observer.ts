@@ -112,6 +112,7 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
     if (!tool && row.type !== "message" && row.type !== undefined) return []
     const parts = wireTextParts(tool ? row.output : row.content)
     return [{ role: tool ? "tool" : typeof row.role === "string" ? row.role : undefined,
+      ...(tool && typeof row.call_id === "string" && { tool_call_id: row.call_id }),
       content: parts.length === 1 ? parts[0] : parts.map(text => ({ type: "text", text })) }]
   })
   if (typeof body.instructions === "string") messages.unshift({ wireSource: "responses.instructions", content: body.instructions })

@@ -7,6 +7,7 @@ import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
 import { scopedTools, scriptedModel, startDiscoverySources } from "./discovery-tools.ts"
 import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
 import type { LearningCase } from "./learned-transfer-cases.ts"
+import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
@@ -388,6 +389,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
       advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),
     },
+    learningDelivery: observeLearningDelivery(rootRows, requests, inputs, reads, bundleSha256, performance.timeOrigin),
     trace, compaction: trace.compaction, evidenceBearingAutoCut, requests, turns,
     metrics: learnedTransferRequestMetrics(requests, native, problem),
     native, elapsedMs: performance.now() - started,

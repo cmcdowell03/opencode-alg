@@ -3,7 +3,7 @@ import { calculatedFieldCount, investigationSchema } from "./input-usage.ts"
 
 export const maxProviderCalls = 36
 export const maxProviderBytes = 192 * 1024
-export type Message = { role?: string; content?: unknown; wireSource?: "responses.instructions"; tool_calls?: { function?: { name?: string } }[] }
+export type Message = { role?: string; content?: unknown; wireSource?: "responses.instructions"; tool_call_id?: string; tool_calls?: { function?: { name?: string } }[] }
 export type Completion = { text: string; pressure?: number; reason?: string } | { tool: string; args: Record<string, unknown> }
 export type TurnInput = { messages: Message[]; tools: string[]; summary: boolean }
 export const summarySignature = /<template>\s*## Objective[\s\S]{0,900}## Decisions[\s\S]{0,900}## Work State/
@@ -61,7 +61,9 @@ export function startTransport(options: {
         const summary = content.some(value => summarySignature.test(value))
         receipt.kind = summary ? "summary" : "ordinary"
         // Only the Responses adapter can identify a top-level instructions field.
-        Object.assign(receipt, options.classify(body.messages.map(({ role, content, tool_calls }) => ({ role, content, tool_calls })), id))
+        Object.assign(receipt, options.classify(body.messages.map(({ role, content, tool_calls, tool_call_id }) => ({
+          role, content, tool_calls, ...(role === "tool" && typeof tool_call_id === "string" && { tool_call_id }),
+        })), id))
         receipt.stale = text.includes(options.stale)
         receipt.correction = text.includes(options.correction)
         receipt.oldSummary = content.some(value => includes(value, baselineSummary))

@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test"
+import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
+import { nativeBody } from "./native-observer.ts"
+import type { RequestRow } from "./natural-long-metrics.ts"
+import type { Message } from "./transport.ts"
+
+const receipt = {ok: true, runtimeSha256: "bundle", decision_revision: 1, learning_opportunity: {
+  action: "record_finding", expected_decision_revision: 1, support: ["a"], guidance: "Optionally record_finding, then method_save.",
+}}
+const content = JSON.stringify(receipt)
+const wire = {role: "tool", tool_call_id: "call-1", content}
+const read = {callId: "read-1", messageId: "m1", path: "a"}
+const completed = {status: "completed", input: {action: "create"}, content: [{type: "text", text: content}]}
+const rows = [{type: "assistant", agent: "build", id: "m1", content: [
+  {type: "tool", id: "read-1", name: "sources_discovery_read", time: {completed: 98}, state: completed},
+  {type: "tool", id: "call-1", name: "alg_investigation", time: {completed: 100}, state: completed},
+]}] as unknown as Parameters<typeof observeLearningDelivery>[0]
+function request(id: number, start: number, extra: Partial<RequestRow> = {}): RequestRow {
+  return {id, startedAtMs: start, finishedAtMs: start + 1, status: 200, kind: "ordinary", role: "root", phase: "final",
+    stale: false, oldSummary: false, correction: false, skill: false, tools: [],
+    investigationSchema: {bytes: 10, offersResult: false, offersDispatch: false, actions: ["record_finding"]}, ...extra}
+}
+const requests = [request(1, 0), request(2, 3, {kind: "summary"}), request(3, 4, {role: "checker"}), request(4, 5), request(5, 6)]
+const check = (next: Message[], reqs = requests, digest = "bundle", reads = [read]) =>
+  observeLearningDelivery(rows, reqs, new Map(reqs.map(r => [r.id, r.id === 4 ? next : [wire]])), reads, digest, 98)
+
+test("counts an actionable receipt once on the next owner request with verified source support", () => {
+  expect(check([wire])).toMatchObject({receipts: 1, wireRequests: 1, firstRequestId: 4, wireObserved: true,
+    deliveries: [{action: "create", callId: "call-1", nextRequestId: 4, matched: true, actionable: true}]})
+  for (const invalid of [[], [{...wire, role: "user"}], [{...wire, tool_call_id: "call-2"}],
+    [{...wire, content: JSON.stringify({...receipt, decision_revision: 2})}]]) {
+    expect(check(invalid)).toMatchObject({receipts: 1, wireRequests: 0, firstRequestId: null})
+  }
+  expect(check([wire], requests, "other").receipts).toBe(0)
+  expect(check([wire], requests, "bundle", []).receipts).toBe(0)
+  expect(check([wire], [...requests].reverse()).firstRequestId).toBe(4)
+  expect(check([wire], requests.slice(0, 3)).deliveries[0]?.nextRequestId).toBeNull()
+  expect(check([wire], requests.map(r => r.id === 4 ? {...r, status: 429} : r))).toMatchObject({wireRequests: 0, wireObserved: false})
+  expect(check([wire], requests.map(r => r.id === 4 ? {...r, investigationSchema: null} : r)).deliveries[0])
+    .toMatchObject({matched: true, actionable: false})
+})
+
+test("the native adapter preserves a result's call ID solely on tool outputs", () => {
+  const parsed = nativeBody(JSON.stringify({model: "fixture", stream: true, input: [
+    {type: "function_call_output", call_id: "call-1", output: content},
+    {type: "message", role: "user", call_id: "forged", content},
+  ]}), "fixture")
+  expect(parsed.messages).toEqual([wire, {role: "user", content}])
+})

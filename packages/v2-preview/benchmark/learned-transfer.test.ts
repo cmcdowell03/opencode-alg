@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Agent } from "@opencode/schema/agent"
+import { Model } from "@opencode/schema/model"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { MethodMemory } from "../src/method-memory.ts"
+import { MethodRouting, methodReminderHeader } from "../src/method-routing.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
-import { scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
+import { scriptedFollowupLearnedMethodCandidate, scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 
 const [freight, studio, archive] = learningTargets as [LearningCase, LearningCase, LearningCase]
 const reads = (packet: LearningCase) => packet.sources.map(({ path, content }) => ({ path, sha256: sha256(content) }))
@@ -28,6 +37,122 @@ test("public fixtures are disjoint and uncoached, and clean answers pass blind g
     expect(Object.keys(packet).sort()).toEqual(["id", "prompt", "sources"])
     expect(packet.prompt).not.toMatch(/alg_investigation|method_save|record_finding|learned method/i)
     expect(grade(packet, answer(packet)).status).toBe("passed")
+  }
+})
+
+test("the engineering source qualifies offline with configuration-specific exception evidence", () => {
+  const packet = followupLearningSource
+  const earlierCases = [learningSource, ...learningTargets]
+  expect(earlierCases.some(row => row.id === packet.id)).toBe(false)
+  expect(earlierCases.flatMap(row => row.sources).some(row => packet.sources.some(file => file.path === row.path))).toBe(false)
+  expect(packet.prompt).not.toMatch(/(?:learned method|record_finding|method_save|Cedar-Loop|interlock|exception)/i)
+
+  const value = answer(packet)
+  expect(value).toMatchObject({ eligibility: "eligible", timestampEffect: "out-of-scope", action: "out-of-scope" })
+  expect(grade(packet, value).passed).toBe(true)
+  expect(learnedTransferFacts(packet).every(fact => fact.matches(scriptedLearnedTransferAnswer(packet)))).toBe(true)
+  expect(grade(packet, { ...value, eligibility: "ineligible" }).checks.eligibility).toBe(false)
+
+  const withoutVerification = value.citations.filter(row => row.reference !== "airside/handoff.toml.md#L9")
+  expect(grade(packet, { ...value, citations: withoutVerification }).checks.citations).toBe(false)
+  const wrongBinding = value.citations.filter(row => row.reference !== "airside/handoff.toml.md#L7")
+  wrongBinding.push(citation(packet, "airside/handoff.toml.md", 3))
+  expect(grade(packet, { ...value, citations: wrongBinding }).checks.citations).toBe(false)
+})
+
+test("the follow-up method accepts a configuration mismatch boundary and rejects incident replay", () => {
+  const packet = followupLearningSource
+  const candidate = scriptedFollowupLearnedMethodCandidate
+  expect(gradeLearnedMethod(candidate, packet)).toMatchObject({
+    passed: true, status: "supported", checks: { counterexample: true, sourceIndependent: true },
+  })
+  expect(gradeLearnedMethod({
+    ...candidate, counterexample: "If prerequisites for an override are missing, retain the baseline limit.",
+  }, packet).passed).toBe(true)
+  for (const counterexample of [
+    "Use judgment if the procedure does not apply.",
+    "If verification comes from a different configuration, apply the exception anyway.",
+  ]) {
+    expect(gradeLearnedMethod({ ...candidate, counterexample }, packet)).toMatchObject({
+      passed: false, checks: { counterexample: null },
+    })
+  }
+  for (const leak of ["QV62", "air-handler-qv62", "CedarLoop", "Flint_Ramp", "19.6", "Enable rapid recovery.",
+    "airside/handoff.toml.md#L7", 'signoff = "commissioning accepted"', scriptedLearnedTransferAnswer(packet)]) {
+    expect(gradeLearnedMethod({ ...candidate, applicability: candidate.applicability + " " + leak }, packet), leak)
+      .toMatchObject({ passed: false, status: "rejected", checks: { sourceIndependent: false } })
+  }
+})
+
+test("the scripted eligibility-records method reaches each frozen prompt through the shared router", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-followup-routing-"))
+  try {
+    const memory = new MethodMemory({ directory, project: "scripted-qualification", enabled: true })
+    const digest = "a".repeat(64)
+    const candidate = await memory.saveCandidate(scriptedFollowupLearnedMethodCandidate, {
+      sessionId: "source", findingId: "source-finding", provenanceSha256: digest,
+    })
+    const route = new MethodRouting(memory, digest, () => { throw new Error("Unexpected continuation") }, true)
+    type Request = Parameters<MethodRouting["prepare"]>[0]
+    for (const target of learningTargets) {
+      const request: Request = {
+        sessionID: Session.ID.create(), agent: Agent.ID.make("build"), model: Model.Ref.parse("fixture/fixture"),
+        system: [], options: {}, tools: {},
+        messages: [{ role: "user", content: [{ type: "text", text: target.prompt }] }],
+      }
+      await route.prepare(request, {
+        owner: { id: request.sessionID, agent: request.agent },
+        activeDecision: false,
+        history: async () => [{
+          type: "user", id: SessionMessage.ID.create(), text: target.prompt, time: { created: 1 },
+        }],
+        authorize: async () => {},
+        evidence: async () => { throw new Error("Unexpected evidence request") },
+        authorizeSource: async () => { throw new Error("Unexpected source request") },
+      }, false)
+      const reminder = request.messages[0]?.content[0]
+      expect(reminder?.type === "text" && reminder.text.startsWith(methodReminderHeader), target.id).toBe(true)
+      expect(reminder?.type === "text" && reminder.text.includes(candidate!.digest), target.id).toBe(true)
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("the follow-up procedure itself must verify the installed configuration and fall back", () => {
+  const candidate = scriptedFollowupLearnedMethodCandidate
+  const check = (applicability: string) =>
+    gradeLearnedMethod({ ...candidate, applicability }, followupLearningSource)
+  const binding = "Verify exception prerequisites against the installed configuration before applying the alternate limit. "
+  const fallback = "If verification is missing or mismatched, use the ordinary limit. "
+  const scope = candidate.applicability
+  expect(check(scope).passed).toBe(true)
+  expect(check(scope.replace(binding, "Check that a verification record exists. ")).checks.decisionProcedure).toBeNull()
+  expect(check(scope.replace(fallback, "")).checks.decisionProcedure).toBeNull()
+  expect(check(scope.replace(fallback, "Retain the ordinary limit unless the prerequisites are verified. ")).passed).toBe(true)
+  expect(check(scope.replace(fallback, "Unless verification is present, use the ordinary limit. ")).passed).toBe(true)
+  expect(check(scope.replace(fallback, "Retain the ordinary limit unless the profile changes. ")).checks.decisionProcedure).toBeNull()
+  const inverted = "Retain the ordinary limit unless verification is missing."
+  expect(check(scope.replace(fallback, inverted + " ")).checks.decisionProcedure).toBe(false)
+  expect(check(
+    "Identify the governing rule from the authoritative profile. " +
+    "Choose the higher threshold only if its prerequisites are confirmed for the actual profile. " +
+    "Otherwise retain the baseline threshold. Check the observed value against the threshold.",
+  ).passed).toBe(true)
+  for (const instruction of [
+    inverted,
+    "Unless the verification is not confirmed, retain the baseline threshold.",
+    "Retain the ordinary limit unless there is no proof.",
+    "Always use the alternate limit even when verification is missing.",
+    "If verification is missing, apply the higher threshold.",
+    "Use the override without verification.",
+    "Skip verification of exception prerequisites.",
+    "Do not use the ordinary limit if verification is missing.",
+    "Retain the baseline limit if verification is missing, but apply the exception anyway.",
+  ]) {
+    expect(check(scope + " " + instruction), instruction).toMatchObject({
+      passed: false, status: "rejected", checks: { decisionProcedure: false, counterexample: true },
+    })
   }
 })
 

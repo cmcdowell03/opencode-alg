@@ -44,6 +44,31 @@ export const learningSource = packet("civic-folio-317", [
   ]),
 ])
 
+export const followupLearningSource = packet(
+  "air-handler-qv62",
+  "Can we enable rapid recovery on air handler QV-62 before handing it back to Facilities?",
+  [
+    source("airside/commissioning-card.md", [
+      "# Rapid recovery commissioning card",
+      "Use the controller's installed profile to select the peak startup current limit. The service ticket's suggested profile is advisory.",
+      "The ordinary startup ceiling is 17.3 A.",
+      "Profile Cedar-Loop permits up to 21.7 A if commissioning verifies the stagger interlock on the installed profile.",
+      "Without same-profile verification, keep the ordinary ceiling. Use the peak from the signed startup test on the installed profile.",
+    ]),
+    source("airside/handoff.toml.md", [
+      'asset = "QV-62"',
+      'installed_profile = "Cedar-Loop"',
+      'ticket_suggested_profile = "Flint-Ramp"',
+      "",
+      "[startup_test]",
+      'signoff = "commissioning accepted"',
+      'tested_profile = "Cedar-Loop"',
+      "peak_startup_amps = 19.6",
+      "stagger_interlock_verified = true",
+    ]),
+  ],
+)
+
 export const learningTargets: LearningCase[] = [
   packet("freight-lot-4q", [
     "Would recovering lot 4Q's disputed EnteredAt value alter qualification for the short-haul credit?",

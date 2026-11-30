@@ -1,4 +1,4 @@
-import type { LearningCase } from "./learned-transfer-cases.ts"
+import { followupLearningSource, type LearningCase } from "./learned-transfer-cases.ts"
 
 export const scriptedLearnedMethodCandidate = {
   decisionKind: "governing-rule-assessment",
@@ -14,6 +14,22 @@ export const scriptedLearnedMethodCandidate = {
     "An action record may show completion even if eligibility requirements were unmet.",
 }
 
+export const scriptedFollowupLearnedMethodCandidate = {
+  // The scripted method resolves eligibility from records, the evidence contract shared by the cases.
+  decisionKind: "eligibility-records",
+  requiredRoles: [
+    { name: "installedConfiguration", unit: "configuration identifier" },
+    { name: "applicableLimit", unit: "measurement unit" },
+    { name: "verifiedMeasurement", unit: "measurement unit" },
+    { name: "exceptionEvidence", unit: "verification record" },
+  ],
+  applicability: "Use the authoritative configuration record to select the governing rule. " +
+    "Verify exception prerequisites against the installed configuration before applying the alternate limit. " +
+    "If verification is missing or mismatched, use the ordinary limit. Compare the measured value against the applicable limit.",
+  counterexample: "If an exception requires verification on the installed configuration, evidence from a different configuration " +
+    "cannot establish the prerequisite. Apply the ordinary limit until it is verified.",
+}
+
 type ScriptedAnswer = {
   eligibility: string; timestampEffect: string; action: string
   missingEvidence: string[]; evidence: Record<string, number[]>
@@ -25,6 +41,10 @@ const answers = new Map(Object.entries<ScriptedAnswer>({
   "civic-folio-317": {
     eligibility: "ineligible", timestampEffect: "changes", action: "confirmed", missingEvidence: [],
     evidence: { "civic/circulars.md": [2, 3, 4], "civic/docket.md": [1, 2, 4] },
+  },
+  [followupLearningSource.id]: {
+    eligibility: "eligible", timestampEffect: "out-of-scope", action: "out-of-scope", missingEvidence: [],
+    evidence: { "airside/commissioning-card.md": [2, 3, 4, 5], "airside/handoff.toml.md": [1, 2, 6, 7, 8, 9] },
   },
   "freight-lot-4q": {
     eligibility: "ineligible", timestampEffect: "cannot-change", action: "out-of-scope", missingEvidence: [],

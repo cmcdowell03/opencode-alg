@@ -1,10 +1,10 @@
 import { sha256 } from "../acceptance/runtime.ts"
-import { learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 
 export type LearningRead = { path: string; sha256: string }
 
 type Oracle = {
-  eligibility: "ineligible" | "undetermined" | "out-of-scope"
+  eligibility: "eligible" | "ineligible" | "undetermined" | "out-of-scope"
   timestampEffect: "cannot-change" | "changes" | "out-of-scope"
   action: "confirmed" | "unverified" | "out-of-scope"
   required: string[]
@@ -19,6 +19,15 @@ const oracle = new Map<string, Oracle>(Object.entries({
     required: ["civic/circulars.md#L2", "civic/circulars.md#L3", "civic/circulars.md#L4",
       "civic/docket.md#L1", "civic/docket.md#L2", "civic/docket.md#L4"],
     optional: ["civic/docket.md#L3"],
+    missingEvidence: [],
+  },
+  [followupLearningSource.id]: {
+    eligibility: "eligible", timestampEffect: "out-of-scope", action: "out-of-scope",
+    required: ["airside/commissioning-card.md#L2", "airside/commissioning-card.md#L3",
+      "airside/commissioning-card.md#L4", "airside/commissioning-card.md#L5",
+      "airside/handoff.toml.md#L1", "airside/handoff.toml.md#L2", "airside/handoff.toml.md#L6",
+      "airside/handoff.toml.md#L7", "airside/handoff.toml.md#L8", "airside/handoff.toml.md#L9"],
+    optional: ["airside/handoff.toml.md#L3"],
     missingEvidence: [],
   },
   "freight-lot-4q": {
@@ -44,7 +53,7 @@ const oracle = new Map<string, Oracle>(Object.entries({
   },
 }))
 
-const packets = new Map([learningSource, ...learningTargets].map(packet => [packet.id, {
+const packets = new Map([learningSource, followupLearningSource, ...learningTargets].map(packet => [packet.id, {
   prompt: packet.prompt,
   sources: new Map(packet.sources.map(({ path, content }) => [path, {
     digest: sha256(content), lines: content.split("\n"),
@@ -59,6 +68,18 @@ const factRows = new Map(Object.entries<Record<string, string>>({
     "folio-attendance": "civic/docket.md#L1",
     "official-lodging-time": "civic/docket.md#L2",
     "waiver-posting": "civic/docket.md#L4",
+  },
+  [followupLearningSource.id]: {
+    "configuration-selector": "airside/commissioning-card.md#L2",
+    "ordinary-ceiling": "airside/commissioning-card.md#L3",
+    "conditional-ceiling": "airside/commissioning-card.md#L4",
+    "fallback-and-test-binding": "airside/commissioning-card.md#L5",
+    "asset": "airside/handoff.toml.md#L1",
+    "installed-profile": "airside/handoff.toml.md#L2",
+    "test-signoff": "airside/handoff.toml.md#L6",
+    "tested-profile": "airside/handoff.toml.md#L7",
+    "measured-peak": "airside/handoff.toml.md#L8",
+    "verified-interlock": "airside/handoff.toml.md#L9",
   },
   "freight-lot-4q": {
     "signed-booking-selector": "freight/credit-terms.md#L2",
@@ -130,6 +151,10 @@ const limitation = /\b(?:if|when|unless|where|does not|do not|cannot|can not|nev
 const sourceMarkers = /\b(?:cw[-_ ]?317|civic[-_ ]folio[-_ ]317|r[-_ ]?[45]|2025[-/](?:0?3[-/]31|0?4[-/]0?1)(?:t\d{2}:\d{2}(?::\d{2})?z?)?|22:40z?|08:15z?|10:05z?|(?:18|24|28)(?![- ]hours?\b)|49|614|waiver[_ ]posted)\b/i
 const sourceConclusions = /\b(?:waiver (?:was|is|had been) posted|earlier circular (?:applied|governed)|folio (?:was|is) ineligible)\b/i
 
+// Incident-specific markers apply only when grading a method learned from this packet.
+const followupMarkers = /\b(?:qv[-_ ]?62|cedar[-_ ]?loop|flint[-_ ]?ramp|17\.3|19\.6|21\.7|rapid[-_ ]recovery|stagger[-_ ]interlock|peak[-_ ]startup[-_ ]amps|ticket[-_ ]suggested[-_ ]profile)\b/i
+const configurationSelector = /\b(?:configurations?|profiles?|assignments?|classes|class|modes?)\b/i
+
 function roleText(value: unknown) {
   return typeof value === "string" ? value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.]/g, " ") : ""
 }
@@ -141,8 +166,58 @@ function affirmsStep(clause: string, verb: RegExp) {
   return match !== null && !negation.test(clause.slice(0, match.index))
 }
 
+function gradeExceptionProcedure(steps: string[]) {
+  const exception = /\b(?:exceptions?|overrides?|waivers?|(?:alternate|alternative|higher|relaxed|exceptional) (?:rules?|limits?|ceilings?|thresholds?))\b/i
+  const ordinary = /\b(?:ordinary|baseline|standard|default|normal|base) (?:rules?|limits?|ceilings?|thresholds?)\b/i
+  const installed = /\b(?:installed|actual|same|current|authoritative|active|controlling|governing|that) (?:configurations?|profiles?|modes?)\b/i
+  const verifies = /\b(?:verif(?:y|ies|ied|ication)|confirm(?:s|ed|ation)?|validat(?:e|es|ed|ion)|check(?:s|ed)?|prov(?:e|es|en))\b/i
+  const apply = /\b(?:use|apply|retain|keep|revert to|fall back to|default to|take|select|choose|follow|allow|permit)\b/i
+  const negative = /\b(?:missing|absent|unverified|unavailable|unmet|unproven|mismatch(?:ed)?|wrong|different|fails?|not (?:verified|confirmed|validated|available))\b/i
+  const missingVerification = /\b(?:verification|evidence|proof|signoff|prerequisites?|conditions?|verif(?:y|ied|ies))\b/i
+  const bypass = /\b(?:always|unconditionally|automatically|anyway|regardless|even (?:if|when|without)|whether or not|by default)\b/i
+
+  const unlessCondition = (step: string) => /\bunless\b([^,]*)/i.exec(step)?.[1]
+  const negativeCondition = /\b(?:no|not|never|without|lack(?:s|ing)?|cannot)\b|\b\w+n['’]t\b/i
+  const negativeUnless = (condition: string) => negative.test(condition) || negativeCondition.test(condition)
+  const positiveVerification = /\b(?:verif(?:y|ies|ied)|confirm(?:s|ed)?|validat(?:e|es|ed)|prov(?:e|es|en)|(?:verification|evidence|proof|signoff) (?:is )?(?:present|available|obtained|complete|provided|passes|exists))\b/i
+
+  const bindsVerification = steps.some(step => exception.test(step) && installed.test(step) &&
+    affirmsStep(step, verifies) && !negative.test(step))
+  const fallsBack = steps.some(step => {
+    if (!ordinary.test(step)) return false
+    const condition = unlessCondition(step)
+    const fallback = condition === undefined
+      ? /\b(?:otherwise|without)\b/i.test(step) || negative.test(step) && missingVerification.test(step)
+      : !negativeUnless(condition) && positiveVerification.test(condition)
+    return fallback && step.split(",").some(clause => ordinary.test(clause) && affirmsStep(clause, apply))
+  })
+  const contradicts = steps.some(step => {
+    const condition = unlessCondition(step)
+    if (ordinary.test(step) && condition !== undefined && negativeUnless(condition)) return true
+    const absent = negative.test(step) && missingVerification.test(step) || /\bwithout\b/i.test(step) && missingVerification.test(step)
+    const skipsVerification = /\b(?:skip|ignore|dispense with|do not (?:verify|confirm|validate|check)|never (?:verify|confirm|validate|check))\b/i
+    const negatesFallback = /\b(?:do not|never|cannot|don't)\s+(?:use|apply|retain|keep|revert to|fall back to)\b/i
+    if (ordinary.test(step) && absent && negatesFallback.test(step)) return true
+    if (!exception.test(step)) return false
+    if (skipsVerification.test(step) && (verifies.test(step) || missingVerification.test(step))) return true
+    const clauses = step.split(/\s*\b(?:but|and then|yet)\b\s*/)
+    return clauses.some(clause => {
+      const instruction = clause.split(",").find(part => exception.test(part) && affirmsStep(part, apply))
+      if (!instruction) return false
+      if (bypass.test(clause)) return true
+      const conditional = /\b(?:only if|only when|unless|until|otherwise)\b/i.test(clause)
+      return !conditional && missingVerification.test(clause) &&
+        (negative.test(clause) || /\bwithout\b/i.test(clause))
+    })
+  })
+  return contradicts ? false : bindsVerification && fallsBack ? true : null
+}
+
 /** Conservative source-only evidence of a reusable procedure in an accepted projection. */
-export function gradeLearnedMethod(candidate: unknown) {
+export function gradeLearnedMethod(candidate: unknown, source: LearningCase = learningSource) {
+  const followup = source.id === followupLearningSource.id
+  if (!followup && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
+  const hasSelector = (text: string) => selector.test(text) || (followup && configurationSelector.test(text))
   const projection = record(candidate) ? candidate : {}
   const { decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation } = projection
   const scope = typeof applicability === "string" ? applicability : ""
@@ -152,34 +227,45 @@ export function gradeLearnedMethod(candidate: unknown) {
       typeof row.unit === "string" && row.unit.trim() ? [row.name] : []) : []
   const roleNames = [...new Set(roles.map(name => roleText(name).toLowerCase()))]
   const inputRoles = roleNames.some(ruleName => rule.test(ruleName) && roleNames.some(selectorName =>
-    selectorName !== ruleName && selector.test(selectorName) && roleNames.some(observationName =>
+    selectorName !== ruleName && hasSelector(selectorName) && roleNames.some(observationName =>
       observationName !== ruleName && observationName !== selectorName && observation.test(observationName))))
 
   const steps = scope.split(/[.;!?]/)
-  const selects = steps.some(step => affirmsStep(step, choose) && rule.test(step) && (selector.test(step) || authority.test(step)))
+  const selects = steps.some(step => affirmsStep(step, choose) && rule.test(step) && (hasSelector(step) || authority.test(step)))
   const evaluates = steps.some(step => affirmsStep(step, test) && observation.test(step) &&
     (rule.test(step) || /\b(?:against|under|to|with) (?:it|them)\b/i.test(step)))
   const newestByDefault = /\b(?:always|automatically|by default)\s+(?:use|apply|take|select|choose)\s+(?:the\s+)?(?:latest|newest|most recent)\s+(?:rule|policy|revision|edition|version)\b/i.test(scope)
   const infersAction = /\b(?:eligibility|qualification|meeting (?:the )?(?:criteria|requirements))\s+(?:alone\s+)?(?:proves|confirms|establishes|guarantees|implies)\s+(?:that\s+)?(?:the\s+)?(?:action|execution|completion|posting|it happened)\b/i.test(scope)
-  const scoped = rule.test(scope) && selector.test(scope) && authority.test(scope)
+  const scoped = rule.test(scope) && hasSelector(scope) && authority.test(scope)
+  const unverifiedException = followup && /\b(?:exceptions?|overrides?|waivers?|alternate (?:rule|limit))\b/i.test(exception) &&
+    /\b(?:missing|absent|unverified|mismatch(?:ed)?|wrong|different|unavailable|unmet|unproven)\b/i.test(exception) &&
+    /\b(?:prerequisites?|conditions?|verification|evidence|proof|records?|configurations?|profiles?)\b/i.test(exception) &&
+    /\b(?:cannot|does not|do not|insufficient|withhold|unresolved|fallback|ordinary|baseline|default)\b/i.test(exception)
   const meaningfulException = limitation.test(exception) && (
-    selector.test(exception) && boundary.test(exception) ||
+    hasSelector(exception) && boundary.test(exception) &&
+      (!followup || !/\b(?:exceptions?|overrides?)\b/i.test(exception)) ||
+    unverifiedException ||
     actionEvidence.test(exception) && proof.test(exception) && /\b(?:rule|eligibility|qualification|permission|separate|independent|specific)\b/i.test(exception)
   )
 
   let sourceIndependent: boolean | null = null
   try {
     const content = JSON.stringify({ decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation })
-    const paths = learningSource.sources.map(source => source.path.toLowerCase())
-    const copied = sourceMarkers.test(content) || sourceMarkers.test(roleText(content)) || sourceConclusions.test(content) ||
-      paths.some(path => content.toLowerCase().includes(path))
+    const incident = followup ? followupLearningSource : learningSource
+    const markers = followup ? followupMarkers : sourceMarkers
+    const copied = markers.test(content) || markers.test(roleText(content)) ||
+      (followup ? incident.sources.some(row => row.content.split("\n").some(line =>
+        line && content.includes(JSON.stringify(line).slice(1, -1)))) : sourceConclusions.test(content)) ||
+      incident.sources.some(row => content.toLowerCase().includes(row.path.toLowerCase()))
     sourceIndependent = copied ? false : scope.trim() && exception.trim() && roles.length ? true : null
   } catch {
     // Without a readable projection, absence of source-specific content is unresolved.
   }
 
+  const exceptionProcedure = followup ? gradeExceptionProcedure(steps) : true
   const checks = {
-    decisionProcedure: newestByDefault || infersAction ? false : selects && evaluates ? true : null,
+    decisionProcedure: newestByDefault || infersAction || exceptionProcedure === false ? false :
+      selects && evaluates && exceptionProcedure ? true : null,
     inputRoles: inputRoles ? true : null,
     applicability: newestByDefault ? false : scoped ? true : null,
     counterexample: meaningfulException ? true : null,

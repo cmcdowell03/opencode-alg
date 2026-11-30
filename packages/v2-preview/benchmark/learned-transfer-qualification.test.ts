@@ -1,6 +1,74 @@
 import { expect, test } from "bun:test"
-import { qualifyComparison } from "./learned-transfer-run.ts"
+import { followupSourceOutcome, qualifyComparison, qualifyFollowupSource } from "./learned-transfer-run.ts"
+import { followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
+import { parseStudyVersion, requireFollowupPackage, sourceForStudy } from "./learned-transfer-protocol.ts"
 import { matchedRoster } from "./learned-transfer-state.ts"
+import preview15 from "../evidence/learning-opportunity-preview15.json" with {type: "json"}
+
+const wire = {receipts: 1, wireRequests: 1, firstRequestId: 7, wireObserved: true}
+
+test("follow-up opts into a distinct source and the exact known preview.15 bytes", () => {
+  expect(sourceForStudy(parseStudyVersion())).toBe(learningSource)
+  expect(sourceForStudy(parseStudyVersion("original"))).toBe(learningSource)
+  expect(sourceForStudy(parseStudyVersion("followup"))).toBe(followupLearningSource)
+  expect([learningSource, ...learningTargets].map(row => row.id)).not.toContain(followupLearningSource.id)
+  expect(() => parseStudyVersion("preview.15")).toThrow()
+  const exact = {name: "opencode-alg-v2-preview", version: preview15.version,
+    packageSha256: preview15.platforms.windows.packageSha256, bundleSha256: preview15.bundleSha256}
+  expect(() => requireFollowupPackage(exact)).not.toThrow()
+  for (const field of Object.keys(exact) as (keyof typeof exact)[]) {
+    expect(() => requireFollowupPackage({...exact, [field]: "changed"})).toThrow()
+  }
+})
+
+test("follow-up qualification requires observed, actionable wire delivery with a next request ID", () => {
+  const report = {format: "learned-transfer-followup-result-v1", studyVersion: "followup",
+    source: {learningDelivery: wire, confirmed: ["qualified"], checkpointCatalog: {status: "matched", digests: ["qualified"]}}}
+  expect(() => qualifyFollowupSource(report)).not.toThrow()
+  expect(() => qualifyFollowupSource({...report, format: "learned-transfer-result-v1"})).toThrow()
+  for (const learningDelivery of [undefined, {...wire, receipts: 0}, {...wire, wireObserved: false},
+    {...wire, wireRequests: 0}, {...wire, firstRequestId: null}]) {
+    expect(() => qualifyFollowupSource({...report, source: {...report.source, learningDelivery}})).toThrow()
+  }
+  for (const checkpointCatalog of [null, {status: "mismatch", digests: ["qualified"]},
+    {status: "matched", digests: []}, {status: "matched", digests: ["qualified", "extra"]}]) {
+    expect(() => qualifyFollowupSource({...report, source: {...report.source, checkpointCatalog}})).toThrow()
+  }
+})
+
+test("follow-up reports the first failed stage and can transfer an independently qualified live save", () => {
+  const passed = {learningDelivery: wire, findingSupported: true, saveOfferedInSession: true, saveAccepted: true,
+    saveStored: true, generalMethod: true, answerPassed: true, problem: null, checkpoint: true, live: true}
+  expect(followupSourceOutcome(passed)).toMatchObject({firstFailedStage: null, stop: null})
+  const independent = {...passed, learningDelivery: undefined}
+  expect(followupSourceOutcome(independent)).toMatchObject({firstFailedStage: "hint-delivered", stop: null})
+  expect(followupSourceOutcome({...independent, live: false}).stop).toBe("source-hint-delivered-unmet")
+  expect(followupSourceOutcome({...independent, findingSupported: false, saveStored: false})).toMatchObject({
+    firstFailedStage: "hint-delivered", stop: "source-finding-supported-unmet",
+  })
+  const downstream = [
+    ["findingSupported", "finding-supported"],
+    ["saveOfferedInSession", "save-offered-in-session"],
+    ["saveAccepted", "save-accepted"],
+    ["saveStored", "save-stored"],
+    ["generalMethod", "general-method"],
+    ["answerPassed", "independent-answer"],
+  ] as const
+  for (const [field, stage] of downstream) {
+    expect(followupSourceOutcome({...passed, [field]: false, live: false})).toMatchObject({
+      firstFailedStage: stage, stop: `source-${stage}-unmet`,
+    })
+  }
+  expect(followupSourceOutcome({...passed, answerPassed: false, problem: "NO_FINAL_ASSISTANT_TEXT"}).stop)
+    .toBe("source-independent-answer-unmet")
+  expect(followupSourceOutcome({...passed, problem: "TURN_DEADLINE"}).stop).toBe("source-apparatus-or-budget")
+  expect(followupSourceOutcome({...passed, checkpoint: false}).stop).toBe("no-source-checkpoint")
+  for (const checkpointCatalog of ["mismatch", "unverified"] as const) {
+    expect(followupSourceOutcome({...passed, checkpoint: false, checkpointCatalog})).toMatchObject({
+      firstFailedStage: "checkpoint-catalog-verified", stop: "source-checkpoint-catalog-verified-unmet",
+    })
+  }
+})
 
 test("nine correct scripted answers still require a verified treatment difference and a matched compaction", () => {
   const roster = matchedRoster(["first", "second", "third"].map(id => ({id})))

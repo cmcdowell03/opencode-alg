@@ -19,13 +19,44 @@ Record method creation, durable storage, provider-visible delivery, self-reporte
 
 The primary outcomes are decision accuracy, supported citations, and unsupported assertions. Provider calls, input and output tokens, summary calls, and repeated reads are secondary. A single model and three selected incidents can identify the first failure and suggest a repair. A claim of improved reliability requires replication on fresh cases after freezing that repair.
 
+## Preview.15 follow-up
+
+Use `--study-version followup` on **both** commands to select the new, uncoached
+Facilities source incident and the exact previously qualified preview.15 package.
+The original study remains available. The follow-up keeps the three unissued
+target incidents and rotates Build, ALG with retrieval disabled, and ALG with
+retrieval enabled. Its scripted qualification exercises all nine cells with zero
+paid model calls before the single native source attempt. The scripted candidate
+uses terms present in the common response format to provide a positive control
+for delivery. Only the native run measures which terms the owner chooses.
+
+Record each stage separately. A verified hint requires current source support, a
+completed owner create/status receipt from the pinned bundle, and that exact tool
+result with the matching call ID on the next ordinary owner request offering
+`record_finding`. Report any hint delivery alongside actual finding, save,
+store, method-rubric and source-decision outcomes. A source that does not reach
+the hint boundary can still answer correctly. A source without a qualified
+checkpoint leaves all nine targets unissued. A naturally learned, qualified
+method can enter the comparison whether or not the optional hint prompted it.
+Before restoring the checkpoint, verify that its entire candidate catalog equals
+the set of qualified saves and that any method evidence belongs to the source
+scope. An unexpected candidate or scope blocks the transfer.
+
+When targets open, report each matched case individually. At every observed
+automatic cut, compare exact evidence visible before the cut with the first
+owner request after it, including any summary, graph or fresh-read route.
+Report final decision fidelity independently. Missing visibility, paraphrased
+facts and cases without an observed cut do not establish information loss.
+Keep the paid limits at one attempt per assigned incident and arm, up to 16
+requests, 10,000 output tokens and five minutes per session.
+
 ## Reproduce
 
-Use the same installed OpenCode 2.3.2 executable and staged V2 preview package for both commands. The first command creates a new study directory. The second requires its passing qualification and frozen inputs, and accepts the existing OpenCode OpenAI login.
+Use the same installed OpenCode 2.3.2 executable and staged V2 preview package for both commands. The first command creates a new study directory. The second requires its passing qualification and frozen inputs, and accepts the existing OpenCode OpenAI login. Omit `--study-version followup` in both commands to select the original study.
 
 ```sh
-bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode qualify --study STUDY --host OPENCODE --package BUNDLE
-bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode live --study STUDY --host OPENCODE --package BUNDLE --model openai/gpt-6-luna --allow-model-calls
+bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode qualify --study-version followup --study STUDY --host OPENCODE --package BUNDLE
+bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode live --study-version followup --study STUDY --host OPENCODE --package BUNDLE --model openai/gpt-6-luna --allow-model-calls
 ```
 
 Read `live/report.json` for the assigned roster and outcomes, `live/receipts` for verified reads and tool actions, and `live/checkpoints` for the frozen method store and per-session state manifests. A fresh operating-system temporary directory isolates each host. The frozen local results identify a simulated provider, while live receipts record the provider's observed usage. The retention trace detects verbatim evidence rows. A missing verbatim row leaves paraphrased recall unmeasured.
