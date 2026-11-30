@@ -415,6 +415,31 @@ export class EvidenceReadStore {
     return this.resolve(this.sources(await this.read()), checked)
   }
 
+  /** Rebind inspected references to completed native reads in the current owner decision. */
+  async currentReferences(refs: readonly string[], history: DeliveryHistory) {
+    const requested = z.array(reference).min(1).max(2 * maxLinks).parse(refs)
+    const journal = await this.read()
+    const receipts = this.resolve(this.sources(journal), requested)
+    const latest = new Map<string, Observation>()
+    for (const observation of observations(history, this.tools)) {
+      const { tool, path } = observation.attempt
+      latest.set(JSON.stringify([tool, path]), observation)
+    }
+    const rows = receipts.map(source => {
+      const observed = latest.get(JSON.stringify([source.tool, source.path]))
+      const current = observed?.attempt
+      if (!current || !anchored(current) || current.sha256 !== source.sha256 ||
+          observed.content === undefined || !journal.reads.some(row => sameAttempt(row, current))) {
+        throw new Error("METHOD_REQUIRES_CURRENT_SOURCE_READ")
+      }
+      const row = extractReviewSourceData(observed.content, source.reference)
+      if (!row) throw new Error("METHOD_SOURCE_ROW_UNVERIFIED")
+      return { ...source, ...current, ...row }
+    })
+    if (Buffer.byteLength(JSON.stringify(rows)) > 32 * 1024) throw new Error("METHOD_SOURCE_ROWS_LIMIT")
+    return { revision: journal.revision, rows }
+  }
+
   /** Project only requested, still-valid rows. Cached content is a historical snapshot. */
   async snapshotReferences(refs: readonly string[]): Promise<ReviewSourceSnapshot> {
     const requested = [...new Set(z.array(reference).max(2 * maxLinks).parse(refs))]

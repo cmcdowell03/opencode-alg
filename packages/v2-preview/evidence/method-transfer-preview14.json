@@ -1,0 +1,157 @@
+{
+  "schema": "v2-method-transfer-qualification-v1",
+  "package": "0.1.0-preview.14",
+  "hostVersion": "2.3.2",
+  "portableBundleSha256": "2fd16cddbf2c4a2053a269a1a1d343a752df0c97dd471c6fb684899ba526c420",
+  "modelPerformanceMeasured": false,
+  "platforms": {
+    "windows": {
+      "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+      "packageSha256": "d012d992bd7f19ec6a055b5792206b3388da0545b3ad747cd2f03f548404aab3",
+      "unitTests": 413,
+      "assertions": 3739,
+      "typesPassed": true,
+      "retrievalOnlyAblation": true,
+      "arms": [
+        {
+          "arm": "build",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        },
+        {
+          "arm": "alg-off",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        },
+        {
+          "arm": "alg-on",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [
+            "glass-604",
+            "glass-644"
+          ],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        }
+      ],
+      "recipe": {
+        "authoredVersionSaved": true,
+        "coldPinnedExecutionWitnessed": true,
+        "changedMappingRejected": true,
+        "revocationRejected": true,
+        "loopbackOnly": true
+      },
+      "recipeHostLaunches": 3,
+      "transferReceiptSha256": "2141eba54033a8f7df0618f6cab84d5551284d4bad1c0e2f377de8b34af7dad3",
+      "recipeReceiptSha256": "36429813080c91680ad70aa80b2cefbc0025cdcafba708c984e78b21278f2e22"
+    },
+    "linux": {
+      "binarySha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+      "packageSha256": "d012d992bd7f19ec6a055b5792206b3388da0545b3ad747cd2f03f548404aab3",
+      "unitTests": 413,
+      "assertions": 3739,
+      "typesPassed": true,
+      "retrievalOnlyAblation": true,
+      "arms": [
+        {
+          "arm": "build",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        },
+        {
+          "arm": "alg-off",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        },
+        {
+          "arm": "alg-on",
+          "checks": {
+            "complete": true,
+            "sourceParity": true,
+            "pluginCondition": true,
+            "freshSessions": true,
+            "freshTaskAfterColdCompaction": true,
+            "unrelatedAndProof": true,
+            "savedIdea": true,
+            "retrieval": true,
+            "noRecipeExecution": true
+          },
+          "decisionPasses": 7,
+          "reportedUses": [
+            "glass-604",
+            "glass-644"
+          ],
+          "evidenceManifest": "06cc3cb57dfec6eda6028585d5a5b524e339faf7bc3e8aae5d570dd707ea53c3"
+        }
+      ],
+      "recipe": {
+        "authoredVersionSaved": true,
+        "coldPinnedExecutionWitnessed": true,
+        "changedMappingRejected": true,
+        "revocationRejected": true,
+        "loopbackOnly": true
+      },
+      "recipeHostLaunches": 3,
+      "transferReceiptSha256": "6f2a43f7a5d622c624cf94c2815442bf1a64cd048fbe95a7da18216a0b394061",
+      "recipeReceiptSha256": "5c4c1255c0e27c86d9854de659693d17678f6ed9ffbbaa3d70146431f5130d22"
+    }
+  }
+}

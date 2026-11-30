@@ -71,6 +71,68 @@ start with `status`. Its receipts describe the version already inspected.
 An observation of changed content invalidates dependent evidence. The
 read-only ledger can run without an external job service.
 
+### Reuse an investigation method
+
+Preview.14 adds opt-in project-local method learning. A method describes a
+decision, the inputs it needs, where it applies, and a counterexample. An
+owner can derive one from a supported finding. On a later investigation the
+owner receives a short reminder of a relevant method and binds it to evidence
+from the current session. This also works when the source field names differ.
+
+For example, a seal inspection and a wafer inspection can both require
+replaying a measurement against the rule in effect at decision time. Each
+needs its own subject, units, effective window, rule revisions and independent
+check. An execution log answers whether an action occurred. The released
+limits answer whether that action was eligible. A missing fact matters to
+eligibility when its possible values change that answer.
+
+Add `"graphLoop": true` and `"methodLearning": true` to the read-only options
+above. The owner can use `method_save` with a current supported finding to
+save an idea. It can also supply a bounded `revision-replay` field mapping.
+The mapping stores column names. Each investigation supplies its own current
+row references. `method_lineage.priorMethodDigest` links an adaptation to the
+earlier method. The project keeps the versioned records under
+`.opencode/method-memory-v1/`.
+
+Review the column meanings for each implementation. Two columns can share
+units while measuring different quantities. This interpreter uses inclusive
+numeric limits and half-open effective time windows. Its result applies to
+the two supplied rules and the source-attested checks. Where the records
+provide acquisition time, bind it and its clock to check that the measurement
+was available at decision time.
+
+The reminder includes the method digest. Use `method_status` for its full
+definition and recorded use. To enable execution, configure a `methodRecipes`
+entry with `kind` set to `revision-replay`, `methodDigest` set to the reviewed
+method version, and `implementationSha256` set to the pinned interpreter
+digest from [revision-replay.ts](src/revision-replay.ts). Reload the plugin
+after changing these options. Removing the pin withdraws execution permission
+for that version on reload. The owner then supplies references to the current
+investigation's rows using `method_run`. Changed mappings have a new digest.
+
+`method_feedback` records a decline or the owner's reported use. Executing a
+pinned recipe records a separate result with its evidence digest. Independent
+grading is needed to tell whether using a method improved a decision.
+
+From the repository root, run the local transfer comparison and the pin
+acceptance with fresh output directories. Both use an installed OpenCode
+binary and a scripted loopback provider.
+
+```sh
+bun packages/v2-preview/benchmark/method-transfer.ts /absolute/path/to/opencode /absolute/path/to/new-comparison /absolute/path/to/bundle
+bun packages/v2-preview/benchmark/method-recipe-acceptance.ts /absolute/path/to/opencode /absolute/path/to/new-pin-check /absolute/path/to/bundle
+```
+
+The first runner checks the prompts, source reads, decision outputs and
+method delivery in Build and both ALG arms. The second exercises execution
+of a pinned mapping under a fresh owner session. The reports distinguish
+scripted behavior from live-model performance.
+
+Set `methodRetrieval` to `false` with learning enabled to save the same
+candidates while withholding reminders; the comparison uses this control.
+
+### Independent review
+
 For independent review, enable `readOnlyCacheSourceBytes` and configure
 `checkerAgent` as a native subagent allowed to use `alg_read_only_review`.
 This opts the project into storing bounded source content locally. Run

@@ -35,6 +35,9 @@ import { ActiveQuestionProjection, activeQuestion } from "./active-question.ts"
 import { buildTurnStatus, presentTurnTool, turnRoutingSchema } from "./turn-tool.ts"
 import { TurnParticipation } from "./turn-participation.ts"
 import { buildSynthesisReadout, synthesisRequestSchema } from "./synthesis.ts"
+import { MethodMemory } from "./method-memory.ts"
+import { isMethodAction, methodActionFields, methodActions, methodConfig, methodDescription,
+  methodInputProperties, methodInputs, MethodRouting } from "./method-routing.ts"
 
 const agentId = z.string().regex(/^[\w-]{1,80}$/)
 const configSchema = z.object({
@@ -42,6 +45,7 @@ const configSchema = z.object({
   investigationMode: z.enum(["job-backed", "read-only"]).default("job-backed"),
   graphLoop: z.boolean().default(false),
   turnRouting: turnRoutingSchema,
+  ...methodConfig,
   readOnlyCacheSourceBytes: z.boolean().default(false),
   readOnlyEvidenceTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
@@ -63,10 +67,11 @@ const configSchema = z.object({
 const actions = [
   "diagnostics", "create", "admit", "dispatch", "reconcile", "status",
   "set_next_measurement", "start", "read", "result", "revoke", "procedure", "record_finding", "render_report",
+  ...methodActions,
 ] as const
 const readOnlyActions = ["diagnostics", "create", "status", "set_next_measurement", "procedure", "record_finding", "render_report"] as const
 const readOnlyActionNames: ReadonlySet<Action> = new Set(readOnlyActions)
-const jobBackedActions = actions.filter(name => name !== "record_finding" && name !== "render_report")
+const jobBackedActions = actions.filter(name => name !== "record_finding" && name !== "render_report" && !isMethodAction(name))
 const evidenceStatusFields = ["source_path", "source_tool", "reference_offset", "finding_id"] as const
 const graphStatusFields = ["detail", "snapshot_refs"] as const
 const snapshotRefsSchema = z.array(z.string().min(1).max(385)).min(1).max(4)
@@ -75,6 +80,7 @@ const findingSchema = EvidenceFindingSchema
 const emptyEvidence: EvidenceReadView = { revision: 0, sources: [], findings: [], question: null }
 const actionName = z.enum(actions)
 function actionFields(action: typeof actions[number]): { required: string[]; optional: string[] } {
+  if (isMethodAction(action)) return methodActionFields(action)
   switch (action) {
     case "set_next_measurement": return { required: ["expected_decision_revision", "next_action"], optional: ["refutation", "evidence_refs", "report_decision"] }
     case "record_finding": return { required: ["expected_decision_revision", "finding"], optional: [] }
@@ -121,7 +127,7 @@ const toolInput = {
 } as const
 type Action = typeof actions[number]
 
-function registeredInput(readOnly: boolean, graphLoop: boolean, routed: boolean) {
+function registeredInput(readOnly: boolean, graphLoop: boolean, routed: boolean, learning: boolean) {
   const { refutation, runId, citation, result, finding, evidence_refs, report_decision, source_path, source_tool, reference_offset, finding_id, detail, snapshot_refs, ...common } = toolInput.properties
   return {
     ...toolInput,
@@ -136,7 +142,8 @@ function registeredInput(readOnly: boolean, graphLoop: boolean, routed: boolean)
         expected_decision_revision: { ...common.expected_decision_revision,
           description: "Required for set_next_measurement and record_finding. Optional for render_report." },
       } : { refutation, runId, citation, result }),
-      action: { ...common.action, enum: [...(readOnly ? readOnlyActions : jobBackedActions)] },
+      ...(learning && methodInputProperties),
+      action: { ...common.action, enum: [...(readOnly ? readOnlyActions : jobBackedActions), ...(learning ? methodActions : [])] },
     },
   }
 }
@@ -160,8 +167,8 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
     delete tools[TOOL]
   } else {
     const fields = new Set(available.flatMap(action => {
-      const { required } = actionFields(action)
-      return required
+      const { required, optional } = actionFields(action)
+      return isMethodAction(action) ? [...required, ...optional] : required
     }))
     if (refutation && fields.has("next_action")) fields.add("refutation")
     if (readOnly && fields.has("next_action")) {
@@ -175,7 +182,8 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
       if ("synthesis" in input.properties && !checker) fields.add("synthesis")
     }
     const properties = Object.fromEntries(Object.entries(input.properties).filter(([name]) => fields.has(name)))
-    tools[TOOL] = { ...tool, input: structuredClone({
+    const guidance = methodDescription(available)
+    tools[TOOL] = { ...tool, ...(guidance && { description: tool.description + " " + guidance }), input: structuredClone({
       ...input, required: checker ? ["action", "runId"] : ["action"],
       properties: { action: { ...input.properties.action, enum: available }, ...properties },
     }) }
@@ -200,6 +208,7 @@ function ownerActions(view: V2InvestigationView | null, checkerBound: boolean, c
 
 const inputSchema = z.object({
   action: actionName,
+  ...methodInputs,
   runId: z.string().regex(/^v2-checker-[a-f0-9]{48}$/).optional(),
   expected_decision_revision: z.number().int().nonnegative().optional(),
   next_action: z.string().min(1).max(1024).optional(),
@@ -298,7 +307,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const readOnly = config.investigationMode === "read-only"
   const graphLoop = config.graphLoop
   const turnRouting = config.turnRouting
-  const investigationInput = registeredInput(readOnly, graphLoop, !!turnRouting)
+  if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
+      (config.methodRecipes.length && !config.methodLearning)) throw new Error("METHOD_LEARNING_REQUIRES_READ_ONLY_GRAPH")
+  const investigationInput = registeredInput(readOnly, graphLoop, !!turnRouting, config.methodLearning)
   if (turnRouting && (!graphLoop || !readOnly || !config.enabled)) throw new Error("TURN_ROUTING_REQUIRES_READ_ONLY_GRAPH")
   if (graphLoop && !readOnly) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   if (readOnly && (config.ownerAgent === config.checkerAgent || config.preQueryPolicy ||
@@ -331,6 +342,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const delivery = new DeliveryContext()
   const graph = graphLoop ? new ActiveQuestionProjection() : undefined
   const participation = turnRouting ? new TurnParticipation() : undefined
+  const methods = config.methodLearning ? new MethodRouting(new MethodMemory({
+    directory, project: ctx.location.project.id, enabled: true, recipePins: config.methodRecipes,
+  }), runtimeSha256, (ownerId, name) => runContainedPath(directory, journal(ownerId).runId, name), config.methodRetrieval) : undefined
   let observedEvidenceTool: string | undefined
   const brief = bridge ? new OwnerBrief(host, async owner => {
     if (graphLoop) return null
@@ -387,6 +401,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     await ctx.permission.assert({ ...caller, action: tool, resources: ["*"] })
   }
 
+  async function authorizeMethods(owner: Session, view: V2InvestigationView | null | undefined) {
+    await host.owner({ sessionID: owner.id, agent: owner.agent! })
+    await assertReadOnlyTool(owner, TOOL)
+    if (config.approvedProcedure && !await selectedProcedure(view, false)) throw new Error("RESEARCH_PROCEDURE_UNVERIFIED")
+  }
+
   async function evidenceFor(owner: Session, history: () => Promise<DeliveryHistory>, compacting = false,
     current?: Awaited<ReturnType<typeof selectedProcedure>>) {
     if (!bridge || !config.approvedProcedureSha256 || !owner.agent) return
@@ -428,7 +448,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         ...(config.readOnlyCacheSourceBytes ? { cacheSourceBytes: true } : {}) })
   }
 
-  async function observeReads(owner: Session, history = () => ctx.session.context({ sessionID: owner.id })) {
+  async function observeReads(owner: Session, history: () => Promise<DeliveryHistory> = () => ctx.session.context({ sessionID: owner.id })) {
     if (!owner.agent) throw new Error("OWNER_REQUIRED")
     const caller = { sessionID: owner.id, agent: owner.agent }
     async function authorize() {
@@ -661,6 +681,29 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   ): Promise<Record<string, unknown>> {
     if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
     const { action } = input
+    if (isMethodAction(action)) {
+      if (!methods || !bridge) throw new Error("METHOD_LEARNING_DISABLED")
+      const owner = await host.owner(call)
+      const use = (view: V2InvestigationView | null) => methods.execute(action, input, {
+        owner: { id: owner.id, agent: call.agent },
+        decisionRevision: view?.decision_revision,
+        activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
+        history: () => ctx.session.context({ sessionID: owner.id }),
+        evidence: history => observeReads(owner, async () => history),
+        authorize: async () => {
+          if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
+          await authorizeMethods(owner, view)
+        },
+        authorizeSource: async (tool, path) => {
+          await ctx.permission.assert({ sessionID: owner.id, agent: call.agent, action: tool, resources: [path] })
+        },
+      })
+      if (action === "method_status" && !bridge.primary(scope(owner))) {
+        if (input.expected_decision_revision) throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
+        return use(null)
+      }
+      return bridge.withReadOnlyDecision(scope(owner), input.expected_decision_revision, use)
+    }
     if (readOnly && (!readOnlyActionNames.has(action) || input.refutation || input.runId)) throw new Error("READ_ONLY_ACTION_UNAVAILABLE")
     if (!readOnly && (action === "render_report" || action === "record_finding" || input.evidence_refs ||
         input.report_decision || evidenceStatusFields.some(field => input[field] !== undefined)))
@@ -959,6 +1002,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     if (disposed) return
     delivery.clear(request)
     graph?.clear(request)
+    methods?.clear(request)
     // The native host assembles keyed entries before either hook. Scrub inherited
     // or unauthorized owner state even when this turn belongs to another agent.
     const hasBrief = brief ? await brief.prepareRequest(request) : false
@@ -1011,12 +1055,15 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }
       return
     }
-    if (request.agent !== config.ownerAgent) return
+    const withoutMethods = () => {
+      if (methods) presentTool(request, investigationInput, [...readOnlyActions], false, false, readOnly, graphLoop)
+    }
+    if (request.agent !== config.ownerAgent) return withoutMethods()
     let owner: Session
     try {
       owner = await host.owner(request)
     } catch {
-      return
+      return withoutMethods()
     }
     if (!compacting && config.checkerAgent !== config.ownerAgent) {
       if (hasBrief) request.messages = projectPreQueryReceipts(request.messages, runtimeSha256)
@@ -1025,14 +1072,26 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       let ownerHistory: ReturnType<typeof ctx.session.context> | undefined
       const historyForTurn = () => ownerHistory ??= ctx.session.context({ sessionID: owner.id })
       const route = await participation?.route(request, historyForTurn, { ownerAgent: config.ownerAgent, runtimeSha256, compacting })
+      const view = methods || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
+      const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
+        ? await methods.prepare(request, {
+          owner: { id: owner.id, agent: request.agent },
+          history: historyForTurn,
+          decisionRevision: view?.decision_revision,
+          activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
+          authorize: () => authorizeMethods(owner, view),
+        }, compacting).catch((): Action[] => [])
+        : []
+      if (methods && compacting && !route) withoutMethods()
       if (route?.mode === "passive" && !compacting) {
         const available: Action[] = ["status", "create"]
         if (config.approvedProcedure) available.push("procedure")
         if (explicitlyRequests(request, "diagnostics")) available.push("diagnostics")
-        presentTurnTool(request, investigationInput, "idle", available, turnRouting === "routed-compact")
+        if (presentMethods.length) presentTool(request, investigationInput,
+          [...available, ...presentMethods], false, false, readOnly, graphLoop)
+        else presentTurnTool(request, investigationInput, "idle", available, turnRouting === "routed-compact")
         return
       }
-      const view = bridge?.primary(scope(owner))
       if (route && compacting) {
         // Preserve completed source receipts before the native window is discarded.
         // A summary request cannot perform a measurement.
@@ -1050,7 +1109,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         if (bridge && explicitlyRequests(request, "diagnostics")) available.push("diagnostics")
         if (config.approvedProcedure && (readOnly || explicitlyRequests(request, "procedure"))) available.push("procedure")
         if (route && view) available.push("create") // Idempotently open an existing investigation for this turn.
-        const presented = route && route.mode !== "passive" && presentTurnTool(request, investigationInput,
+        available.push(...presentMethods)
+        const presented = !presentMethods.length && route && route.mode !== "passive" && presentTurnTool(request, investigationInput,
           route.mode, available, turnRouting === "routed-compact")
         if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest, readOnly, graphLoop)
       }
@@ -1301,7 +1361,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         options: { permission: TOOL, codemode: false },
         async execute(input, call) {
           const known = z.object({ action: actionName }).safeParse(input)
-          if (known.success && readOnly && !readOnlyActionNames.has(known.data.action)) {
+          if (known.success && isMethodAction(known.data.action) && !methods) {
+            return { content: JSON.stringify({ ok: false, runtimeSha256, error: "METHOD_LEARNING_DISABLED" }) }
+          }
+          if (known.success && readOnly && !isMethodAction(known.data.action) && !readOnlyActionNames.has(known.data.action)) {
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: "READ_ONLY_ACTION_UNAVAILABLE" }) }
           }
           const parsed = inputSchema.safeParse(input)

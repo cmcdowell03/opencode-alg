@@ -1,0 +1,374 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import type { Plugin } from "@opencode/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
+import type { DeliveryHistory } from "../src/delivery.ts"
+import { TOOL } from "../src/host.ts"
+import runtime from "../src/index.ts"
+import { MethodMemory, type MethodCandidate } from "../src/method-memory.ts"
+import { methodReminderHeader } from "../src/method-routing.ts"
+import { revisionReplayImplementationSha256, type RevisionReplayTemplate } from "../src/revision-replay.ts"
+
+const ioTimeoutMs = 30_000
+const project = "method-project"
+const readTool = "native_rows"
+const sealQuestion = "A seal was measured before the specification changed. Which rule governed the release decision and did the compression pass?"
+const waferQuestion = "Reassess the glass wafer bow reading in µm under the changed limit. Was it eligible for routing and was the routing recorded?"
+const generalQuestion = "The reading was taken before the rule changed. Assess eligibility under the rule in force at review."
+const proofQuestion = "Determine from the execution record whether the controller ran the evaluator under the revised rule. The revised eligibility limits were applied to the prior measurement."
+const genuineUnmatched = "Explain how the operator should reconcile the temperature display with the backup probe."
+type NativeRow = DeliveryHistory[number]
+type Tool = { name: string; input: SessionContext["tools"][string]["input"]; description: string;
+  execute(input: object, call: { sessionID: string; agent: string; signal: AbortSignal }): Promise<{ content: string }> }
+type ToolPart = Extract<Extract<NativeRow, { type: "assistant" }>["content"][number], { type: "tool" }>
+type NativeToolInput = Extract<ToolPart["state"], { status: "completed" }>["input"]
+
+async function host(directory: string, overrides: Record<string, unknown> = {}, projectID = project) {
+  const histories = new Map<string, NativeRow[]>()
+  const hooks = new Map<string, (request: SessionContext) => Promise<void>>()
+  let registered: Tool | undefined
+  let sequence = 0
+  let sourceAllowed = true
+  let permitted = true
+  const created = () => ({ created: ++sequence, completed: sequence })
+  const history = (id: string) => histories.get(id) ?? []
+  const append = (id: string, row: NativeRow) => histories.set(id, [...history(id), row])
+  function assistant(id: string, name: string, input: NativeToolInput, output: unknown, agent = "build") {
+    const time = created()
+    const part = {
+      type: "tool", name, id: "call_" + sequence, time,
+      state: { status: "completed", input, content: [{ type: "text", text: JSON.stringify(output) }] },
+    } satisfies ToolPart
+    append(id, { type: "assistant", id: ("msg_tool_" + sequence) as never, agent: agent as never,
+      model: { id: "test", providerID: "offline" } as never, time, finish: "tool-calls", content: [part] })
+  }
+  const hook = async (kind: string, fn: (request: SessionContext) => Promise<void>) => {
+    hooks.set(kind, fn)
+    return { dispose: async () => { hooks.delete(kind) } }
+  }
+  const detach = await runtime.setup({
+    app: { version: "2.3.2" },
+    options: { enabled: true, investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
+      readOnlyEvidenceTools: [readTool], methodLearning: true, ...overrides },
+    location: { directory, project: { id: projectID } },
+    session: {
+      hook, context: async ({ sessionID }: { sessionID: string }) => history(sessionID),
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, projectID, location: { directory },
+        agent: sessionID === "checker" ? "alg-investigation-checker" : "build",
+        ...(sessionID === "checker" || sessionID === "child" ? { parentID: "parent" } : {}) }),
+      instructions: { entry: { list: async () => [], put: async () => {}, remove: async () => {} } },
+    },
+    permission: { async assert({ action, resources }: { action: string; resources: string[] }) {
+      if (!permitted || (!sourceAllowed && action === readTool && resources[0] !== "*")) throw new Error("PERMISSION_DENIED")
+    } },
+    command: { transform(edit: (editor: unknown) => void) {
+      edit({ get: () => undefined, add: () => {} })
+      return { dispose: async () => {} }
+    } },
+    tool: { hook, transform(edit: (editor: unknown) => void) {
+      edit({ get: () => undefined, add: (tool: Tool) => { if (tool.name === TOOL) registered = tool } })
+      return { dispose: async () => {} }
+    } },
+  } as unknown as Plugin.Context)
+  return {
+    detach,
+    history,
+    replace: (id: string, rows: NativeRow[]) => histories.set(id, rows),
+    blockSourcePath: () => { sourceAllowed = false },
+    blockOwner: () => { permitted = false },
+    user(id: string, text: string) {
+      const time = created()
+      append(id, { type: "user", id: ("msg_user_" + id + "_" + sequence) as never, text, time })
+    },
+    cut(id: string, status: "running" | "completed") {
+      const row = { type: "compaction", id: ("msg_cut_" + id) as never, status, reason: "auto", time: created(), summary: "Prior progress." } as const
+      append(id, row)
+      return row
+    },
+    rows(id: string, rows: readonly object[], path = "packet.json", agent = "build") {
+      assistant(id, readTool, { path }, { path, receipt: "read-" + (sequence + 1), content: JSON.stringify(rows) }, agent)
+    },
+    async request(id: string, text = "Current request", compacting = false, agent = "build", toolAvailable = true) {
+      const request = {
+        sessionID: id, agent, system: [], messages: [{ role: "user", content: [{ type: "text", text }] }],
+        tools: toolAvailable ? { [TOOL]: { description: registered!.description, input: registered!.input } } : {},
+      } as unknown as SessionContext
+      await hooks.get(compacting ? "compaction" : "context")?.(request)
+      const texts = request.messages.flatMap(message => typeof message.content === "string" ? [message.content] :
+        message.content.flatMap(part => part.type === "text" ? [part.text] : []))
+      const reminders = texts.filter(text => text.startsWith(methodReminderHeader))
+      const actions = (request.tools[TOOL]?.input as { properties?: { action?: { enum?: string[] } } } | undefined)
+        ?.properties?.action?.enum ?? []
+      return { reminders, actions, request,
+        reminder: reminders[0] && JSON.parse(reminders[0].slice(reminders[0].indexOf("\n", methodReminderHeader.length) + 1)) }
+    },
+    async call(id: string, action: string, fields = {}, agent = "build") {
+      const input = { action, ...fields }
+      const { content } = await registered!.execute(input, { sessionID: id, agent, signal: new AbortController().signal })
+      const output = JSON.parse(content)
+      assistant(id, TOOL, input, output, agent)
+      return output
+    },
+  }
+}
+type Host = Awaited<ReturnType<typeof host>>
+
+const rule = { revision: "revision", scope: "scope", basis: "basis", unit: "unit", lower: "lower", upper: "upper",
+  released: "released", effectiveFrom: "from", effectiveUntil: "until", clock: "clock", action: "action" }
+const template: RevisionReplayTemplate = {
+  oldRule: rule, newRule: { ...rule, previousRevision: "prior" },
+  measurement: { subject: "subject", scope: "scope", basis: "basis", unit: "unit", value: "value" },
+  timing: { subject: "subject", at: "at", clock: "clock" },
+  checks: [{ subject: "subject", valid: "valid", independent: "independent", passed: "passed" }],
+  action: { subject: "subject", kind: "kind", verified: "verified", occurred: "occurred" },
+}
+const parent: MethodCandidate = {
+  decisionKind: "revision-replay", recipeKind: "revision-replay",
+  applicability: "Reassess a seal compression measurement in newtons at release.",
+  counterexample: "A changed limit alone cannot establish a recorded action.",
+  requiredRoles: [{ name: "compression", unit: "newtons" }, { name: "oldRule", unit: "source" },
+    { name: "newRule", unit: "source" }, { name: "time", unit: "clock" }, { name: "action", unit: "boolean" },
+    { name: "evidence", unit: "source" }, { name: "checks", unit: "boolean" }],
+  implementation: { version: 1, template },
+}
+const wafer: MethodCandidate = {
+  ...parent, applicability: "Apply to glass wafer bow during routing.",
+  requiredRoles: [{ name: "waferBow", unit: "µm" }, ...parent.requiredRoles.slice(1)],
+  implementation: { version: 1, template: { ...template, measurement: { ...template.measurement, value: "bow" } } },
+}
+const entities = { subject: "article", scope: "process", basis: "measurement", unit: "µm", clock: "ticks" }
+const records = [
+  { id: "ruleOld", ...entities, revision: "old", lower: 0, upper: 5, released: true, from: 0, until: 10, action: "routing" },
+  { id: "ruleNew", ...entities, revision: "new", prior: "old", lower: 0, upper: 9, released: true, from: 10, until: null, action: "routing" },
+  { id: "observation", ...entities, value: 7, bow: 7 },
+  { id: "review", ...entities, at: 11 },
+  { id: "check", ...entities, valid: true, independent: true, passed: true },
+]
+const ref = (role: string) => "packet.json#" + role
+const bindings = { oldRule: ref("ruleOld"), newRule: ref("ruleNew"), measurement: ref("observation"),
+  timing: ref("review"), checks: [ref("check")] }
+const pin = (methodDigest: string) => ({ methodDigest, kind: "revision-replay", implementationSha256: revisionReplayImplementationSha256 })
+const decision = { expected_decision_revision: 0 }
+const findingId = "bounded-measurement"
+
+async function currentFinding(h: Host, session: string, prompt: string) {
+  h.user(session, prompt)
+  expect((await h.call(session, "create")).ok).toBe(true)
+  h.rows(session, records)
+  const recorded = await h.call(session, "record_finding", {
+    ...decision, finding: { id: findingId, interpretation: "The measurement is 7.", support: [ref("observation")], counterevidence: [] },
+  })
+  expect(recorded).toMatchObject({ finding_status: "supported", outcome: "recorded" })
+}
+async function save(h: Host, session: string, candidate: MethodCandidate, priorMethodDigest?: string) {
+  expect((await h.request(session)).actions).toContain("method_save")
+  const receipt = await h.call(session, "method_save", { ...decision, finding_id: findingId, candidate,
+    ...(priorMethodDigest ? { method_lineage: { priorMethodDigest } } : {}) })
+  expect(receipt).toMatchObject({ ok: true })
+  return receipt.method as MethodCandidate & { digest: string }
+}
+async function isolated(run: (directory: string, attach: typeof host) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), "alg-method-host-"))
+  const cleanups: (() => Promise<void>)[] = []
+  const attach: typeof host = async (...args) => {
+    const h = await host(...args)
+    cleanups.push(h.detach)
+    return h
+  }
+  try { await run(directory, attach) }
+  finally {
+    await Promise.all(cleanups.map(cleanup => cleanup()))
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test("a native supported finding unlocks durable idea capture on an unrelated methodological task, with retrieval off", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, { methodRetrieval: false })
+    h.user("unmatched", genuineUnmatched)
+    expect((await h.request("unmatched")).actions).not.toContain("method_save")
+    await currentFinding(h, "unmatched", genuineUnmatched)
+    const { implementation: _implementation, recipeKind: _kind, ...idea } = parent
+    const candidate = { ...idea, decisionKind: "temperature-reconciliation" }
+    const first = await save(h, "unmatched", candidate)
+    const window = h.history("unmatched")
+    await h.detach()
+    const restarted = await attach(directory, { methodRetrieval: false })
+    restarted.replace("unmatched", window)
+    expect((await save(restarted, "unmatched", candidate)).digest).toBe(first.digest)
+    restarted.user("cold", "Assess temperature reconciliation for the separate measurement.")
+    expect((await restarted.request("cold")).reminders).toHaveLength(0)
+    const enabled = await attach(directory)
+    enabled.user("cold", "Assess temperature reconciliation for the separate measurement.")
+    expect((await enabled.request("cold")).reminder).toMatchObject({ digest: first.digest, recipe_available: false })
+  }), ioTimeoutMs)
+
+test("cold selection traverses a populated catalog and exposes full definition without origin", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "original", sealQuestion)
+    const base = await save(h, "original", parent)
+    const memory = new MethodMemory({ directory, project, enabled: true })
+    const origin = { sessionId: "seed", findingId, provenanceSha256: "f".repeat(64) }
+    for (let i = 0; i < 48; i++) {
+      await memory.saveCandidate({ ...parent, decisionKind: "unrelated-" + i, recipeKind: undefined, implementation: undefined }, origin)
+    }
+    const frontPage = await memory.listCandidates({ limit: 16 })
+    expect(frontPage).toHaveLength(16)
+    expect(frontPage.map(method => method.digest)).not.toContain(base.digest)
+    const fresh = await attach(directory, { methodRecipes: [pin(base.digest)] })
+    fresh.user("new", sealQuestion)
+    const request = await fresh.request("new")
+    expect(request.reminders).toHaveLength(1)
+    expect(Buffer.byteLength(request.reminders[0]!)).toBeLessThanOrEqual(1024)
+    expect(request.reminder).toMatchObject({ digest: base.digest, recipe_available: true, omitted_roles: 1 })
+    expect(request.actions).toContain("method_status")
+    const status = await fresh.call("new", "method_status", { method_digest: base.digest })
+    expect(status).toMatchObject({ recipe_pin: "pinned", method: { digest: base.digest, implementation: { template } },
+      method_events: [{ kind: "suggested" }] })
+    expect(status.method.requiredRoles).toHaveLength(7)
+    expect(status.method).not.toHaveProperty("origin")
+    expect((await fresh.request("new")).reminders).toHaveLength(0)
+  }), ioTimeoutMs)
+
+test("a related adapted method is selected using task scope and exact pin; ambiguous parent is advisory", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "original", sealQuestion)
+    const base = await save(h, "original", parent)
+    await currentFinding(h, "adapter", waferQuestion)
+    expect((await h.request("adapter")).reminder).toMatchObject({ digest: base.digest })
+    const adapted = await save(h, "adapter", wafer, base.digest)
+    expect(adapted.digest).not.toBe(base.digest)
+    const fresh = await attach(directory, { methodRecipes: [pin(base.digest), pin(adapted.digest)] })
+    await currentFinding(fresh, "ambiguous", generalQuestion)
+    const advisory = await fresh.request("ambiguous")
+    expect(advisory.reminder).toMatchObject({ digest: base.digest, recipe_available: false })
+    expect(advisory.actions).not.toContain("method_run")
+    expect(await fresh.call("ambiguous", "method_run", { ...decision, method_digest: base.digest, recipe_bindings: bindings }))
+      .toMatchObject({ ok: false, error: "METHOD_OUTSIDE_DECISION_SCOPE" })
+    fresh.user("fresh", waferQuestion)
+    expect((await fresh.request("fresh")).reminder).toMatchObject({ digest: adapted.digest, recipe_available: true })
+    await fresh.call("fresh", "create")
+    const args = { ...decision, method_digest: adapted.digest, recipe_bindings: bindings }
+    expect((await fresh.call("fresh", "method_run", args)).ok).toBe(false)
+    fresh.rows("fresh", records)
+    expect((await fresh.request("fresh")).actions).toContain("method_run")
+    expect((await fresh.call("fresh", "method_run", { ...args, recipe_bindings: { ...bindings,
+      measurement: { reference: ref("observation"), field: "value" } } })).ok).toBe(false)
+    const result = await fresh.call("fresh", "method_run", args)
+    expect(result).toMatchObject({ ok: true, method_state: "executed", implementationSha256: revisionReplayImplementationSha256,
+      result: { scope: "bound-inputs-only", effectiveRevision: "new", eligibility: "eligible", action: "unknown" } })
+    const status = await fresh.call("fresh", "method_status", { method_digest: adapted.digest })
+    expect(status.method_events).toContainEqual(expect.objectContaining({ kind: "executed", eligibility: "eligible", action: "unknown",
+      evidenceSha256: result.evidenceSha256, resultSha256: result.resultSha256 }))
+    expect(status.method_events.every((event: object) => !Object.hasOwn(event, "outcome"))).toBe(true)
+  }), ioTimeoutMs)
+
+test("continuation after an actual cut survives a new router with a neutral prompt and excludes unrelated turns and proof-only", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "seed", sealQuestion)
+    const base = await save(h, "seed", parent)
+    h.user("resuming", waferQuestion)
+    expect((await h.request("resuming")).reminder.digest).toBe(base.digest)
+    await h.call("resuming", "create")
+    const runningCut = h.cut("resuming", "running")
+    expect((await h.request("resuming", "Continue.", true)).reminders).toHaveLength(0)
+    await h.detach()
+    const restarted = await attach(directory)
+    const cut = { ...runningCut, status: "completed" as const }
+    restarted.replace("resuming", [cut])
+    restarted.user("resuming", "Continue.")
+    expect((await restarted.request("resuming", "Continue.")).reminder).toMatchObject({ digest: base.digest })
+    restarted.replace("resuming", [cut])
+    restarted.user("resuming", "Summarize this document's authorship.")
+    restarted.user("resuming", "Continue.")
+    expect((await restarted.request("resuming", waferQuestion)).reminders).toHaveLength(0)
+    restarted.user("proof", proofQuestion)
+    expect((await restarted.request("proof", waferQuestion)).reminders).toHaveLength(0)
+    expect((await restarted.request("synthetic", waferQuestion)).reminders).toHaveLength(0)
+  }), ioTimeoutMs)
+
+test("a neutral continuation preserves a decline across compaction and host restart", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "seed", sealQuestion)
+    const method = await save(h, "seed", parent)
+    h.user("resuming", waferQuestion)
+    expect((await h.request("resuming")).reminder.digest).toBe(method.digest)
+    await h.call("resuming", "create")
+    const declined = await h.call("resuming", "method_feedback", { ...decision,
+      method_digest: method.digest, method_feedback: { kind: "declined" } })
+    expect(declined.method_state).toBe("declined")
+    const cut = h.cut("resuming", "running")
+    await h.request("resuming", "Continue.", true)
+    await h.detach()
+    const restarted = await attach(directory)
+    restarted.replace("resuming", [{ ...cut, status: "completed" }])
+    restarted.user("resuming", "Continue.")
+    const projection = await restarted.request("resuming", "Continue.")
+    expect(projection.reminders).toHaveLength(0)
+    expect(projection.actions).not.toContain("method_run")
+    const result = await restarted.call("resuming", "method_status", { method_digest: method.digest })
+    expect(result.method_events).toContainEqual(expect.objectContaining({ kind: "declined" }))
+  }), ioTimeoutMs)
+
+test("owner permissions, child isolation and project identity apply to method actions; feedback remains a report", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "seed", sealQuestion)
+    const base = await save(h, "seed", parent)
+    const different = await attach(directory, {}, "other-project")
+    different.user("cold", sealQuestion)
+    expect((await different.request("cold")).reminders).toHaveLength(0)
+    const disabled = await attach(directory, { methodLearning: false })
+    disabled.user("cold", sealQuestion)
+    expect((await disabled.request("cold")).actions).not.toContain("method_save")
+    expect(await disabled.call("cold", "method_status", { method_digest: base.digest })).toMatchObject({ ok: false, error: "METHOD_LEARNING_DISABLED" })
+    for (const [id, agent] of [["child", "build"], ["checker", "alg-investigation-checker"]] as const) {
+      h.user(id, sealQuestion)
+      const request = await h.request(id, sealQuestion, false, agent)
+      expect(request.reminders).toHaveLength(0)
+      expect(request.actions).not.toContain("method_status")
+      expect(await h.call(id, "method_status", { method_digest: base.digest }, agent)).toMatchObject({ ok: false, error: "OWNER_REQUIRED" })
+    }
+    h.user("absent", sealQuestion)
+    expect((await h.request("absent", sealQuestion, false, "build", false)).reminders).toHaveLength(0)
+    await currentFinding(h, "manual", waferQuestion)
+    expect((await h.request("manual")).reminder.digest).toBe(base.digest)
+    expect(await h.call("manual", "method_feedback", {
+      ...decision, method_digest: base.digest, method_feedback: { kind: "used", finding_id: findingId },
+    })).toMatchObject({ ok: true, method_state: "reported_use", finding_id: findingId })
+    const events = (await h.call("manual", "method_status", { method_digest: base.digest })).method_events
+    expect(events).toContainEqual(expect.objectContaining({ kind: "used", source: "model-reported",
+      findingId, provenanceSha256: expect.stringMatching(/^[a-f0-9]{64}$/) }))
+    expect(events.every((event: object) => !Object.hasOwn(event, "outcome"))).toBe(true)
+    await currentFinding(h, "permission", sealQuestion)
+    h.blockSourcePath()
+    expect(await h.call("permission", "method_save", { ...decision, finding_id: findingId, candidate: wafer }))
+      .toMatchObject({ ok: false, error: "PERMISSION_DENIED" })
+    h.blockOwner()
+    h.user("denied", sealQuestion)
+    const denied = await h.request("denied")
+    expect(denied.reminders).toHaveLength(0)
+    expect(denied.actions).toContain("create")
+  }), ioTimeoutMs)
+
+test("a singleton candidate cannot surface or execute for a task inside its literal exclusion", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    await currentFinding(h, "original", sealQuestion)
+    const base = await save(h, "original", { ...parent, excludeTerms: ["glass wafer"] })
+    const fresh = await attach(directory, { methodRecipes: [pin(base.digest)] })
+    await currentFinding(fresh, "excluded", waferQuestion.replace("glass wafer", "GLASS WAFER"))
+    const excluded = await fresh.request("excluded", sealQuestion)
+    expect(excluded.reminders).toHaveLength(0)
+    expect(excluded.actions).not.toContain("method_run")
+    expect(await fresh.call("excluded", "method_run", { ...decision, method_digest: base.digest, recipe_bindings: bindings }))
+      .toMatchObject({ ok: false, error: "METHOD_NOT_SUGGESTED" })
+    fresh.user("included", waferQuestion.replace("glass wafer", "glass wafering tool"))
+    expect((await fresh.request("included")).reminder).toMatchObject({ digest: base.digest })
+  }), ioTimeoutMs)
