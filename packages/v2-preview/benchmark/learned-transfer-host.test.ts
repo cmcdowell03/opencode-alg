@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { hostVersion, type transcript } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { buildPreview } from "../build.ts"
 import { learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { learnedTransferActions, learnedTransferHistoryPath, learnedTransferNativeLimits, learnedTransferRequestMetrics,
@@ -71,7 +71,12 @@ test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence
   try {
     const bundle = join(scratch, "bundle")
     await hostVersion(binary!, join(scratch, "version"))
-    await buildPreview(bundle)
+    // Bun.build in the shared test process can emit unresolved imports in the preview.
+    const build = Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle], {
+      stdout: "ignore", stderr: "pipe",
+    })
+    const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
+    expect(exitCode, stderr).toBe(0)
     const project = await fixtureProject(scratch)
     const called = new Set<string>()
     const sourceAnswer = scriptedLearnedTransferAnswer(learningSource)
@@ -148,4 +153,3 @@ test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence
     await rm(scratch, { recursive: true, force: true })
   }
 }, 100_000)
-

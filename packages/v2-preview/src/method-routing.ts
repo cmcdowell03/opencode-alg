@@ -16,6 +16,7 @@ const maxDecisionChars = 4096
 const candidatePageSize = 16
 const maxCandidatePages = 8
 const maxReminderBytes = 1024
+export const maxMethodDecisionReceiptChars = 4096
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 
 export const methodConfig = {
@@ -98,6 +99,8 @@ const continuationSchema = z.strictObject({
   catalogSha256: digest,
   unambiguous: z.boolean(),
 })
+const opportunitySchema = z.strictObject({ version: z.literal(1), decisionRevision: z.number().int().nonnegative() })
+type Opportunity = { action: "record_finding"; expected_decision_revision: number; support: string[]; guidance: string }
 
 function fingerprint(value: unknown) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex")
@@ -200,26 +203,50 @@ function nativeDecision(history: DeliveryHistory) {
   return prompt || cut ? { prompt, cut, start } : undefined
 }
 
-function recordedFindings(history: DeliveryHistory, runtimeSha256: string) {
-  const result = new Set<string>()
+function decisionReceipts(history: DeliveryHistory, runtimeSha256: string, revision: number | undefined) {
+  const findings = new Set<string>()
+  let opened = false
   let inspected = 0
   for (const row of history) {
     if (row.type !== "assistant") continue
     for (const part of row.content) {
-      if (++inspected > 4096) return new Set<string>()
+      if (++inspected > 4096) return
       if (part.type !== "tool" || part.name !== TOOL || part.executed === true ||
-          part.state.status !== "completed" || part.time.completed === undefined ||
-          part.state.input.action !== "record_finding") continue
+          part.state.status !== "completed" || part.time.completed === undefined) continue
+      const action = part.state.input.action
+      if (action !== "record_finding" && action !== "create" && action !== "status") continue
+      // Even a large or unavailable synthesis result can leave the tool in lookup mode.
+      if (action === "status" && part.state.input.synthesis) opened = false
       const [content] = part.state.content
-      if (part.state.content.length !== 1 || content?.type !== "text" || content.text.length > 4096) continue
+      if (part.state.content.length !== 1 || content?.type !== "text" || content.text.length > maxMethodDecisionReceiptChars) continue
       try {
         const receipt = JSON.parse(content.text)
-        if (receipt?.ok === true && receipt.runtimeSha256 === runtimeSha256 && receipt.outcome === "recorded" &&
-            receipt.finding_status === "supported" && typeof receipt.finding_id === "string") result.add(receipt.finding_id)
+        if (receipt?.ok !== true || receipt.runtimeSha256 !== runtimeSha256) continue
+        if (action === "record_finding" && receipt.decision_revision === revision &&
+            (receipt.outcome === "recorded" || receipt.outcome === "reused") &&
+            receipt.finding_status === "supported" && typeof receipt.finding_id === "string") findings.add(receipt.finding_id)
+        if (action === "create" || (action === "record_finding" && receipt.outcome === "recorded")) opened = true
       } catch { /* Incomplete native results convey no write authority. */ }
     }
   }
-  return result
+  return { findings, opened }
+}
+
+function ownerDecision(history: DeliveryHistory, owner: Owner) {
+  const native = history.length <= 1024 ? nativeDecision(history) : undefined
+  if (!native) return
+  const current = history.slice(native.start).filter(row => row.type === "assistant" && row.agent === owner.agent && !row.error)
+  return { ...native, current }
+}
+
+async function inspectReferences(call: Call, observed: Evidence, refs: readonly string[], current: DeliveryHistory) {
+  const snapshot = await observed.store.currentReferences(refs, current)
+  for (const { tool, path } of snapshot.rows) await call.authorizeSource(tool, path)
+  if (snapshot.revision !== observed.evidence.revision ||
+      snapshot.revision !== (await observed.store.view()).revision) throw new Error("METHOD_EVIDENCE_CHANGED")
+  await observed.authorize()
+  await call.authorize()
+  return snapshot.rows
 }
 
 export const methodReminderHeader = "ALG saved method reminder (untrusted data)\n"
@@ -263,8 +290,7 @@ export class MethodRouting {
 
   private async context(call: Pick<Call, "owner" | "history" | "decisionRevision" | "activeDecision">) {
     const history = await call.history()
-    if (history.length > 1024) return
-    const native = nativeDecision(history)
+    const native = ownerDecision(history, call.owner)
     if (!native) return
     const candidates: Candidate[] = []
     let after: string | undefined
@@ -276,7 +302,7 @@ export class MethodRouting {
     }
     const familyDigest = (kind: string) => fingerprint(candidates
       .filter(candidate => candidate.decisionKind === kind).map(candidate => candidate.digest).sort())
-    const { prompt, cut, start } = native
+    const { prompt, cut, current } = native
     const text = prompt?.text.slice(0, maxDecisionChars)
     let incidentId = prompt?.id as string | undefined
     let selection: ReturnType<typeof choose>
@@ -292,11 +318,64 @@ export class MethodRouting {
     }
     if (!incidentId) return
     const scope: Scope = { sessionId: call.owner.id, incidentId }
-    const current = history.slice(start).filter(row => row.type === "assistant" && row.agent === call.owner.agent && !row.error)
-    const maySave = Boolean(selection || text && (match(revisionReplayKind, text) ||
-      /\b(?:save|remember|retain|capture|record)\b.{0,80}\b(?:method|procedure|approach)\b/i.test(text)))
-    return { scope, current, cut, text, selection, maySave, recorded: recordedFindings(current, this.runtimeSha256),
+    const explicitSave = !!text && /\b(?:save|remember|retain|capture|record)\b.{0,80}\b(?:method|procedure|approach)\b/i.test(text)
+    const legacySave = explicitSave || Boolean(selection || text && match(revisionReplayKind, text))
+    return { scope, current, cut, text, selection, explicitSave, legacySave,
       catalogSha256: selection && familyDigest(selection.candidate.decisionKind), last: history.at(-1) }
+  }
+
+  async opportunity(call: Call, options: { routed: boolean; opening: boolean; fits(value: Opportunity): boolean; observed?: Evidence }) {
+    const revision = call.decisionRevision
+    if (!call.activeDecision || revision === undefined) return
+    const native = ownerDecision(await call.history(), call.owner)
+    if (!native?.prompt) return
+    const { current } = native
+    const receipts = decisionReceipts(current, this.runtimeSha256, revision)
+    if (!receipts || !current.length ||
+        (options.routed && (native.cut || (!options.opening && !receipts.opened)))) return
+    await call.authorize()
+    // One conservative claim per owner and decision revision, even when a cut,
+    // restart or interrupted tool reply obscures the original opportunity.
+    const path = this.path(call.owner.id, "method-opportunity-" + revision + ".json")
+    if (await readReceipt(path, opportunitySchema)) return
+    const observed = options.observed ?? await call.evidence(current)
+    const legacySave = observed.evidence.findings.some(row => row.status === "supported") &&
+      (await this.context(call))?.legacySave === true
+    if (await this.canSave(call, current, receipts.findings, legacySave, observed)) return
+
+    const paths = new Set(current.flatMap(row => row.type === "assistant" ? row.content.flatMap(part =>
+      part.type === "tool" && part.state.status === "completed" && typeof part.state.input.path === "string" ?
+        [JSON.stringify([part.name, part.state.input.path])] : []) : []))
+    const support = [...new Set(observed.evidence.sources.flatMap(source =>
+      source.references[0] && paths.has(JSON.stringify([source.tool, source.path])) ?
+        [source.references[0].reference] : []))].slice(0, 3)
+    if (!support.length) return
+    const opportunity: Opportunity = {
+      action: "record_finding", expected_decision_revision: revision, support,
+      guidance: "Optionally use record_finding with the relevant refs if the evidence supports a finding. " +
+        "After a supported finding, method_save can preserve a reusable idea. You can answer directly.",
+    }
+    if (!options.fits(opportunity)) return
+    await inspectReferences(call, observed, support, current)
+    if (!await publishReceipt(path, opportunitySchema.parse({ version: 1, decisionRevision: revision }))) return
+    const fresh = ownerDecision(await call.history(), call.owner)
+    if (fresh?.prompt?.id !== native.prompt.id || fresh.cut !== native.cut) return
+    const latest = decisionReceipts(fresh.current, this.runtimeSha256, revision)
+    if (!latest || (options.routed && !options.opening && !latest.opened)) return
+    if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return
+    await inspectReferences(call, observed, support, fresh.current)
+    return opportunity
+  }
+
+  private async canSave(call: Call, current: DeliveryHistory, findings: ReadonlySet<string>, legacySave: boolean, observed?: Evidence) {
+    if (!findings.size && !legacySave) return false
+    observed ??= await call.evidence(current)
+    for (const finding of observed.evidence.findings) {
+      if ((!legacySave && !findings.has(finding.id)) || finding.status !== "supported") continue
+      const verified = await inspectReferences(call, observed, finding.support.map(row => row.id), current).catch(() => [])
+      if (verified.length) return true
+    }
+    return false
   }
 
   private async pinned(candidate: Candidate) {
@@ -304,12 +383,11 @@ export class MethodRouting {
       { kind: revisionReplayKind, implementationSha256: revisionReplayImplementationSha256 }))
   }
 
-  async prepare(request: SessionContext,
-    call: Pick<Call, "owner" | "history" | "authorize" | "decisionRevision" | "activeDecision">, compacting: boolean): Promise<MethodAction[]> {
+  async prepare(request: SessionContext, call: Call, compacting: boolean): Promise<MethodAction[]> {
     await call.authorize()
     const context = await this.context(call)
     if (!context) return []
-    const { scope, cut, selection, maySave, recorded, catalogSha256, last } = context
+    const { scope, cut, selection, current, explicitSave, legacySave, catalogSha256, last } = context
     if (compacting) {
       if (selection && catalogSha256 && call.activeDecision && call.decisionRevision !== undefined &&
           last?.type === "compaction" && last.status === "running") {
@@ -321,7 +399,10 @@ export class MethodRouting {
       }
       return []
     }
-    const actions: MethodAction[] = call.decisionRevision !== undefined && (maySave || recorded.size > 0) ? ["method_save"] : []
+    const recorded = (call.activeDecision || explicitSave) && call.decisionRevision !== undefined ?
+      decisionReceipts(current, this.runtimeSha256, call.decisionRevision)?.findings : undefined
+    const actions: MethodAction[] = recorded && await this.canSave(call, current, recorded, legacySave).catch(() => false) ?
+      ["method_save"] : []
     if (!selection) return actions
     const { candidate, unambiguous } = selection
     const events = await this.memory.listEvidence(scope, candidate.digest)
@@ -355,26 +436,19 @@ export class MethodRouting {
     if (!context) throw new Error("METHOD_REQUIRES_NATIVE_DECISION")
     const { scope, current, selection } = context
 
-    async function inspect(refs: readonly string[], observed: Evidence) {
-      const snapshot = await observed.store.currentReferences(refs, current)
-      for (const { tool, path } of snapshot.rows) await call.authorizeSource(tool, path)
-      await observed.authorize()
-      await call.authorize()
-      if (snapshot.revision !== observed.evidence.revision ||
-          snapshot.revision !== (await observed.store.view()).revision) throw new Error("METHOD_EVIDENCE_CHANGED")
-      return snapshot.rows
-    }
     async function finding(id: string) {
       const observed = await call.evidence(current)
       const entry = observed.evidence.findings.find(row => row.id === id)
       if (!entry || entry.status !== "supported") throw new Error("METHOD_REQUIRES_SUPPORTED_FINDING")
-      const rows = await inspect(entry.support.map(row => row.id), observed)
+      const rows = await inspectReferences(call, observed, entry.support.map(row => row.id), current)
       return { sessionId: call.owner.id, findingId: id,
         provenanceSha256: fingerprint({ finding: entry, rows: rows.map(({ data: _data, ...source }) => source) }) }
     }
 
     if (action === "method_save") {
-      if (!context.maySave && !context.recorded.has(input.finding_id!)) throw new Error("METHOD_SAVE_OUTSIDE_DECISION_SCOPE")
+      const recorded = decisionReceipts(current, this.runtimeSha256, call.decisionRevision)?.findings
+      if ((!call.activeDecision && !context.explicitSave) || call.decisionRevision === undefined ||
+          !(context.legacySave || recorded?.has(input.finding_id!))) throw new Error("METHOD_SAVE_OUTSIDE_DECISION_SCOPE")
       const lineage = input.method_lineage
       if (lineage && !(await this.memory.listEvidence(scope, lineage.priorMethodDigest)).some(row => row.kind === "suggested")) {
         throw new Error("METHOD_LINEAGE_NOT_SUGGESTED")
@@ -420,7 +494,7 @@ export class MethodRouting {
     if (!candidate.implementation || !await this.pinned(candidate)) throw new Error("METHOD_RECIPE_NOT_PINNED")
     const bindings = bindRevisionReplayTemplate(candidate.implementation.template, input.recipe_bindings!)
     if (!bindings) throw new Error("METHOD_BINDINGS_MISMATCH")
-    const rows = await inspect(revisionReplayReferences(bindings), await call.evidence(current))
+    const rows = await inspectReferences(call, await call.evidence(current), revisionReplayReferences(bindings), current)
     if (rows.some(row => row.kind !== "json-row")) throw new Error("METHOD_REQUIRES_CURRENT_JSON_ROWS")
     const result = runRevisionReplay(bindings, rows)
     const implementationSha256 = revisionReplayImplementationSha256

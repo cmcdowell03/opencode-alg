@@ -8,7 +8,7 @@ import type { DeliveryHistory } from "../src/delivery.ts"
 import { TOOL } from "../src/host.ts"
 import runtime from "../src/index.ts"
 import { MethodMemory, type MethodCandidate } from "../src/method-memory.ts"
-import { methodReminderHeader } from "../src/method-routing.ts"
+import { maxMethodDecisionReceiptChars, methodReminderHeader } from "../src/method-routing.ts"
 import { revisionReplayImplementationSha256, type RevisionReplayTemplate } from "../src/revision-replay.ts"
 
 const ioTimeoutMs = 30_000
@@ -32,6 +32,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   let sequence = 0
   let sourceAllowed = true
   let permitted = true
+  let authorizePath: ((path: string) => void | Promise<void>) | undefined
   const created = () => ({ created: ++sequence, completed: sequence })
   const history = (id: string) => histories.get(id) ?? []
   const append = (id: string, row: NativeRow) => histories.set(id, [...history(id), row])
@@ -62,6 +63,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     },
     permission: { async assert({ action, resources }: { action: string; resources: string[] }) {
       if (!permitted || (!sourceAllowed && action === readTool && resources[0] !== "*")) throw new Error("PERMISSION_DENIED")
+      if (action === readTool && resources[0] && resources[0] !== "*") await authorizePath?.(resources[0])
     } },
     command: { transform(edit: (editor: unknown) => void) {
       edit({ get: () => undefined, add: () => {} })
@@ -77,6 +79,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     history,
     replace: (id: string, rows: NativeRow[]) => histories.set(id, rows),
     blockSourcePath: () => { sourceAllowed = false },
+    onSourcePath: (check: NonNullable<typeof authorizePath>) => { authorizePath = check },
     blockOwner: () => { permitted = false },
     user(id: string, text: string) {
       const time = created()
@@ -89,6 +92,9 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     },
     rows(id: string, rows: readonly object[], path = "packet.json", agent = "build") {
       assistant(id, readTool, { path }, { path, receipt: "read-" + (sequence + 1), content: JSON.stringify(rows) }, agent)
+    },
+    markdown(id: string, path: string, content: string, agent = "build") {
+      assistant(id, readTool, { path }, { path, receipt: "read-" + (sequence + 1), content }, agent)
     },
     async request(id: string, text = "Current request", compacting = false, agent = "build", toolAvailable = true) {
       const request = {
@@ -184,6 +190,187 @@ async function isolated(run: (directory: string, attach: typeof host) => Promise
   }
 }
 
+test("fresh owner evidence after read, create and status offers optional finding capture before method saving", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, { turnRouting: undefined, methodRetrieval: false })
+    h.user("source", genuineUnmatched)
+    h.markdown("source", "probe.md", "The independent probe reads 11 degrees.")
+    h.markdown("source", "display.md", "The display reads 12 degrees.")
+    const created = await h.call("source", "create")
+    expect(created.learning_opportunity).toMatchObject({
+      action: "record_finding", ...decision, support: ["probe.md", "display.md"],
+    })
+    expect(created.learning_opportunity.guidance).toContain("method_save")
+    expect(created.learning_opportunity.guidance).toContain("answer")
+    expect(await h.call("source", "status")).not.toHaveProperty("learning_opportunity")
+    const offered = await h.request("source")
+    expect(offered.actions).toContain("record_finding")
+    expect(offered.actions).not.toContain("method_save")
+    expect(await h.call("source", "record_finding", { ...decision, finding: { id: findingId,
+      interpretation: "The two readings differ by one degree.", support: created.learning_opportunity.support,
+      counterevidence: [] } })).toMatchObject({ ok: true, finding_status: "supported" })
+    expect(await h.call("source", "status")).not.toHaveProperty("learning_opportunity")
+    expect((await h.request("source")).actions).toContain("method_save")
+  }), ioTimeoutMs)
+
+test("plain status offers capture once for current authorized reads and ignores older or non-owner evidence", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("scope", genuineUnmatched)
+    expect(await h.call("scope", "create")).not.toHaveProperty("learning_opportunity")
+    h.markdown("scope", "older.md", "The old baseline was 10.")
+    await h.request("scope")
+    h.user("scope", genuineUnmatched)
+    h.markdown("scope", "child.md", "The checker observed 11.", "alg-investigation-checker")
+    expect(await h.call("scope", "status")).not.toHaveProperty("learning_opportunity")
+    expect(await h.call("scope", "create")).not.toHaveProperty("learning_opportunity")
+    for (const name of ["a", "b", "c", "d"]) h.markdown("scope", name + ".md", "The owner observed " + name + ".")
+    expect(await h.call("scope", "status")).toMatchObject({ learning_opportunity: {
+      action: "record_finding", ...decision, support: ["a.md", "b.md", "c.md"],
+    } })
+    const history = h.history("scope")
+    await h.detach()
+    const cold = await attach(directory)
+    cold.replace("scope", history)
+    expect(await cold.call("scope", "status")).not.toHaveProperty("learning_opportunity")
+    cold.cut("scope", "completed")
+    expect(await cold.call("scope", "status")).not.toHaveProperty("learning_opportunity")
+    expect(await cold.call("scope", "status", {}, "alg-investigation-checker")).toMatchObject({ ok: false, error: "OWNER_REQUIRED" })
+    cold.user("scope", genuineUnmatched)
+    cold.markdown("scope", "fresh.md", "The actual owner reread the general case.")
+    cold.blockSourcePath()
+    expect(await cold.call("scope", "status")).not.toHaveProperty("learning_opportunity")
+    const disabled = await attach(directory, { methodLearning: false })
+    disabled.user("disabled", genuineUnmatched)
+    disabled.markdown("disabled", "fresh.md", "The owner read a source with learning disabled.")
+    expect(await disabled.call("disabled", "create")).not.toHaveProperty("learning_opportunity")
+  }), ioTimeoutMs)
+
+test("routed lookup with fresh reads omits the opportunity while record_finding is hidden", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("lookup", genuineUnmatched)
+    await h.call("lookup", "create")
+    h.user("lookup", genuineUnmatched)
+    h.markdown("lookup", "fresh.md", "The owner read new evidence.")
+    expect(await h.call("lookup", "status")).not.toHaveProperty("learning_opportunity")
+    expect((await h.request("lookup")).actions).not.toContain("record_finding")
+    expect(await h.call("lookup", "create")).toMatchObject({ learning_opportunity: { support: ["fresh.md"] } })
+    expect((await h.request("lookup")).actions).toContain("record_finding")
+  }), ioTimeoutMs)
+
+test("the opportunity claim is atomic across calls and survives a cut, new prompt and reopen", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, { turnRouting: undefined })
+    h.user("claim", genuineUnmatched)
+    await h.call("claim", "create")
+    h.markdown("claim", "fresh.md", "The owner observed both gauges.")
+    const results = await Promise.all([h.call("claim", "status"), h.call("claim", "status")])
+    expect(results.filter(result => result.learning_opportunity)).toHaveLength(1)
+    const cut = h.cut("claim", "completed")
+    await h.detach()
+    const reopened = await attach(directory, { turnRouting: undefined })
+    reopened.replace("claim", [cut])
+    reopened.user("claim", genuineUnmatched)
+    reopened.markdown("claim", "fresh.md", "The owner observed both gauges.")
+    expect(await reopened.call("claim", "status")).not.toHaveProperty("learning_opportunity")
+    expect(await reopened.call("claim", "create")).not.toHaveProperty("learning_opportunity")
+  }), ioTimeoutMs)
+
+test("permission change during an opportunity omits the full offer and status still checks its own authority", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("race", genuineUnmatched)
+    await h.call("race", "create")
+    for (const path of ["a.md", "b.md"]) h.markdown("race", path, "The owner verified this excerpt.")
+    let checks = 0
+    h.onSourcePath(() => {
+      if (++checks === 3) {
+        h.blockOwner()
+        throw new Error("PERMISSION_DENIED")
+      }
+    })
+    const status = await h.call("race", "status")
+    expect(checks).toBe(3)
+    expect(status).toMatchObject({ ok: false, error: "PERMISSION_DENIED" })
+    expect(status).not.toHaveProperty("learning_opportunity")
+  }), ioTimeoutMs)
+
+test("a decision revision change during the final ref check refuses the stale status", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("revision-race", genuineUnmatched)
+    await h.call("revision-race", "create")
+    for (const path of ["a.md", "b.md"]) h.markdown("revision-race", path, "The owner verified this excerpt.")
+    let checks = 0
+    h.onSourcePath(async () => {
+      if (++checks === 3) expect(await h.call("revision-race", "set_next_measurement", { ...decision,
+        next_action: "Review the other gauge.", evidence_refs: ["a.md"],
+      })).toMatchObject({ ok: true, decision_revision: 1 })
+    })
+    expect(await h.call("revision-race", "status")).toMatchObject({ ok: false, error: "EVIDENCE_REVISION_CHANGED" })
+    expect(checks).toBe(4)
+    expect(await h.call("revision-race", "status")).toMatchObject({ learning_opportunity: {
+      expected_decision_revision: 1, support: ["a.md", "b.md"],
+    } })
+  }), ioTimeoutMs)
+
+test("oversized plain status omits the opportunity while create can still present it", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("wide", genuineUnmatched)
+    await h.call("wide", "create")
+    for (let i = 0; i < 12; i++) {
+      const result = await h.call("wide", "record_finding", { ...decision, finding: {
+        id: "finding-" + i, scope: "x".repeat(256), interpretation: "Historical gap " + i,
+        support: [], counterevidence: [], missingEvidence: "historical corroboration",
+      } })
+      expect(result).toMatchObject({ ok: true, finding_status: "unresolved" })
+    }
+    h.user("wide", genuineUnmatched)
+    await h.call("wide", "create")
+    h.markdown("wide", "fresh.md", "The owner read a new source.")
+    const status = await h.call("wide", "status")
+    expect(JSON.stringify(status).length).toBeGreaterThan(maxMethodDecisionReceiptChars)
+    expect(status).not.toHaveProperty("learning_opportunity")
+    expect(await h.call("wide", "create")).toMatchObject({ learning_opportunity: { support: ["fresh.md"] } })
+  }), ioTimeoutMs)
+
+test("explicit save can reuse a previously supported finding only after all of its sources are revalidated", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, { methodRetrieval: false })
+    h.user("explicit", genuineUnmatched)
+    await h.call("explicit", "create")
+    for (const path of ["probe.md", "display.md"]) h.markdown("explicit", path, "The reading is 11.")
+    expect(await h.call("explicit", "record_finding", { ...decision, finding: {
+      id: findingId, scope: "Instrument comparison", interpretation: "The two readings agree.",
+      support: ["probe.md", "display.md"], counterevidence: [],
+    } })).toMatchObject({ ok: true, finding_status: "supported" })
+    expect(await h.call("explicit", "set_next_measurement", { ...decision,
+      next_action: "Use the reconciled readings.", evidence_refs: ["probe.md", "display.md"],
+      report_decision: { disposition: "resolved", missingEvidence: [] },
+    })).toMatchObject({ ok: true, decision_revision: 1 })
+
+    h.user("explicit", "Remember this method for the next reconciliation.")
+    expect((await h.request("explicit")).actions).not.toContain("method_save")
+    h.markdown("explicit", "probe.md", "The reading is 11.")
+    expect((await h.request("explicit")).actions).not.toContain("method_save")
+    h.markdown("explicit", "display.md", "The reading is 11.")
+    expect(await h.call("explicit", "status")).not.toHaveProperty("learning_opportunity")
+    const { implementation: _implementation, recipeKind: _kind, ...idea } = parent
+    expect((await h.request("explicit")).actions).toContain("method_save")
+    const candidate = { ...idea, decisionKind: "temperature-reconciliation" }
+    expect(await h.call("explicit", "method_save", { ...decision, finding_id: findingId, candidate }))
+      .toMatchObject({ ok: false, error: "STALE_INVESTIGATION_DECISION_REVISION" })
+    expect(await h.call("explicit", "method_save", { expected_decision_revision: 1, finding_id: findingId, candidate }))
+      .toMatchObject({ ok: true, method_state: "saved_idea", method: { digest: expect.stringMatching(/^[a-f0-9]{64}$/) } })
+    h.markdown("explicit", "display.md", "The reading is 12.")
+    expect((await h.request("explicit")).actions).not.toContain("method_save")
+    h.user("explicit", genuineUnmatched)
+    h.markdown("explicit", "probe.md", "The reading is 11.")
+    expect((await h.request("explicit")).actions).not.toContain("method_save")
+  }), ioTimeoutMs)
+
 test("a native supported finding unlocks durable idea capture on an unrelated methodological task, with retrieval off", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, { methodRetrieval: false })
@@ -240,6 +427,9 @@ test("a related adapted method is selected using task scope and exact pin; ambig
     const base = await save(h, "original", parent)
     await currentFinding(h, "adapter", waferQuestion)
     expect((await h.request("adapter")).reminder).toMatchObject({ digest: base.digest })
+    h.user("adapter", waferQuestion)
+    expect((await h.request("adapter")).actions).not.toContain("method_save")
+    h.rows("adapter", records)
     const adapted = await save(h, "adapter", wafer, base.digest)
     expect(adapted.digest).not.toBe(base.digest)
     const fresh = await attach(directory, { methodRecipes: [pin(base.digest), pin(adapted.digest)] })

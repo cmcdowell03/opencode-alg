@@ -94,6 +94,14 @@ row references. `method_lineage.priorMethodDigest` links an adaptation to the
 earlier method. The project keeps the versioned records under
 `.opencode/method-memory-v1/`.
 
+In preview.15, an owner that has already read evidence can receive a
+`learning_opportunity` in the `create` or `status` result. It identifies
+the decision revision and up to three current, permitted source references
+that the owner can cite with `record_finding`. The opportunity can be offered
+once per owner session and decision revision, including across restart. Once a finding is supported,
+the owner can save a reusable method. Answering the user directly remains
+available throughout.
+
 Review the column meanings for each implementation. Two columns can share
 units while measuring different quantities. This interpreter uses inclusive
 numeric limits and half-open effective time windows. Its result applies to
@@ -132,6 +140,10 @@ The [live method-transfer pilot](benchmark/learned-transfer.md) tests whether
 an owner spontaneously saves a useful method during ordinary work. Its three
 held-out incidents compare Build and both retrieval settings after automatic
 compaction, with independent checks on the decision and its cited evidence.
+In the [preview.14 Luna pilot](evidence/learned-transfer-luna-pilot.json), Luna
+correctly solved the source case in five provider calls. It read both records
+and checked the investigation status, then answered before recording a finding.
+The pilot stopped there. Its nine assigned transfers were unissued.
 
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.

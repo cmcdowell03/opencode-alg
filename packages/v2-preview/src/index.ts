@@ -36,7 +36,7 @@ import { buildTurnStatus, presentTurnTool, turnRoutingSchema } from "./turn-tool
 import { TurnParticipation } from "./turn-participation.ts"
 import { buildSynthesisReadout, synthesisRequestSchema } from "./synthesis.ts"
 import { MethodMemory } from "./method-memory.ts"
-import { isMethodAction, methodActionFields, methodActions, methodConfig, methodDescription,
+import { isMethodAction, maxMethodDecisionReceiptChars, methodActionFields, methodActions, methodConfig, methodDescription,
   methodInputProperties, methodInputs, MethodRouting } from "./method-routing.ts"
 
 const agentId = z.string().regex(/^[\w-]{1,80}$/)
@@ -462,6 +462,40 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     return { store, evidence, authorize }
   }
 
+  function methodCall(owner: Session, view?: V2InvestigationView | null,
+    history = () => ctx.session.context({ sessionID: owner.id }), signal?: AbortSignal) {
+    const agent = owner.agent!
+    return {
+      owner: { id: owner.id, agent },
+      decisionRevision: view?.decision_revision,
+      activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
+      history,
+      evidence: (current: DeliveryHistory) => observeReads(owner, async () => current),
+      authorize: async () => {
+        if (disposed || signal?.aborted) throw new Error("OPERATION_STOPPED")
+        await authorizeMethods(owner, view)
+        if (view && bridge?.primary(scope(owner))?.revision !== view.revision)
+          throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
+      },
+      authorizeSource: async (tool: string, path: string) => {
+        await ctx.permission.assert({ sessionID: owner.id, agent, action: tool, resources: [path] })
+      },
+    }
+  }
+
+  async function withLearningOpportunity(owner: Session, view: V2InvestigationView | null, signal: AbortSignal,
+    result: Record<string, unknown>, observed?: Awaited<ReturnType<typeof observeReads>>) {
+    // Keep the optional hint within the same size bound as a compact method receipt.
+    const bounded = (value: Record<string, unknown>) =>
+      JSON.stringify({ ok: true, runtimeSha256, ...value }).length <= maxMethodDecisionReceiptChars
+    if (!methods || !bounded(result)) return result
+    const opportunity = await methods.opportunity(methodCall(owner, view, undefined, signal), {
+      routed: !!turnRouting, opening: !observed, observed,
+      fits: value => bounded({ ...result, learning_opportunity: value }),
+    }).catch(() => undefined)
+    return opportunity ? { ...result, learning_opportunity: opportunity } : result
+  }
+
   async function calculationReport(owner: Session, view: V2InvestigationView | null) {
     const observed = await evidenceFor(owner, () => ctx.session.context({ sessionID: owner.id }))
     if (!observed || !observed.progress.checkpoint) return
@@ -684,20 +718,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     if (isMethodAction(action)) {
       if (!methods || !bridge) throw new Error("METHOD_LEARNING_DISABLED")
       const owner = await host.owner(call)
-      const use = (view: V2InvestigationView | null) => methods.execute(action, input, {
-        owner: { id: owner.id, agent: call.agent },
-        decisionRevision: view?.decision_revision,
-        activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
-        history: () => ctx.session.context({ sessionID: owner.id }),
-        evidence: history => observeReads(owner, async () => history),
-        authorize: async () => {
-          if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
-          await authorizeMethods(owner, view)
-        },
-        authorizeSource: async (tool, path) => {
-          await ctx.permission.assert({ sessionID: owner.id, agent: call.agent, action: tool, resources: [path] })
-        },
-      })
+      const use = (view: V2InvestigationView | null) => methods.execute(action, input, methodCall(owner, view, undefined, call.signal))
       if (action === "method_status" && !bridge.primary(scope(owner))) {
         if (input.expected_decision_revision) throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
         return use(null)
@@ -780,7 +801,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     if (!bridge) throw new Error("V2_PREVIEW_DISABLED")
     switch (action) {
       case "read": case "result": throw new Error("CHECKER_REQUIRED")
-      case "create": return { ...await verifiedInvestigation(bridge.create(scope(owner))) }
+      case "create": {
+        const view = bridge.create(scope(owner))
+        return withLearningOpportunity(owner, view, call.signal, await verifiedInvestigation(view) ?? {})
+      }
       case "admit": return { ...await verifiedInvestigation(await bridge.admit(scope(owner))) }
       case "dispatch": {
         const dispatched = await bridge.dispatch(scope(owner))
@@ -909,33 +933,40 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             const current = await selectedProcedure(null, false).catch(() => undefined)
             return { ...base, evidence_revision: 0, active_question: graphQuestion(null, emptyEvidence, current) }
           }
-          const { store: reads, evidence, authorize } = await observeReads(owner)
+          const observed = await observeReads(owner)
+          const { store: reads, evidence, authorize } = observed
+          const assertFresh = async () => {
+            if (evidence.revision !== (await reads.view()).revision) throw new Error("EVIDENCE_REVISION_CHANGED")
+            await authorize()
+            if (view.revision !== bridge.primary(scope(owner))?.revision) throw new Error("EVIDENCE_REVISION_CHANGED")
+          }
           if (turnRouting) {
             const selection = input.snapshot_refs ?
               { snapshot: await reads.snapshotReferences(input.snapshot_refs), cache_enabled: config.readOnlyCacheSourceBytes } :
               input.finding_id ? { finding_id: input.finding_id } : undefined
             const current = await selectedProcedure(view, !!input.synthesis).catch(() => undefined)
-            await authorize()
-            if (view.revision !== bridge.primary(scope(owner))?.revision ||
-                evidence.revision !== (await reads.view()).revision) throw new Error("EVIDENCE_REVISION_CHANGED")
             const question = graphQuestion(view, evidence, current)
             if (input.synthesis) {
+              await assertFresh()
               if (question.approval === "unavailable") throw new Error("RESEARCH_PROCEDURE_UNVERIFIED")
               return { ...base, evidence_revision: evidence.revision, synthesis: buildSynthesisReadout(evidence, input.synthesis) }
             }
-            return buildTurnStatus({ revision: view.revision, evidence, question, selection })
+            const status = buildTurnStatus({ revision: view.revision, evidence, question, selection })
+            const result = selection ? status : await withLearningOpportunity(owner, view, call.signal, status, observed)
+            await assertFresh()
+            return result
           }
           if (input.snapshot_refs) {
             const snapshot = await reads.snapshotReferences(input.snapshot_refs)
-            await authorize()
-            if (snapshot.revision !== (await reads.view()).revision) throw new Error("EVIDENCE_REVISION_CHANGED")
+            if (snapshot.revision !== evidence.revision) throw new Error("EVIDENCE_REVISION_CHANGED")
+            await assertFresh()
             return { ...base, evidence_snapshot: { ...snapshot, cache_enabled: config.readOnlyCacheSourceBytes } }
           }
           const current = await selectedProcedure(view, false).catch(() => undefined)
-          await authorize()
-          if (view.revision !== bridge.primary(scope(owner))?.revision ||
-              evidence.revision !== (await reads.view()).revision) throw new Error("EVIDENCE_REVISION_CHANGED")
-          return { ...base, evidence_revision: evidence.revision, active_question: graphQuestion(view, evidence, current) }
+          const result = await withLearningOpportunity(owner, view, call.signal,
+            { ...base, evidence_revision: evidence.revision, active_question: graphQuestion(view, evidence, current) }, observed)
+          await assertFresh()
+          return result
         }
         const worker = readOnly ? null : await workerStatus(store)
         if (view?.procedurePin && !await selectedProcedure(view).catch(() => undefined)) {
@@ -1074,13 +1105,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const route = await participation?.route(request, historyForTurn, { ownerAgent: config.ownerAgent, runtimeSha256, compacting })
       const view = methods || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
-        ? await methods.prepare(request, {
-          owner: { id: owner.id, agent: request.agent },
-          history: historyForTurn,
-          decisionRevision: view?.decision_revision,
-          activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
-          authorize: () => authorizeMethods(owner, view),
-        }, compacting).catch((): Action[] => [])
+        ? await methods.prepare(request, methodCall(owner, view, historyForTurn), compacting).catch((): Action[] => [])
         : []
       if (methods && compacting && !route) withoutMethods()
       if (route?.mode === "passive" && !compacting) {

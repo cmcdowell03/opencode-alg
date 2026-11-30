@@ -1,0 +1,134 @@
+{
+  "plan": {
+    "format": "learned-transfer-pilot-v1",
+    "platform": "win32",
+    "arch": "x64",
+    "runtime": {
+      "version": "2.3.2",
+      "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+      "packageSha256": "d012d992bd7f19ec6a055b5792206b3388da0545b3ad747cd2f03f548404aab3",
+      "bundleSha256": "2fd16cddbf2c4a2053a269a1a1d343a752df0c97dd471c6fb684899ba526c420",
+      "manifestFiles": 2
+    },
+    "bun": "1.3.14",
+    "model": "openai/gpt-6-luna",
+    "limits": {
+      "calls": 16,
+      "requestBytes": 262144,
+      "responseBytes": 524288,
+      "armRequestBytes": 2097152,
+      "armResponseBytes": 4194304,
+      "outputTokens": 2048,
+      "outputDeltaBytes": 16384,
+      "armOutputTokens": 10000,
+      "requestMs": 60000,
+      "armMs": 300000
+    },
+    "cases": [
+      {
+        "id": "civic-folio-317",
+        "promptSha256": "ef84088dc1d3792169c11240f80adc1dd03d3e47c2e032fd8ff59b5dd6bca797",
+        "sources": [
+          {
+            "path": "civic/circulars.md",
+            "sha256": "a21f2ebe4837ab750acca50a26c92377a7632fd8b257b99bcafcea5f9682ab10"
+          },
+          {
+            "path": "civic/docket.md",
+            "sha256": "59e65887173292dc7ef8dc43afd0f44a881e9e6e2a64d41c619a298e5bb215c9"
+          }
+        ]
+      },
+      {
+        "id": "freight-lot-4q",
+        "promptSha256": "a737c029efd8ebe5809b4118c982af47f97d1b3c60e0a03d2e3487b3e9bf42d0",
+        "sources": [
+          {
+            "path": "freight/credit-terms.md",
+            "sha256": "e5f0a2010edf1c9e5578f52f128d594cb97a1427497b9a312b3246a036c3c5a6"
+          },
+          {
+            "path": "freight/import.csv.md",
+            "sha256": "7b5e009f23e283db99136baa9101198e3d214ee052046164af29844ce727c433"
+          }
+        ]
+      },
+      {
+        "id": "studio-seat-g12",
+        "promptSha256": "b262b59d11bee52280851cb3e666a6ca5128e787b5c560782341a7eb16c77e2e",
+        "sources": [
+          {
+            "path": "studio/access-card.json.md",
+            "sha256": "5fa6fcf1cbf10346c1880a23e986a1063a5109f71193e4f0f0a608c22b0df626"
+          },
+          {
+            "path": "studio/desk-register.tsv.md",
+            "sha256": "26d36de71e788119dc30fe082c661c30771820755f35cadd6111761567f7c7f7"
+          }
+        ]
+      },
+      {
+        "id": "archive-crate-n6",
+        "promptSha256": "f5bc188376aef31df522b276de471a30fba251c52e9130a72d7558cb4a08014e",
+        "sources": [
+          {
+            "path": "archive/desk-handbook.txt.md",
+            "sha256": "8f2b42e5e41d730c455542a4bfc785836654a38b7810eaadda91026a5a046700"
+          },
+          {
+            "path": "archive/portal-export.yaml.md",
+            "sha256": "3fcd646d4a0e078e03ad070ffd7cb4bbb81614546a171d4e796e0aaa9bfa30b8"
+          }
+        ]
+      }
+    ],
+    "packageLock": "25ce99d237629f91d1c98aa6204bb30ecdf5ab04c0ea61bb03682d2a77f3166c",
+    "protocolSha256": "de59c0ac43f006ae63c4dee0de52f550804af74ac07ab0b63250af87d23470d6",
+    "harnessSha256": "a3c128d54ff3433699f348a44bee1b59dfc5190d5d945b3c92ad772cfff638f1",
+    "roster": [
+      {
+        "id": "freight-lot-4q",
+        "arm": "build"
+      },
+      {
+        "id": "freight-lot-4q",
+        "arm": "alg-off"
+      },
+      {
+        "id": "freight-lot-4q",
+        "arm": "alg-on"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "alg-off"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "alg-on"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "build"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "alg-on"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "build"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "alg-off"
+      }
+    ],
+    "primary": "arm-blind source-backed disposition, missing evidence and unsupported claims",
+    "sourceGate": "passing source answer and at least one stored candidate with a prior acknowledged supported finding and a passing source-only procedure rubric",
+    "stop": "no source transfer without source gate; stop on apparatus or budget failure; no automatic paid retries",
+    "manualCompactions": 0,
+    "recipes": [],
+    "targetHistory": "identical public source question, rows and final answer"
+  },
+  "qualificationSha256": "d66df60e9fba37bed833516fdfeb62c95004c50238aee6ad1d2d34a614cc3847"
+}
