@@ -519,9 +519,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     const tool = request.tools?.[TOOL]
     const prior = tool && (learningToolProjections.get(tool) ?? learningProjections.get(request))
     learningProjections.delete(request)
+    if (!prior || !tool) return
     const suffix = " " + learningRequestHint
-    if (!prior || !tool?.description.endsWith(suffix)) return
-    const baseline = { ...tool, description: tool.description.slice(0, -suffix.length) }
+    const insertedAt = prior.baseline.description.length
+    const start = tool.description.startsWith(suffix, insertedAt) ? insertedAt : tool.description.indexOf(suffix)
+    if (start === -1) return
+    const baseline = { ...tool, description: tool.description.slice(0, start) + tool.description.slice(start + suffix.length) }
     const unchanged = isDeepStrictEqual(baseline, prior.baseline)
     if (tool !== prior.projected && !unchanged) return
     request.tools = { ...request.tools, [TOOL]: unchanged ? prior.native : baseline }

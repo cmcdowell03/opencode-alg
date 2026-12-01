@@ -139,6 +139,8 @@ export function qualifyFollowupSource(report: {
 }, expected: Exclude<StudyVersion, "original"> = "followup") {
   assert.equal(report.format, `learned-transfer-${expected}-result-v1`, "Unexpected qualification report format")
   assert.equal(report.studyVersion, expected)
+  // This scripted source has one learning decision before it records its finding.
+  assert.ok((report.source.learningDelivery?.requestOffers?.length ?? 0) <= 1, "Repeated request-level hint in scripted source")
   assert.ok(verifiedLearningDelivery(report.source.learningDelivery), "No verified learning opportunity on the next owner wire request")
   if (usesDiagnosticSource(expected)) {
     const boundaries = report.source.learningDelivery?.boundaries

@@ -68,6 +68,11 @@ test("follow-up qualification requires observed, actionable wire delivery with a
   const report = {format: "learned-transfer-followup-result-v1", studyVersion: "followup",
     source: {learningDelivery: wire, confirmed: ["qualified"], checkpointCatalog: {status: "matched", digests: ["qualified"]}}}
   expect(() => qualifyFollowupSource(report)).not.toThrow()
+  expect(() => qualifyFollowupSource({...report, source: {...report.source, learningDelivery: {
+    ...wire, receipts: 0, wireRequests: 2, requestOffers: [
+      {requestId: wire.firstRequestId, readCallId: "read-a"}, {requestId: wire.firstRequestId + 1, readCallId: "read-b"},
+    ],
+  }}})).toThrow("Repeated request-level hint")
   expect(() => qualifyFollowupSource({...report, format: "learned-transfer-result-v1"})).toThrow()
   for (const learningDelivery of [undefined, {...wire, receipts: 0}, {...wire, wireObserved: false},
     {...wire, wireRequests: 0}, {...wire, firstRequestId: null}]) {

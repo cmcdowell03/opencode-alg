@@ -382,12 +382,18 @@ export class MethodRouting {
       if (!latest) return { reason: "receipt_scan_limit" }
       if (!request && options.routed && !options.opening && !latest.opened) return { reason: "finding_hidden" }
       if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return { reason: "can_save" }
-      await inspectReferences(call, observed, support, fresh.current)
+      const checked = await inspectReferences(call, observed, support, fresh.current)
       if (request && commit) {
         // Authorization is asynchronous. Check that the verified window still belongs to this request.
         const final = ownerDecision(await freshHistory(), call.owner, true)
         if (final?.prompt?.id !== fresh.prompt.id || final.prompt.text !== fresh.prompt.text ||
             !isDeepStrictEqual(final.current, fresh.current)) return { reason: "decision_changed" }
+        // History and permissions are separate asynchronous host reads. The final history
+        // check covers prompt changes during verification; check exact path permissions
+        // once more afterward so a revocation during that read cannot reach publication.
+        // The host offers no joint snapshot. A later prompt change or a revocation after
+        // its path assertion can still race publication.
+        for (const { tool, path } of checked) await call.authorizeSource(tool, path)
         const project = request.projection()
         if (!project) return { reason: "finding_hidden" }
         // The atomic link is the crash boundary. Before it, another request can try.

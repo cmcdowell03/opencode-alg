@@ -36,6 +36,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   let sourceAllowed = true
   let permitted = true
   let authorizePath: ((path: string) => void | Promise<void>) | undefined
+  let beforeHistory: ((id: string) => void | Promise<void>) | undefined
   const created = () => ({ created: ++sequence, completed: sequence })
   const history = (id: string) => histories.get(id) ?? []
   const append = (id: string, row: NativeRow) => histories.set(id, [...history(id), row])
@@ -58,7 +59,10 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
       readOnlyEvidenceTools: [readTool], methodLearning: true, ...overrides },
     location: { directory, project: { id: projectID } },
     session: {
-      hook, context: async ({ sessionID }: { sessionID: string }) => history(sessionID),
+      hook, context: async ({ sessionID }: { sessionID: string }) => {
+        if (beforeHistory) await beforeHistory(sessionID)
+        return history(sessionID)
+      },
       get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, projectID, location: { directory },
         agent: sessionID === "checker" ? "alg-investigation-checker" : "build",
         ...(sessionID === "checker" || sessionID === "child" ? { parentID: "parent" } : {}) }),
@@ -96,7 +100,9 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     history,
     replace: (id: string, rows: NativeRow[]) => histories.set(id, rows),
     blockSourcePath: () => { sourceAllowed = false },
+    allowSourcePath: () => { sourceAllowed = true },
     onSourcePath: (check: NonNullable<typeof authorizePath>) => { authorizePath = check },
+    onHistory: (check?: typeof beforeHistory) => { beforeHistory = check },
     blockOwner: () => { permitted = false },
     allowOwner: () => { permitted = true },
     makeRequest,
@@ -234,6 +240,17 @@ test("the next eligible request after a native read gets exactly one description
     }
     await h.runRequest(request)
     expect(request.tools[TOOL]).toEqual(baseline)
+
+    const editedDescription = "Additional guidance from another hook."
+    const editedInput = { type: "object", properties: { action: { enum: ["status"] } } }
+    sharedTool.description += " " + editedDescription
+    sharedTool.input = editedInput
+    const inherited = h.makeRequest("hint", undefined, "other")
+    inherited.tools = { ...inherited.tools, [TOOL]: sharedTool }
+    await h.runRequest(inherited)
+    expect(inherited.tools[TOOL]).toEqual({ description: baseline.description + " " + editedDescription, input: editedInput })
+    expect(sharedTool.description).toBe(baseline.description + learningSuffix + " " + editedDescription)
+
     expect(await h.call("hint", "status")).not.toHaveProperty("learning_opportunity")
 
     const history = h.history("hint")
@@ -305,7 +322,7 @@ test("an unshown request hint leaves the revision claim available until one vali
         else request.tools[TOOL] = { ...request.tools[TOOL]!, description: "Replacement presentation." }
       })
       await h.runRequest(request)
-      expect(checks).toBe(2)
+      expect(checks).toBe(race === "presentation" ? 3 : 2)
       expect(request.tools[TOOL]!.description).not.toContain(learningRequestHint)
       if (race === "presentation") expect(request.tools[TOOL]!.description).toBe("Replacement presentation.")
 
@@ -322,6 +339,36 @@ test("an unshown request hint leaves the revision claim available until one vali
     denied.markdown("denied", "denied.md", "The source path is now blocked.")
     denied.blockSourcePath()
     expect((await denied.request("denied")).request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+  }), ioTimeoutMs)
+
+test("path permission revoked during final history suppresses the hint without claiming the revision", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    const session = "history-path-revocation"
+    h.user(session, genuineUnmatched)
+    await h.call(session, "create")
+    h.markdown(session, "current.md", "The owner verified the display reading.")
+    const history = h.history(session)
+    let pathChecks = 0
+    let historyReads = 0
+    let pathChecksAtFinalRead: number | undefined
+    h.onSourcePath(() => { pathChecks++ })
+    h.onHistory(async () => {
+      if (++historyReads !== 3) return
+      pathChecksAtFinalRead = pathChecks
+      await Promise.resolve()
+      h.blockSourcePath()
+    })
+    expect((await h.request(session)).request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+    expect(historyReads).toBe(3)
+    expect(pathChecksAtFinalRead).toBe(2)
+    expect(h.history(session)).toBe(history)
+
+    h.onHistory()
+    h.allowSourcePath()
+    expect((await h.request(session)).request.tools[TOOL]!.description).toEndWith(learningSuffix)
+    expect((await h.request(session)).request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+    expect(await h.call(session, "status")).not.toHaveProperty("learning_opportunity")
   }), ioTimeoutMs)
 
 test("fresh owner evidence after read, create and status offers optional finding capture before method saving", () =>
