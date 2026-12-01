@@ -64,6 +64,12 @@ observed rejected call. The existing source quality gate determines whether
 the nine target sessions run. A repeat of a previously examined question
 does not provide an independent estimate of model reliability.
 
+Before the live trial, verify the package against the installed-host
+[rejection and corrected-call replay](../evidence/create-recovery-preview17.json).
+The scripted study qualification separately exercises the complete source and
+target workflow. To replay a historical freeze, check out the benchmark commit
+recorded in its evidence as well as staging its original portable package.
+
 For the instrumented preview.16 trial, pass `--study-version diagnostic` to
 both commands. This selects a fresh source, the tested portable package, and
 the same three previously unissued target incidents and controls. Scripted

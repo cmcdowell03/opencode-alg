@@ -28,7 +28,8 @@ test("the diagnostic study requires the instrumented package and an observed hos
 })
 
 test("create-recovery reuses the diagnostic source and pins the preview.17 replay bytes", () => {
-  const study = parseStudyVersion("create-recovery")
+  const study = "create-recovery"
+  expect(parseStudyVersion(study)).toBe(study)
   expect(sourceForStudy(study)).toBe(sourceForStudy("diagnostic"))
   const {preview16, preview17} = createRecoveryEvidence.sharedPortableReplay
   const exact = {name: "opencode-alg-v2-preview", version: "0.1.0-preview.17", ...preview17}
