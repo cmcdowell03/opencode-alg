@@ -36,6 +36,7 @@ import { buildTurnStatus, presentTurnTool, turnRoutingSchema } from "./turn-tool
 import { TurnParticipation } from "./turn-participation.ts"
 import { buildSynthesisReadout, synthesisRequestSchema } from "./synthesis.ts"
 import { MethodMemory } from "./method-memory.ts"
+import type { LearningDiagnostic, LearningVariant } from "./learning-diagnostic.ts"
 import { isMethodAction, maxMethodDecisionReceiptChars, methodActionFields, methodActions, methodConfig, methodDescription,
   methodInputProperties, methodInputs, MethodRouting } from "./method-routing.ts"
 
@@ -484,16 +485,21 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   }
 
   async function withLearningOpportunity(owner: Session, view: V2InvestigationView | null, signal: AbortSignal,
-    result: Record<string, unknown>, observed?: Awaited<ReturnType<typeof observeReads>>) {
+    result: Record<string, unknown>, variant: LearningVariant, record: (diagnostic: LearningDiagnostic) => void,
+    observed?: Awaited<ReturnType<typeof observeReads>>) {
     // Keep the optional hint within the same size bound as a compact method receipt.
     const bounded = (value: Record<string, unknown>) =>
       JSON.stringify({ ok: true, runtimeSha256, ...value }).length <= maxMethodDecisionReceiptChars
-    if (!methods || !bounded(result)) return result
-    const opportunity = await methods.opportunity(methodCall(owner, view, undefined, signal), {
+    if (!methods || !bounded(result)) {
+      record({ variant, reason: methods ? "base_too_large" : "methods_disabled" })
+      return result
+    }
+    const outcome = await methods.opportunity(methodCall(owner, view, undefined, signal), {
       routed: !!turnRouting, opening: !observed, observed,
       fits: value => bounded({ ...result, learning_opportunity: value }),
-    }).catch(() => undefined)
-    return opportunity ? { ...result, learning_opportunity: opportunity } : result
+    }).catch(() => ({ reason: "check_unavailable" as const }))
+    record({ variant, reason: outcome.reason })
+    return outcome.reason === "offered" ? { ...result, learning_opportunity: outcome.opportunity } : result
   }
 
   async function calculationReport(owner: Session, view: V2InvestigationView | null) {
@@ -712,6 +718,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   async function execute(
     input: z.output<typeof inputSchema>,
     call: { sessionID: Session["id"]; agent: NonNullable<Session["agent"]>; signal: AbortSignal },
+    record: (diagnostic: LearningDiagnostic) => void,
   ): Promise<Record<string, unknown>> {
     if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
     const { action } = input
@@ -803,7 +810,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       case "read": case "result": throw new Error("CHECKER_REQUIRED")
       case "create": {
         const view = bridge.create(scope(owner))
-        return withLearningOpportunity(owner, view, call.signal, await verifiedInvestigation(view) ?? {})
+        return withLearningOpportunity(owner, view, call.signal, await verifiedInvestigation(view) ?? {}, "create", record)
       }
       case "admit": return { ...await verifiedInvestigation(await bridge.admit(scope(owner))) }
       case "dispatch": {
@@ -929,6 +936,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           if (!view) {
             if (input.snapshot_refs || input.finding_id || input.synthesis) throw new Error("INVESTIGATION_REQUIRED")
             await assertReadOnlyTool(owner, TOOL)
+            record({ variant: "uninitialized", reason: "no_investigation" })
             if (turnRouting) return { ...base, evidence_revision: 0, finding_index: [], initialized: false }
             const current = await selectedProcedure(null, false).catch(() => undefined)
             return { ...base, evidence_revision: 0, active_question: graphQuestion(null, emptyEvidence, current) }
@@ -949,10 +957,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             if (input.synthesis) {
               await assertFresh()
               if (question.approval === "unavailable") throw new Error("RESEARCH_PROCEDURE_UNVERIFIED")
+              record({ variant: "routed_synthesis", reason: "status_variant" })
               return { ...base, evidence_revision: evidence.revision, synthesis: buildSynthesisReadout(evidence, input.synthesis) }
             }
             const status = buildTurnStatus({ revision: view.revision, evidence, question, selection })
-            const result = selection ? status : await withLearningOpportunity(owner, view, call.signal, status, observed)
+            if (selection) record({ variant: input.snapshot_refs ? "routed_snapshot" : "routed_finding", reason: "status_variant" })
+            const result = selection ? status : await withLearningOpportunity(owner, view, call.signal, status, "routed_plain", record, observed)
             await assertFresh()
             return result
           }
@@ -960,14 +970,16 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             const snapshot = await reads.snapshotReferences(input.snapshot_refs)
             if (snapshot.revision !== evidence.revision) throw new Error("EVIDENCE_REVISION_CHANGED")
             await assertFresh()
+            record({ variant: "graph_snapshot", reason: "status_variant" })
             return { ...base, evidence_snapshot: { ...snapshot, cache_enabled: config.readOnlyCacheSourceBytes } }
           }
           const current = await selectedProcedure(view, false).catch(() => undefined)
           const result = await withLearningOpportunity(owner, view, call.signal,
-            { ...base, evidence_revision: evidence.revision, active_question: graphQuestion(view, evidence, current) }, observed)
+            { ...base, evidence_revision: evidence.revision, active_question: graphQuestion(view, evidence, current) }, "graph_plain", record, observed)
           await assertFresh()
           return result
         }
+        record({ variant: !graphLoop ? "legacy" : input.detail ? "detailed" : "evidence", reason: "status_variant" })
         const worker = readOnly ? null : await workerStatus(store)
         if (view?.procedurePin && !await selectedProcedure(view).catch(() => undefined)) {
           return { ...(readOnly ? { investigationMode: "read-only" } : {}), work: view.work, revision: view.revision, decision_revision: view.decision_revision,
@@ -1404,13 +1416,15 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: "UNSUPPORTED_OR_INVALID_ACTION", contract }) }
           }
           try {
-            const value = await execute(parsed.data, call)
+            // Host transcript metadata stays out of the model's tool result and its size budget.
+            let metadata: { algLearning: LearningDiagnostic } | undefined
+            const value = await execute(parsed.data, call, diagnostic => { metadata = { algLearning: diagnostic } })
             if (brief && !graphLoop && call.agent === config.ownerAgent && ["create", "admit", "dispatch", "reconcile", "set_next_measurement"].includes(parsed.data.action)) {
               // A failed host-entry write must not turn a committed external action into a retry.
               try { await brief.reconcile(call) }
-              catch { return { content: JSON.stringify({ ok: true, runtimeSha256, ...value, brief: "refresh_pending" }) } }
+              catch { return { content: JSON.stringify({ ok: true, runtimeSha256, ...value, brief: "refresh_pending" }), ...(metadata && { metadata }) } }
             }
-            return { content: JSON.stringify({ ok: true, runtimeSha256, ...value }) }
+            return { content: JSON.stringify({ ok: true, runtimeSha256, ...value }), ...(metadata && { metadata }) }
           } catch (error) {
             const reason = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message)
               ? error.message : "INVESTIGATION_OPERATION_REFUSED"

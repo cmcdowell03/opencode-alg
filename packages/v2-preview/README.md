@@ -155,6 +155,18 @@ nine assigned transfers stayed unissued. Both operating systems passed the
 scripted comparison. A separate scripted create-before-reads control also
 delivered the plain-status hint, leaving the live omission unexplained.
 
+Preview.16 records how each successful owner `create` or `status` handled
+the optional hint. In the source report, `learningDelivery.boundaries` shows
+the tool call ID, the status path, the reason, and whether the benchmark had
+verified a source read. For example, `evidence / status_variant` identifies
+a selective evidence lookup that bypassed learning, while
+`graph_plain / already_claimed` identifies a plain status check following
+an earlier claim for that decision revision. These labels live in OpenCode
+tool metadata. Actual delivery is measured separately by matching the hint
+to the next owner request. Older receipts without metadata report `unknown`.
+Refused operations remain visible in the attempt's tool actions. The
+preview.15 pilot remains pinned to its original package.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 

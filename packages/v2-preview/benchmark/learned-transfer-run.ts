@@ -247,8 +247,8 @@ async function measure(options: {
   }
   const report = {format: followup ? followupResultFormat : "learned-transfer-result-v1", ...(followup && {studyVersion}),
     transport: live ? "native" : "scripted", freezeSha256,
-    model: live ? plan.model : null, source: {grade, problem: source.problem, confirmed, checkpoint, observations: observations(source),
-      ...(followup && {id: learningSource.id, learningDelivery, checkpointCatalog,
+    model: live ? plan.model : null, source: {grade, problem: source.problem, confirmed, checkpoint, learningDelivery, observations: observations(source),
+      ...(followup && {id: learningSource.id, checkpointCatalog,
         saveSchemaRequestsInSession: source.methodSave.advertised.length, ...outcome}),
       receiptSha256: await fileDigest(sourceReceipt)}, historySha256: sha256(history), stop, targets}
   await writeOnce(join(destination, "report.json"), report)

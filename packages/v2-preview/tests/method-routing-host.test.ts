@@ -21,7 +21,9 @@ const proofQuestion = "Determine from the execution record whether the controlle
 const genuineUnmatched = "Explain how the operator should reconcile the temperature display with the backup probe."
 type NativeRow = DeliveryHistory[number]
 type Tool = { name: string; input: SessionContext["tools"][string]["input"]; description: string;
-  execute(input: object, call: { sessionID: string; agent: string; signal: AbortSignal }): Promise<{ content: string }> }
+  execute(input: object, call: { sessionID: string; agent: string; signal: AbortSignal }): Promise<{
+    content: string; metadata?: { algLearning?: unknown }
+  }> }
 type ToolPart = Extract<Extract<NativeRow, { type: "assistant" }>["content"][number], { type: "tool" }>
 type NativeToolInput = Extract<ToolPart["state"], { status: "completed" }>["input"]
 
@@ -74,8 +76,16 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
       return { dispose: async () => {} }
     } },
   } as unknown as Plugin.Context)
+  async function callResult(id: string, action: string, fields = {}, agent = "build") {
+    const input = { action, ...fields }
+    const { content, metadata } = await registered!.execute(input, { sessionID: id, agent, signal: new AbortController().signal })
+    const output = JSON.parse(content)
+    assistant(id, TOOL, input, output, agent)
+    return { output, diagnostic: metadata?.algLearning }
+  }
   return {
     detach,
+    callResult,
     history,
     replace: (id: string, rows: NativeRow[]) => histories.set(id, rows),
     blockSourcePath: () => { sourceAllowed = false },
@@ -111,11 +121,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
         reminder: reminders[0] && JSON.parse(reminders[0].slice(reminders[0].indexOf("\n", methodReminderHeader.length) + 1)) }
     },
     async call(id: string, action: string, fields = {}, agent = "build") {
-      const input = { action, ...fields }
-      const { content } = await registered!.execute(input, { sessionID: id, agent, signal: new AbortController().signal })
-      const output = JSON.parse(content)
-      assistant(id, TOOL, input, output, agent)
-      return output
+      return (await callResult(id, action, fields, agent)).output
     },
   }
 }
@@ -253,7 +259,9 @@ test("routed lookup with fresh reads omits the opportunity while record_finding 
     await h.call("lookup", "create")
     h.user("lookup", genuineUnmatched)
     h.markdown("lookup", "fresh.md", "The owner read new evidence.")
-    expect(await h.call("lookup", "status")).not.toHaveProperty("learning_opportunity")
+    const lookup = await h.callResult("lookup", "status")
+    expect(lookup.output).not.toHaveProperty("learning_opportunity")
+    expect(lookup.diagnostic).toEqual({ variant: "routed_plain", reason: "finding_hidden" })
     expect((await h.request("lookup")).actions).not.toContain("record_finding")
     expect(await h.call("lookup", "create")).toMatchObject({ learning_opportunity: { support: ["fresh.md"] } })
     expect((await h.request("lookup")).actions).toContain("record_finding")
@@ -290,9 +298,10 @@ test("permission change during an opportunity omits the full offer and status st
         throw new Error("PERMISSION_DENIED")
       }
     })
-    const status = await h.call("race", "status")
+    const {output: status, diagnostic} = await h.callResult("race", "status")
     expect(checks).toBe(3)
     expect(status).toMatchObject({ ok: false, error: "PERMISSION_DENIED" })
+    expect(diagnostic).toBeUndefined()
     expect(status).not.toHaveProperty("learning_opportunity")
   }), ioTimeoutMs)
 
@@ -330,7 +339,8 @@ test("oversized plain status omits the opportunity while create can still presen
     h.user("wide", genuineUnmatched)
     await h.call("wide", "create")
     h.markdown("wide", "fresh.md", "The owner read a new source.")
-    const status = await h.call("wide", "status")
+    const {output: status, diagnostic} = await h.callResult("wide", "status")
+    expect(diagnostic).toEqual({ variant: "routed_plain", reason: "base_too_large" })
     expect(JSON.stringify(status).length).toBeGreaterThan(maxMethodDecisionReceiptChars)
     expect(status).not.toHaveProperty("learning_opportunity")
     expect(await h.call("wide", "create")).toMatchObject({ learning_opportunity: { support: ["fresh.md"] } })

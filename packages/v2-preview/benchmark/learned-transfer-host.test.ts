@@ -79,17 +79,25 @@ test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence
     expect(exitCode, stderr).toBe(0)
     const project = await fixtureProject(scratch)
     const called = new Set<string>()
+    let plainStatus = 0
     const sourceAnswer = scriptedLearnedTransferAnswer(learningSource)
     const source = await runLearnedTransferHost({ binary: binary!, bundle, project, root: join(scratch, "source"),
       fixture: learningSource, arm: "source", scripted: { answer: sourceAnswer, respond({ messages, actions, summary, phase }) {
         if (summary || phase !== "final") return
+        expect(JSON.stringify(messages)).not.toContain("algLearning")
         const alg = (action: string, fields = {}) => {
           called.add(action)
           return { tool: "alg_investigation", args: { action, ...fields } }
         }
+        if (!called.has("status")) return alg("status")
         if (actions.includes("create") && !called.has("create")) return alg("create")
         if (!learningSource.sources.every(row => messages.some(message => message.role === "tool" &&
           wireTextParts(message.content).some(text => text.includes(JSON.stringify(row.content).slice(1, -1)))))) return
+        if (!called.has("source lookup")) {
+          called.add("source lookup")
+          return alg("status", {source_path: learningSource.sources[0]!.path})
+        }
+        if (plainStatus++ < 2) return alg("status")
         if (actions.includes("record_finding") && !called.has("record_finding")) return alg("record_finding", {
           expected_decision_revision: 0, finding: { id: "supported-eligibility", scope: "civic-folio",
             interpretation: "Official lodging selects R4 and the documented attendance exceeds its cap.",
@@ -100,12 +108,17 @@ test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence
         })
       } } })
     expect(source.problem).toBeNull()
+    expect(source.learningDelivery.boundaries.map(({variant, reason}) => [variant, reason])).toEqual([
+      ["uninitialized", "no_investigation"], ["create", "no_support"], ["evidence", "status_variant"],
+      ["graph_plain", "offered"], ["graph_plain", "already_claimed"],
+    ])
+    expect(source.learningDelivery.wireRequests).toBe(1)
     expect(source.turns.map(turn => turn.phase)).toEqual(["final"])
     expect(source.answer).toBe(sourceAnswer)
     expect(source.reads.map(read => [read.path, read.sha256])).toEqual(
       learningSource.sources.map(row => [row.path, sha256(row.content)]))
     expect(source.actions.filter(row => row.accepted).map(row => row.action))
-      .toEqual(["create", "record_finding", "method_save"])
+      .toEqual(["status", "create", "status", "status", "status", "record_finding", "method_save"])
     expect(source.savedMethodDigests).toHaveLength(1)
     expect(source.methodSave.advertised.length).toBeGreaterThan(0)
     expect(source.methodSave.accepted).toEqual(source.methodSave.attempted)

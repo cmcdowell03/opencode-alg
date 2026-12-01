@@ -2,11 +2,15 @@ import { isDeepStrictEqual } from "node:util"
 import type { SessionMessageInfo } from "@opencode/client"
 import { algTool, asObject, owner, parseObject } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
+import { parseLearningDiagnostic } from "../src/learning-diagnostic.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import type { Message } from "./transport.ts"
 
 type Read = { callId: string; path: string; messageId: string }
+type Diagnostic = NonNullable<ReturnType<typeof parseLearningDiagnostic>>
+type Boundary = { callId: string; action: "create" | "status"; afterVerifiedRead: boolean;
+  variant: Diagnostic["variant"] | "unknown"; reason: Diagnostic["reason"] | "unknown" }
 
 // The first subsequent owner request is the opportunity to act. Repeated history on
 // later requests cannot retroactively prove that the original hint was actionable.
@@ -17,6 +21,7 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
   const supported = new Set<string>()
   const deliveries: { action: string; callId: string; receiptSha256: string; nextRequestId: number | null;
     matched: boolean; actionable: boolean }[] = []
+  const boundaries: Boundary[] = []
   let supportedBoundaries = 0
   for (const message of rows ?? []) {
     if (message.type === "user" || message.type === "compaction") supported.clear()
@@ -33,14 +38,23 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
       const raw = part.state.content.find(item => item.type === "text")?.text
       const receipt = raw && parseObject(raw)
       if (!raw || !receipt || !runtime || receipt.runtimeSha256 !== runtime || receipt.ok !== true) continue
-      if (supported.size) supportedBoundaries++
+      const afterVerifiedRead = supported.size > 0
+      if (afterVerifiedRead) supportedBoundaries++
       const hint = asObject(receipt.learning_opportunity)
-      if (hint?.action !== "record_finding" || !Number.isSafeInteger(hint.expected_decision_revision) ||
-          hint.expected_decision_revision !== receipt.decision_revision || typeof receipt.decision_revision !== "number" ||
-          receipt.decision_revision < 0 || typeof hint.guidance !== "string" || !hint.guidance.length ||
-          Buffer.byteLength(hint.guidance) > 192 || !Array.isArray(hint.support) ||
-          !hint.support.length || hint.support.length > 3 || new Set(hint.support).size !== hint.support.length ||
-          !hint.support.every(ref => supported.has(ref))) continue
+      const support = hint?.support
+      const validHint = hint?.action === "record_finding" && Number.isSafeInteger(hint.expected_decision_revision) &&
+        hint.expected_decision_revision === receipt.decision_revision && typeof receipt.decision_revision === "number" &&
+        receipt.decision_revision >= 0 && typeof hint.guidance === "string" && hint.guidance.length > 0 &&
+        Buffer.byteLength(hint.guidance) <= 192 && Array.isArray(support) &&
+        support.length > 0 && support.length <= 3 && new Set(support).size === support.length &&
+        support.every(ref => typeof ref === "string")
+      const diagnostic = parseLearningDiagnostic(asObject(part.state.metadata)?.algLearning)
+      // An offer can be present even when the benchmark cannot attest its support.
+      const consistent = diagnostic && (action === "create") === (diagnostic.variant === "create") &&
+        (diagnostic.reason === "offered" ? validHint : !Object.hasOwn(receipt, "learning_opportunity"))
+      boundaries.push({ callId: part.id, action, afterVerifiedRead,
+        variant: consistent ? diagnostic.variant : "unknown", reason: consistent ? diagnostic.reason : "unknown" })
+      if (!validHint || !support.every(ref => supported.has(ref))) continue
       const completed = part.time.completed
       const next = ordinary.find(row => timeOrigin + row.startedAtMs >= completed)
       const matched = !!next && next.status === 200 && next.finishedAtMs !== null && !!inputs.get(next.id)?.some(
@@ -55,6 +69,6 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
     receipts: deliveries.length, wireRequests: delivered.length, firstRequestId: delivered[0] ?? null,
     wireObserved: rows !== undefined && ordinary.length > 0 &&
       ordinary.every(row => inputs.has(row.id) && row.status === 200 && row.finishedAtMs !== null),
-    supportedBoundaries, deliveries,
+    supportedBoundaries, deliveries, boundaries,
   }
 }

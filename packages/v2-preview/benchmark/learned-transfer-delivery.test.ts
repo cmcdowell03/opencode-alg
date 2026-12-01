@@ -11,10 +11,12 @@ const content = JSON.stringify(receipt)
 const wire = {role: "tool", tool_call_id: "call-1", content}
 const read = {callId: "read-1", messageId: "m1", path: "a"}
 const completed = {status: "completed", input: {action: "create"}, content: [{type: "text", text: content}]}
-const rows = [{type: "assistant", agent: "build", id: "m1", content: [
+const ownerMessage = {type: "assistant", agent: "build", id: "m1", content: [
   {type: "tool", id: "read-1", name: "sources_discovery_read", time: {completed: 98}, state: completed},
   {type: "tool", id: "call-1", name: "alg_investigation", time: {completed: 100}, state: completed},
-]}] as unknown as Parameters<typeof observeLearningDelivery>[0]
+]}
+type Rows = Parameters<typeof observeLearningDelivery>[0]
+const rows = [ownerMessage] as unknown as Rows
 function request(id: number, start: number, extra: Partial<RequestRow> = {}): RequestRow {
   return {id, startedAtMs: start, finishedAtMs: start + 1, status: 200, kind: "ordinary", role: "root", phase: "final",
     stale: false, oldSummary: false, correction: false, skill: false, tools: [],
@@ -26,6 +28,7 @@ const check = (next: Message[], reqs = requests, digest = "bundle", reads = [rea
 
 test("counts an actionable receipt once on the next owner request with verified source support", () => {
   expect(check([wire])).toMatchObject({receipts: 1, wireRequests: 1, firstRequestId: 4, wireObserved: true,
+    boundaries: [{action: "create", callId: "call-1", afterVerifiedRead: true, variant: "unknown", reason: "unknown"}],
     deliveries: [{action: "create", callId: "call-1", nextRequestId: 4, matched: true, actionable: true}]})
   for (const invalid of [[], [{...wire, role: "user"}], [{...wire, tool_call_id: "call-2"}],
     [{...wire, content: JSON.stringify({...receipt, decision_revision: 2})}]]) {
@@ -38,6 +41,67 @@ test("counts an actionable receipt once on the next owner request with verified 
   expect(check([wire], requests.map(r => r.id === 4 ? {...r, status: 429} : r))).toMatchObject({wireRequests: 0, wireObserved: false})
   expect(check([wire], requests.map(r => r.id === 4 ? {...r, investigationSchema: null} : r)).deliveries[0])
     .toMatchObject({matched: true, actionable: false})
+})
+
+const result = {ok: true, runtimeSha256: "bundle", decision_revision: 1}
+const unknown = {variant: "unknown", reason: "unknown"} as const
+function observeBoundary(action: string, reply: object, metadata?: unknown, reads = [read],
+  message: Partial<typeof ownerMessage> = {}) {
+  const readPart = ownerMessage.content[0]!
+  const call = ownerMessage.content[1]!
+  const state = {...completed, input: {action}, metadata, content: [{type: "text", text: JSON.stringify(reply)}]}
+  const transcript = [{...ownerMessage, content: [readPart, {...call, state}], ...message}] as unknown as Rows
+  return observeLearningDelivery(transcript, [], new Map(), reads, "bundle", 98)
+}
+
+test("records successful pinned boundaries with metadata or an explicit unknown", () => {
+  for (const [action, variant, reason] of [
+    ["create", "create", "methods_disabled"],
+    ["status", "uninitialized", "no_investigation"],
+    ["status", "routed_plain", "base_too_large"],
+    ["status", "routed_snapshot", "status_variant"],
+    ["status", "routed_finding", "status_variant"],
+    ["status", "routed_synthesis", "status_variant"],
+    ["status", "graph_plain", "no_support"],
+    ["status", "graph_snapshot", "status_variant"],
+    ["status", "detailed", "status_variant"],
+    ["status", "evidence", "status_variant"],
+    ["status", "legacy", "status_variant"],
+  ] as const) {
+    const algLearning = {variant, reason, extra: "discard"}
+    expect(observeBoundary(action, result, {algLearning}).boundaries)
+      .toEqual([{callId: "call-1", action, afterVerifiedRead: true, variant, reason}])
+  }
+  const algLearning = {variant: "create", reason: "methods_disabled"}
+  expect(observeBoundary("create", {...result, algLearning, metadata: {algLearning}}).boundaries)
+    .toEqual([{callId: "call-1", action: "create", afterVerifiedRead: true, ...unknown}])
+  const metadata = {algLearning}
+  expect(observeBoundary("create", {...result, ok: false}, metadata).boundaries).toEqual([])
+  expect(observeBoundary("create", {...result, runtimeSha256: "other"}, metadata).boundaries).toEqual([])
+  expect(observeBoundary("create", result, metadata, [read], {agent: "checker"}).boundaries).toEqual([])
+  expect(observeBoundary("procedure", result, metadata).boundaries).toEqual([])
+})
+
+test("discards unknown and contradictory metadata while preserving attested hint metrics", () => {
+  for (const [action, variant, reason, reply] of [
+    ["status", "future", "status_variant", result],
+    ["status", "graph_plain", "future", result],
+    ["status", "create", "methods_disabled", result],
+    ["create", "routed_plain", "methods_disabled", result],
+    ["create", "create", "offered", result],
+    ["create", "create", "offered", {...result, learning_opportunity: {}}],
+    ["create", "create", "methods_disabled", receipt],
+  ] as const) {
+    expect(observeBoundary(action, reply, {algLearning: {variant, reason}}).boundaries[0]).toMatchObject(unknown)
+  }
+  const offered = {variant: "create", reason: "offered"}
+  const metadata = {algLearning: offered}
+  expect(observeBoundary("create", receipt, metadata)).toMatchObject({receipts: 1, supportedBoundaries: 1,
+    boundaries: [{callId: "call-1", action: "create", afterVerifiedRead: true, ...offered}]})
+  expect(observeBoundary("create", receipt, metadata, [{...read, messageId: "other"}]))
+    .toMatchObject({receipts: 0, supportedBoundaries: 0,
+      boundaries: [{callId: "call-1", action: "create", afterVerifiedRead: false, ...offered}]})
+  expect(observeBoundary("create", receipt, {algLearning: {...offered, reason: "methods_disabled"}}).receipts).toBe(1)
 })
 
 test("the native adapter preserves a result's call ID solely on tool outputs", () => {

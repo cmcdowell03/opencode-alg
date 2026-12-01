@@ -6,6 +6,7 @@ import type { DeliveryHistory } from "./delivery.ts"
 import type { EvidenceReadStore, EvidenceReadView } from "./evidence-reads.ts"
 import { publishReceipt, readReceipt } from "./journal.ts"
 import { TOOL } from "./host.ts"
+import type { OpportunityOmissionReason } from "./learning-diagnostic.ts"
 import { MethodMemory, methodCandidateSchema, methodLineageSchema, methodRecipePinSchema } from "./method-memory.ts"
 import {
   bindRevisionReplayTemplate, revisionReplayImplementationSha256, revisionReplayKind,
@@ -101,6 +102,7 @@ const continuationSchema = z.strictObject({
 })
 const opportunitySchema = z.strictObject({ version: z.literal(1), decisionRevision: z.number().int().nonnegative() })
 type Opportunity = { action: "record_finding"; expected_decision_revision: number; support: string[]; guidance: string }
+export type OpportunityResult = { reason: "offered"; opportunity: Opportunity } | { reason: OpportunityOmissionReason }
 
 function fingerprint(value: unknown) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex")
@@ -324,24 +326,27 @@ export class MethodRouting {
       catalogSha256: selection && familyDigest(selection.candidate.decisionKind), last: history.at(-1) }
   }
 
-  async opportunity(call: Call, options: { routed: boolean; opening: boolean; fits(value: Opportunity): boolean; observed?: Evidence }) {
+  async opportunity(call: Call, options: { routed: boolean; opening: boolean; fits(value: Opportunity): boolean; observed?: Evidence }): Promise<OpportunityResult> {
     const revision = call.decisionRevision
-    if (!call.activeDecision || revision === undefined) return
+    if (!call.activeDecision) return { reason: "inactive_decision" }
+    if (revision === undefined) return { reason: "missing_decision_revision" }
     const native = ownerDecision(await call.history(), call.owner)
-    if (!native?.prompt) return
+    if (!native?.prompt) return { reason: "no_native_prompt" }
     const { current } = native
     const receipts = decisionReceipts(current, this.runtimeSha256, revision)
-    if (!receipts || !current.length ||
-        (options.routed && (native.cut || (!options.opening && !receipts.opened)))) return
+    if (!receipts) return { reason: "receipt_scan_limit" }
+    if (!current.length) return { reason: "no_current_assistant" }
+    if (options.routed && native.cut) return { reason: "routed_cut" }
+    if (options.routed && !options.opening && !receipts.opened) return { reason: "finding_hidden" }
     await call.authorize()
     // One conservative claim per owner and decision revision, even when a cut,
     // restart or interrupted tool reply obscures the original opportunity.
     const path = this.path(call.owner.id, "method-opportunity-" + revision + ".json")
-    if (await readReceipt(path, opportunitySchema)) return
+    if (await readReceipt(path, opportunitySchema)) return { reason: "already_claimed" }
     const observed = options.observed ?? await call.evidence(current)
     const legacySave = observed.evidence.findings.some(row => row.status === "supported") &&
       (await this.context(call))?.legacySave === true
-    if (await this.canSave(call, current, receipts.findings, legacySave, observed)) return
+    if (await this.canSave(call, current, receipts.findings, legacySave, observed)) return { reason: "can_save" }
 
     const paths = new Set(current.flatMap(row => row.type === "assistant" ? row.content.flatMap(part =>
       part.type === "tool" && part.state.status === "completed" && typeof part.state.input.path === "string" ?
@@ -349,22 +354,23 @@ export class MethodRouting {
     const support = [...new Set(observed.evidence.sources.flatMap(source =>
       source.references[0] && paths.has(JSON.stringify([source.tool, source.path])) ?
         [source.references[0].reference] : []))].slice(0, 3)
-    if (!support.length) return
+    if (!support.length) return { reason: "no_support" }
     const opportunity: Opportunity = {
       action: "record_finding", expected_decision_revision: revision, support,
       guidance: "Optionally use record_finding with the relevant refs if the evidence supports a finding. " +
         "After a supported finding, method_save can preserve a reusable idea. You can answer directly.",
     }
-    if (!options.fits(opportunity)) return
+    if (!options.fits(opportunity)) return { reason: "offer_too_large" }
     await inspectReferences(call, observed, support, current)
-    if (!await publishReceipt(path, opportunitySchema.parse({ version: 1, decisionRevision: revision }))) return
+    if (!await publishReceipt(path, opportunitySchema.parse({ version: 1, decisionRevision: revision }))) return { reason: "claim_conflict" }
     const fresh = ownerDecision(await call.history(), call.owner)
-    if (fresh?.prompt?.id !== native.prompt.id || fresh.cut !== native.cut) return
+    if (fresh?.prompt?.id !== native.prompt.id || fresh.cut !== native.cut) return { reason: "decision_changed" }
     const latest = decisionReceipts(fresh.current, this.runtimeSha256, revision)
-    if (!latest || (options.routed && !options.opening && !latest.opened)) return
-    if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return
+    if (!latest) return { reason: "receipt_scan_limit" }
+    if (options.routed && !options.opening && !latest.opened) return { reason: "finding_hidden" }
+    if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return { reason: "can_save" }
     await inspectReferences(call, observed, support, fresh.current)
-    return opportunity
+    return { reason: "offered", opportunity }
   }
 
   private async canSave(call: Call, current: DeliveryHistory, findings: ReadonlySet<string>, legacySave: boolean, observed?: Evidence) {
