@@ -170,6 +170,15 @@ preview.15 pilot remains pinned to its original package. The
 [preview.16 local acceptance record](evidence/learning-diagnostic-preview16.json)
 compares the five model-facing tool replies on Windows and Linux.
 
+In the [preview.16 native Luna benchmark](evidence/learned-transfer-preview16-native.json),
+Luna correctly held the 54-sheet scan batch and cited the governing rule and
+station test. Its only ALG `create` attempt returned
+`UNSUPPORTED_OR_INVALID_ACTION`. The investigation never opened, so there
+was no successful tool boundary at which to offer a learning hint. The
+answer also treated execution as unverified and requested a new test,
+although the question asked only about present eligibility. Four provider
+calls completed, with no compaction, saved method or issued transfer.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 
