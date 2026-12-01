@@ -1,0 +1,162 @@
+{
+  "format": "alg-create-recovery-local-v1",
+  "testedCommit": "745281be50a8146c2f0126fbc57282c85de0241d",
+  "hostVersion": "2.3.2",
+  "transport": "Installed OpenCode with a scripted loopback provider in an isolated project for each arm.",
+  "paidModelCalls": 0,
+  "platforms": {
+    "windows": {
+      "platform": "win32",
+      "arch": "x64",
+      "hostSha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+      "typecheck": "passed",
+      "suite": {
+        "passed": 479,
+        "failed": 0,
+        "files": 63,
+        "logSha256": "fd575f8587c51c492cce61cec1067a0f58b2ee8c7aa502dbb1ad48340fd9ea9d"
+      },
+      "nativeBuiltBundleSha256": "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+      "installedReplaySha256": "86be415675e5b44e0c8ab77b1ef8a1977694c3fb2448230b6051a6b1ae45a236"
+    },
+    "linux": {
+      "platform": "linux",
+      "arch": "x64",
+      "hostSha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+      "typecheck": "passed",
+      "suite": {
+        "passed": 479,
+        "failed": 0,
+        "files": 63,
+        "logSha256": "9f07c3c5766cb3e71f211e902986a0d9fd23f65a0d29c0b7bc8441b0b18f822e"
+      },
+      "nativeBuiltBundleSha256": "70b05ba18da04e16496227ff7d483e069855acb8908f0564c38b656bb67dddf2",
+      "installedReplaySha256": "b9342c0cf8f573d501d56029d9bfb7c6fa69b5a0dcf32fbffcc985a44dab2c14"
+    }
+  },
+  "sharedPortableReplay": {
+    "preview16": {
+      "bundleSha256": "a30238f398e9831ae2f406802e6684151e26bc7739db60f7d1039e8d923a02ae",
+      "packageSha256": "5214a0965ca617b23ab2ff0a8f7e804a642648437290e78aaed082ae7b27beb6"
+    },
+    "preview17": {
+      "bundleSha256": "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+      "packageSha256": "e8eab3c11dbd4582b1acc867edf5822c253d84436c78076992dbbfcc7ef04655"
+    },
+    "arms": [
+      {
+        "arm": "previous",
+        "passed": true,
+        "initial": {
+          "createShape": "shared_fields",
+          "createExample": false,
+          "statusSourcePath": true,
+          "statusDetail": true
+        },
+        "postCreate": {
+          "createShape": null,
+          "createExample": null,
+          "statusSourcePath": true,
+          "statusDetail": true
+        },
+        "refusalObserved": true,
+        "previousContract": true,
+        "topLevelBareOffer": false,
+        "retrySource": "manual_control",
+        "statusUsable": true,
+        "failure": null,
+        "initialSchemaMatched": true,
+        "statusSelectorObserved": true,
+        "statusDetailAdvertised": true,
+        "initialDisposition": "plugin_refusal",
+        "transcriptMatched": true,
+        "rejection": null,
+        "diagnosticMatched": true,
+        "calls": [
+          {
+            "action": "create",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": false
+          },
+          {
+            "action": "create",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": true
+          },
+          {
+            "action": "status",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": true
+          }
+        ],
+        "acceptedCreates": 1,
+        "providerRequests": 4,
+        "problem": null
+      },
+      {
+        "arm": "current",
+        "passed": true,
+        "initial": {
+          "createShape": "action_only",
+          "createExample": true,
+          "statusSourcePath": false,
+          "statusDetail": false
+        },
+        "postCreate": {
+          "createShape": null,
+          "createExample": null,
+          "statusSourcePath": true,
+          "statusDetail": true
+        },
+        "refusalObserved": true,
+        "previousContract": false,
+        "topLevelBareOffer": true,
+        "retrySource": "refusal",
+        "statusUsable": true,
+        "failure": null,
+        "initialSchemaMatched": true,
+        "statusSelectorObserved": true,
+        "statusDetailAdvertised": true,
+        "initialDisposition": "plugin_refusal",
+        "transcriptMatched": true,
+        "rejection": {
+          "knownExtraFields": [
+            "detail"
+          ],
+          "unknownExtraFieldCount": 0
+        },
+        "diagnosticMatched": true,
+        "calls": [
+          {
+            "action": "create",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": false
+          },
+          {
+            "action": "create",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": true
+          },
+          {
+            "action": "status",
+            "status": "completed",
+            "acknowledged": true,
+            "accepted": true
+          }
+        ],
+        "acceptedCreates": 1,
+        "providerRequests": 4,
+        "problem": null
+      }
+    ]
+  },
+  "limits": [
+    "This replay deliberately sends detail on create. The preview.16 Luna incident did not retain the rejected field.",
+    "The script issues the returned correction. Model self-correction, method learning, compaction retention and ALG versus Build performance were outside this test."
+  ]
+}

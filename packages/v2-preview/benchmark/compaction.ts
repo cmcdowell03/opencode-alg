@@ -17,7 +17,9 @@ export type RequestObservation = {
   tools: string[]
   /** Actual UTF-8 HTTP request body length. Scripted usage fields do not measure input tokens. */
   requestBytes?: number
-  investigationSchema?: { bytes: number; offersResult: boolean; offersDispatch: boolean; actions?: string[] } | null
+  investigationSchema?: { bytes: number; offersResult: boolean; offersDispatch: boolean; actions?: string[];
+    createShape?: "action_only" | "shared_fields" | null; createExample?: boolean;
+    statusSourcePath?: boolean; statusDetail?: boolean; postReadFindingHint?: boolean; malformedFindingHint?: boolean } | null
   calculatedFieldCount?: number
   status: number | null
   scriptOutcome?: string

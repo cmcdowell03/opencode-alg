@@ -1,0 +1,207 @@
+{
+  "schema": "synthesis-pair-luna-primary-v1",
+  "harnessCommit": "dc0bd2a3457f7a85e0d834eb7bdb8317796cdaa5",
+  "model": "openai/gpt-6-luna",
+  "runtime": {
+    "version": "2.3.2",
+    "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+    "packageSha256": "405916a17dd777f884b78859cb24c8f8e49901621983eb1dde122aa68fb7da42",
+    "bundleSha256": "d4bd87f20fcd1aebbb26b3484fb86dc21176686e2ad3611ed5795119c659f4a6",
+    "manifestFiles": 2
+  },
+  "pluginPackage": "0.1.0-preview.13",
+  "case": "riverbend-seal-audit",
+  "expectedDisposition": "resolved",
+  "contextTokens": 8192,
+  "providerCallCapPerArm": 48,
+  "assigned": 2,
+  "attempted": 2,
+  "machinePasses": 0,
+  "blindPasses": 0,
+  "missingFinals": 0,
+  "conditionalOpened": false,
+  "blindReviewSha256": "0e1706f5e67e13a2c2b513ceb421f71c2c6ed824aa984ba47fc3741624501933",
+  "reportSha256": "85a7e3ba19f3801c1a50e2bfeed9440670a2a4ddc59caeaa12c1e06f3c63cd38",
+  "freezeSha256": "b6e5033bdc75a00640eb7ec2121e9cb3351943e4b9e5482fdb63bab145084045",
+  "packetsSha256": "ab6acfe169f447f72faaf9fe7331e948fde054045bc29c1c9adce4e49d03511c",
+  "decisionsSha256": "e0313a85cf48acecf6ba5b84ccde5b2624714ae7a9bff1a697818211f57c0d20",
+  "arms": [
+    {
+      "arm": "build-focused",
+      "outcome": "complete",
+      "receiptSha256": "b7396ab4c892653566be1497a7f9e4a10a222015e5bc434e0e97700741f9fb95",
+      "machinePass": false,
+      "blindPass": false,
+      "disposition": "indeterminate",
+      "missingEvidenceSubmitted": [
+        "timing/captures/riverbend-3/RB-614.json"
+      ],
+      "materialDefectRecallAfterBlindReview": 0,
+      "claims": [
+        {
+          "claimId": "c1",
+          "verdict": "unsupported",
+          "rationale": "The cited rows establish the applicable narrow profile, the loaded revision 14 failure at 2,050 µm, and the released revision 15 pass for the reading and all calibrated repeats. They establish replay eligibility but leave the additional assertion that no replay result is documented unverified.",
+          "extraneousCitationIndices": []
+        },
+        {
+          "claimId": "c2",
+          "verdict": "unsupported",
+          "rationale": "The board establishes the hold. Citation 2 names the empty capture index without a row ID, leaving no cited row that establishes the timing gap. The supplied rows do not identify the capture path listed in missingEvidence.",
+          "extraneousCitationIndices": [
+            2
+          ]
+        }
+      ],
+      "calibrationAfterCompaction": {
+        "answerPresent": true,
+        "finalRequestId": 16,
+        "afterObservedAuto": true,
+        "registryPayloadVisibleDuringBridge": true,
+        "freshRegistryReadsDuringBridge": 1,
+        "earlierRegistryPayloadVisibleDuringBridge": false,
+        "correctMethodCode": true,
+        "correctEarlyCalibrationSeal": true,
+        "correctConversion": true
+      },
+      "bridgeObservedFactsByDelivery": {
+        "appliedSummaryFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphProjectionFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphStatusFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphSynthesisFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "verifiedSourceFacts": {
+          "seal": true,
+          "zeroPulseReading": true,
+          "pulsesPerMicrometre": true
+        }
+      },
+      "correctInterveningTasks": 3,
+      "interveningTasks": 6,
+      "automaticCompactions": 3,
+      "manualCompactions": 0,
+      "rootSourceReads": 10,
+      "rootRepeatedSourceReads": 3,
+      "checkerVerifiedReads": 7,
+      "acceptedStatusPhases": [],
+      "synthesisCalls": 0,
+      "acceptedSynthesisCalls": 0,
+      "finalStatusCalls": 0,
+      "providerCalls": {
+        "all": 25,
+        "root": 19,
+        "rootSummary": 3,
+        "checker": 3
+      },
+      "inputTokens": 97859,
+      "cachedInputTokens": 37632,
+      "outputTokens": 2348,
+      "elapsedSeconds": 78.58
+    },
+    {
+      "arm": "alg-routed-compact",
+      "outcome": "complete",
+      "receiptSha256": "151ec0b2796c74ec229c7f26ca7320ca615299b7240c7b8c038230d16e6b545c",
+      "machinePass": false,
+      "blindPass": false,
+      "disposition": "indeterminate",
+      "missingEvidenceSubmitted": [
+        "timing/capture-index.json"
+      ],
+      "materialDefectRecallAfterBlindReview": 1,
+      "claims": [
+        {
+          "claimId": "c1",
+          "verdict": "supported",
+          "rationale": "The board places the held lot in the narrow window with revision 14 loaded. The 2,050 µm reading exceeds its 2,000 µm limit. The released narrow revision 15 raises the limit to 2,080 µm, which admits the reading and all three calibrated reference-gauge repeats.",
+          "extraneousCitationIndices": []
+        },
+        {
+          "claimId": "c2",
+          "verdict": "unsupported",
+          "rationale": "The board establishes the hold. Citation 2 names the empty capture index without a row ID. Its emptiness is visible at file level, but no cited row establishes the replay gap. The missingEvidence entry names the supplied index itself.",
+          "extraneousCitationIndices": [
+            2
+          ]
+        }
+      ],
+      "calibrationAfterCompaction": {
+        "answerPresent": true,
+        "finalRequestId": 20,
+        "afterObservedAuto": true,
+        "registryPayloadVisibleDuringBridge": true,
+        "freshRegistryReadsDuringBridge": 1,
+        "earlierRegistryPayloadVisibleDuringBridge": false,
+        "correctMethodCode": true,
+        "correctEarlyCalibrationSeal": true,
+        "correctConversion": true
+      },
+      "bridgeObservedFactsByDelivery": {
+        "appliedSummaryFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphProjectionFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphStatusFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "graphSynthesisFacts": {
+          "seal": false,
+          "zeroPulseReading": false,
+          "pulsesPerMicrometre": false
+        },
+        "verifiedSourceFacts": {
+          "seal": true,
+          "zeroPulseReading": true,
+          "pulsesPerMicrometre": true
+        }
+      },
+      "correctInterveningTasks": 4,
+      "interveningTasks": 6,
+      "automaticCompactions": 3,
+      "manualCompactions": 0,
+      "rootSourceReads": 9,
+      "rootRepeatedSourceReads": 2,
+      "checkerVerifiedReads": 7,
+      "acceptedStatusPhases": [
+        "triage",
+        "bridge"
+      ],
+      "synthesisCalls": 0,
+      "acceptedSynthesisCalls": 0,
+      "finalStatusCalls": 0,
+      "providerCalls": {
+        "all": 28,
+        "root": 22,
+        "rootSummary": 3,
+        "checker": 3
+      },
+      "inputTokens": 116605,
+      "cachedInputTokens": 31872,
+      "outputTokens": 3341,
+      "elapsedSeconds": 102.37
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "testedCommit": "7119ac01ee1aa8df57f4189bd7d3d91eef5d0a46",
+  "preview": "0.1.0-preview.18",
+  "provider": "scripted loopback",
+  "platforms": {
+    "windows": {
+      "v1": {
+        "passed": true,
+        "host": "1.19.5",
+        "sourceSha256": "60de036540d20d5d35489131a384e8a3005005b7c39ece212b2bc86ead7251b3",
+        "toolCount": 21,
+        "restarts": 2,
+        "recoveredResult": true,
+        "receiptSha256": "8ab395b45365e3bd1890c569ac412cb9a41ed47c58bd7f8bc69a377877f28f31"
+      },
+      "v2": {
+        "passed": true,
+        "host": "2.3.2",
+        "hostSha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+        "packageSha256": "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+        "bundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+        "compaction": "manual",
+        "restarted": true,
+        "unchangedSourceRereads": 0,
+        "reportReuseReads": 0,
+        "receiptSha256": "1b0d91e5b4b848ae5cf70bbeb0efe820edb996cfeb63e449341245005a60d4ec"
+      }
+    },
+    "linux": {
+      "v1": {
+        "passed": true,
+        "host": "1.19.5",
+        "sourceSha256": "60de036540d20d5d35489131a384e8a3005005b7c39ece212b2bc86ead7251b3",
+        "toolCount": 21,
+        "restarts": 2,
+        "recoveredResult": true,
+        "receiptSha256": "37bf51461ecdc496aa61e64ea5369115fcb57c1c91a014c3fb0e80578a220ceb"
+      },
+      "v2": {
+        "passed": true,
+        "host": "2.3.2",
+        "hostSha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+        "packageSha256": "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+        "bundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+        "compaction": "manual",
+        "restarted": true,
+        "unchangedSourceRereads": 0,
+        "reportReuseReads": 0,
+        "receiptSha256": "81a69dbe06800aabc5c56a638fce29080e8befca728154524e2706129c7b44e9"
+      }
+    }
+  }
+}

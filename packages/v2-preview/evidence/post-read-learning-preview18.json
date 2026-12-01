@@ -1,0 +1,174 @@
+{
+  "format": "post-read-learning-local-v1",
+  "testedCommit": "7307d9c6cc7c6b02c6a355c346a94191b1af92a5",
+  "hostVersion": "2.3.2",
+  "paidModelCalls": 0,
+  "addedToolDescriptionBytes": 209,
+  "transport": "Installed OpenCode with scripted loopback provider and synthetic scan-room evidence.",
+  "platforms": {
+    "windows": {
+      "platform": "win32",
+      "arch": "x64",
+      "hostSha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+      "nativeBuiltBundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+      "typecheck": "passed",
+      "suite": {
+        "passed": 491,
+        "failed": 0,
+        "files": 64,
+        "logSha256": "5e41080155cb74776a6334a42d2a1e35132e64c2dd7a37a702b6aba121597f1c"
+      },
+      "replaySha256": "ad52ee02e15725e32000075fca2223322e114d59f9c516906f1b8bee5c07b16f"
+    },
+    "linux": {
+      "platform": "linux",
+      "arch": "x64",
+      "hostSha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+      "nativeBuiltBundleSha256": "1ea7b74eb605541a1f68d393a2bf2da153942228a74e870604bc0ecd3d02f4f0",
+      "typecheck": "passed",
+      "suite": {
+        "passed": 491,
+        "failed": 0,
+        "files": 64,
+        "logSha256": "841a93995c1da0125a47323b4ddabac1a42f59fd0521e52ae11fb01559d294ed"
+      },
+      "replaySha256": "c64b61082b7134097ff353409291a2e40fc0ee31ec0f2274d05c5448a91bb392"
+    }
+  },
+  "comparison": {
+    "preview17": {
+      "version": "0.1.0-preview.17",
+      "bundleSha256": "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+      "packageSha256": "e8eab3c11dbd4582b1acc867edf5822c253d84436c78076992dbbfcc7ef04655",
+      "ordinaryRequests": 6,
+      "readsReturnedTogether": 2,
+      "firstEligibleRequestId": 3,
+      "firstStatusRequestId": 3,
+      "firstStatusResultRequestId": 4,
+      "hintRequestIds": [],
+      "verifiedHintRequests": 0,
+      "receiptHints": 0,
+      "sourceReads": [
+        {
+          "path": "scanroom/batch-standard.md",
+          "sha256": "e4e77585ac719d797b82a145076dcd341455eddcaadfd9d80c3f2bdd6eabdb26"
+        },
+        {
+          "path": "scanroom/station-register.tsv.md",
+          "sha256": "4d699536ad6c898367fa528eefa626b95a04f44dcd02b392d6f7974a0c8015b3"
+        }
+      ],
+      "algActions": [
+        {
+          "action": "create",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        }
+      ]
+    },
+    "preview18": {
+      "version": "0.1.0-preview.18",
+      "bundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+      "packageSha256": "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+      "ordinaryRequests": 6,
+      "readsReturnedTogether": 2,
+      "firstEligibleRequestId": 3,
+      "firstStatusRequestId": 3,
+      "firstStatusResultRequestId": 4,
+      "hintRequestIds": [
+        3
+      ],
+      "verifiedHintRequests": 1,
+      "receiptHints": 0,
+      "sourceReads": [
+        {
+          "path": "scanroom/batch-standard.md",
+          "sha256": "e4e77585ac719d797b82a145076dcd341455eddcaadfd9d80c3f2bdd6eabdb26"
+        },
+        {
+          "path": "scanroom/station-register.tsv.md",
+          "sha256": "4d699536ad6c898367fa528eefa626b95a04f44dcd02b392d6f7974a0c8015b3"
+        }
+      ],
+      "algActions": [
+        {
+          "action": "create",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        },
+        {
+          "action": "status",
+          "accepted": true
+        }
+      ]
+    },
+    "wirePayloadParity": [
+      {
+        "tool": "alg_investigation",
+        "args": {
+          "action": "create"
+        },
+        "matched": true
+      },
+      {
+        "tool": "sources_discovery_read",
+        "args": {
+          "path": "scanroom/batch-standard.md"
+        },
+        "matched": true
+      },
+      {
+        "tool": "sources_discovery_read",
+        "args": {
+          "path": "scanroom/station-register.tsv.md"
+        },
+        "matched": true
+      },
+      {
+        "tool": "alg_investigation",
+        "args": {
+          "action": "status",
+          "detail": true
+        },
+        "matched": true
+      },
+      {
+        "tool": "alg_investigation",
+        "args": {
+          "action": "status",
+          "source_path": "scanroom/batch-standard.md"
+        },
+        "matched": true
+      },
+      {
+        "tool": "alg_investigation",
+        "args": {
+          "action": "status",
+          "source_path": "scanroom/station-register.tsv.md"
+        },
+        "matched": true
+      }
+    ]
+  },
+  "limitations": [
+    "This scripted replay measures delivery and evidence parity. Whether a live model uses the suggestion, answers accurately or transfers the method remains unmeasured."
+  ]
+}

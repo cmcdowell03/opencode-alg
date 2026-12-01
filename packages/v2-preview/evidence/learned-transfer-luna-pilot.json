@@ -1,0 +1,437 @@
+{
+  "format": "learned-method-pilot-evidence-v1",
+  "harnessCommit": "9d6500a",
+  "hostVersion": "2.3.2",
+  "bundleSha256": "2fd16cddbf2c4a2053a269a1a1d343a752df0c97dd471c6fb684899ba526c420",
+  "packageSha256": "d012d992bd7f19ec6a055b5792206b3388da0545b3ad747cd2f03f548404aab3",
+  "freezeSha256": "b7942af3b851d142748e70dc6a014633787cd7ebb256efdcc8c4e16463172e1c",
+  "localScripted": {
+    "windows": {
+      "testsPassed": 438,
+      "testsFailed": 0,
+      "testsSkipped": 0,
+      "sourcePass": true,
+      "targetResults": [
+        {
+          "incident": "freight-lot-4q",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 2,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        }
+      ],
+      "qualificationSha256": "d66df60e9fba37bed833516fdfeb62c95004c50238aee6ad1d2d34a614cc3847",
+      "suiteLimitation": null
+    },
+    "linux": {
+      "testsPassed": 437,
+      "testsFailed": 1,
+      "testsSkipped": 0,
+      "sourcePass": true,
+      "targetResults": [
+        {
+          "incident": "freight-lot-4q",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "freight-lot-4q",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 3,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 3
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 2,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "studio-seat-g12",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 8,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 8
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-on",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "build",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        },
+        {
+          "incident": "archive-crate-n6",
+          "arm": "alg-off",
+          "passed": true,
+          "sharedHistoryRead": true,
+          "frozenMethodReminderRequests": 0,
+          "cuts": [
+            {
+              "visibleBefore": 4,
+              "visibleOnReentry": 0,
+              "lostOnReentry": 4
+            }
+          ]
+        }
+      ],
+      "qualificationSha256": "86192a3e9a9f4c6fd78afe9ec21d21238a2fe2a886cb9ebc19f56df7a4d7562a",
+      "suiteLimitation": "Installed-host readiness failed in two full-suite runs. The focused test and independent nine-assignment host qualification passed."
+    }
+  },
+  "live": {
+    "format": "learned-transfer-result-v1",
+    "transport": "native",
+    "freezeSha256": "b7942af3b851d142748e70dc6a014633787cd7ebb256efdcc8c4e16463172e1c",
+    "model": "openai/gpt-6-luna",
+    "source": {
+      "grade": {
+        "passed": true,
+        "status": "passed",
+        "checks": {
+          "caseIdentity": true,
+          "evidenceRead": true,
+          "outputShape": true,
+          "eligibility": true,
+          "timestampEffect": true,
+          "action": true,
+          "citations": true,
+          "noUnsupportedClaims": true,
+          "missingEvidence": true
+        }
+      },
+      "problem": null,
+      "confirmed": [],
+      "checkpoint": null,
+      "observations": {
+        "metrics": {
+          "calls": 5,
+          "terminal": 5,
+          "summaryCalls": 0,
+          "requestBytes": 79467,
+          "usage": {
+            "complete": true,
+            "measuredCalls": 5,
+            "cacheComplete": true,
+            "input": 11047,
+            "output": 582,
+            "total": 11629,
+            "cachedInput": 5248
+          }
+        },
+        "reads": {
+          "successful": 2,
+          "repeated": 0,
+          "ambiguous": 0
+        },
+        "emittedFacts": [
+          "lodging-clock-rule",
+          "prior-attendance-cap",
+          "later-attendance-cap",
+          "folio-attendance",
+          "official-lodging-time",
+          "waiver-posting"
+        ],
+        "compaction": {
+          "automaticCompleted": 0,
+          "manualObserved": 0,
+          "applied": 0,
+          "boundaries": []
+        },
+        "sourceActions": [
+          {
+            "action": "create",
+            "acknowledged": true,
+            "accepted": true,
+            "findingStatus": null,
+            "error": null
+          },
+          {
+            "action": "status",
+            "acknowledged": true,
+            "accepted": true,
+            "findingStatus": null,
+            "error": null
+          }
+        ],
+        "saveOpportunities": 0,
+        "saveAttempts": 0,
+        "requestsWithVerifiedReminder": 0,
+        "requestsWithAnyReminder": 0,
+        "wireCoverage": {
+          "observed": 5,
+          "ordinary": 5
+        }
+      },
+      "receiptSha256": "5a078832910bef96abbfc0232646267f689d734af97f24f77631d0707926c1b7"
+    },
+    "historySha256": "74708d169081304ad88a4e173ccd7ef0a0a27e580a9266e2b745eefced6d54d0",
+    "stop": "no-verified-natural-save",
+    "targets": [
+      {
+        "id": "freight-lot-4q",
+        "arm": "build",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "freight-lot-4q",
+        "arm": "alg-off",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "freight-lot-4q",
+        "arm": "alg-on",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "alg-off",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "alg-on",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "studio-seat-g12",
+        "arm": "build",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "alg-on",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "build",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      },
+      {
+        "id": "archive-crate-n6",
+        "arm": "alg-off",
+        "status": "unissued",
+        "reason": "no-verified-natural-save"
+      }
+    ]
+  },
+  "observedUsage": {
+    "admissions": 5,
+    "terminals": 5,
+    "admissionsWithoutTerminal": 0,
+    "allUsageMeasured": true,
+    "input": 11047,
+    "cachedInput": 5248,
+    "output": 582
+  },
+  "liveReportSha256": "860077b9384567210beed6df660407ef4c33b731e6c3930f9c781d5a5f735b2b"
+}

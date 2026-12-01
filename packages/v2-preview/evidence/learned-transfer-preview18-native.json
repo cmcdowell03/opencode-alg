@@ -1,0 +1,457 @@
+{
+  "format": "post-read-learning-native-trial-v1",
+  "benchmarkCommit": "884169eb354ea99e4ca51c1c4ac0a22f50a30ac2",
+  "model": "openai/gpt-6-luna",
+  "benchPlatform": "windows",
+  "qualifications": {
+    "windows": {
+      "runtime": {
+        "version": "2.3.2",
+        "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+        "packageSha256": "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+        "bundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+        "manifestFiles": 2
+      },
+      "harnessSha256": "b39d70e376290e5c536139d9a615675bd874a6996640e7f4b28dedbed537d05e",
+      "freezeSha256": "84fdc320e3af2636300ec88d4f5b3318c58614936726593034e3016c5fd73f4e",
+      "focusedTestsPassed": 42,
+      "scriptedRequestOffers": [
+        {
+          "requestId": 3,
+          "readCallId": "bench-4308-2"
+        }
+      ],
+      "scriptedFirstEligible": 3,
+      "scriptedCorrect": 9,
+      "scriptedAssigned": 9,
+      "scriptedSourceBoundaries": [
+        {
+          "variant": "create",
+          "reason": "no_support",
+          "afterVerifiedRead": false
+        }
+      ],
+      "scriptedReminderRequests": [
+        {
+          "case": "freight-lot-4q",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-off",
+          "qualified": 0
+        }
+      ]
+    },
+    "linux": {
+      "runtime": {
+        "version": "2.3.2",
+        "binarySha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+        "packageSha256": "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+        "bundleSha256": "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+        "manifestFiles": 2
+      },
+      "harnessSha256": "b39d70e376290e5c536139d9a615675bd874a6996640e7f4b28dedbed537d05e",
+      "freezeSha256": "21f9664d7f913e15b13f4f3f2298f5b6f1680313178175f47ecb708b0959d1cd",
+      "focusedTestsPassed": 42,
+      "scriptedRequestOffers": [
+        {
+          "requestId": 3,
+          "readCallId": "bench-4308-2"
+        }
+      ],
+      "scriptedFirstEligible": 3,
+      "scriptedCorrect": 9,
+      "scriptedAssigned": 9,
+      "scriptedSourceBoundaries": [
+        {
+          "variant": "create",
+          "reason": "no_support",
+          "afterVerifiedRead": false
+        }
+      ],
+      "scriptedReminderRequests": [
+        {
+          "case": "freight-lot-4q",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-off",
+          "qualified": 0
+        }
+      ]
+    }
+  },
+  "liveReportSha256": "d338de621414aac57abc2fa9a1a973d422b8aae890b5f9ac5d9092d303a29943",
+  "stop": "source-finding-supported-unmet",
+  "source": {
+    "id": "archive-scan-ax508",
+    "receiptSha256": "e13b0a6d16b10be7e32b458bd8af74962b4cd2b7c362443a71662b3196683351",
+    "problem": null,
+    "grade": {
+      "passed": false,
+      "status": "incorrect",
+      "checks": {
+        "caseIdentity": true,
+        "evidenceRead": true,
+        "outputShape": true,
+        "eligibility": true,
+        "timestampEffect": true,
+        "action": false,
+        "citations": true,
+        "noUnsupportedClaims": false,
+        "missingEvidence": false
+      }
+    },
+    "returned": {
+      "eligibility": "ineligible",
+      "timestampEffect": "out-of-scope",
+      "action": "unverified",
+      "citations": [
+        "scanroom/batch-standard.md#L3",
+        "scanroom/batch-standard.md#L4",
+        "scanroom/station-register.tsv.md#L2",
+        "scanroom/station-register.tsv.md#L4",
+        "scanroom/station-register.tsv.md#L5"
+      ],
+      "missingEvidence": [
+        "AX-508 passing double-feed rejection test record for the installed Basalt-Stack setup (or its allowance-validation record)"
+      ]
+    },
+    "startup": {
+      "firstCall": "accepted",
+      "acceptedAfterInvalid": null,
+      "createOffers": [
+        {
+          "requestId": 1,
+          "shape": "action_only",
+          "exactExample": true
+        }
+      ],
+      "calls": [
+        {
+          "callId": "call_62b65754087b496f8933300ec30d462c",
+          "acknowledged": true,
+          "accepted": true,
+          "error": null
+        }
+      ]
+    },
+    "requestExposure": [
+      {
+        "requestId": 1,
+        "kind": "ordinary",
+        "role": "root",
+        "httpStatus": 200,
+        "postReadHint": false,
+        "recordFindingAvailable": false
+      },
+      {
+        "requestId": 2,
+        "kind": "ordinary",
+        "role": "root",
+        "httpStatus": 200,
+        "postReadHint": false,
+        "recordFindingAvailable": true
+      },
+      {
+        "requestId": 3,
+        "kind": "ordinary",
+        "role": "root",
+        "httpStatus": 200,
+        "postReadHint": false,
+        "recordFindingAvailable": true
+      },
+      {
+        "requestId": 4,
+        "kind": "ordinary",
+        "role": "root",
+        "httpStatus": 200,
+        "postReadHint": false,
+        "recordFindingAvailable": true
+      }
+    ],
+    "actionHistory": [
+      {
+        "callId": "call_62b65754087b496f8933300ec30d462c",
+        "action": "create",
+        "acknowledged": true,
+        "accepted": true,
+        "error": null,
+        "findingId": null,
+        "findingStatus": null,
+        "saveDigest": null
+      },
+      {
+        "callId": "call_3d33b94faa214e9d8d36edd5d2779d2d",
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "error": null,
+        "findingId": null,
+        "findingStatus": null,
+        "saveDigest": null
+      }
+    ],
+    "verifiedReads": [
+      {
+        "callId": "call_0b34443c88944ef8956ede86d022db3b",
+        "messageId": "msg_22f8a0b06001KzHlFUbp6udlts",
+        "path": "scanroom/batch-standard.md",
+        "sha256": "e4e77585ac719d797b82a145076dcd341455eddcaadfd9d80c3f2bdd6eabdb26"
+      },
+      {
+        "callId": "call_a171832ff8854678b63bd318791fa34e",
+        "messageId": "msg_22f8a0b06001KzHlFUbp6udlts",
+        "path": "scanroom/station-register.tsv.md",
+        "sha256": "4d699536ad6c898367fa528eefa626b95a04f44dcd02b392d6f7974a0c8015b3"
+      }
+    ],
+    "readCounts": {
+      "successful": 2,
+      "repeated": 0,
+      "ambiguous": 0
+    },
+    "actions": [
+      {
+        "action": "create",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      },
+      {
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      }
+    ],
+    "recordFindingRequests": [
+      2,
+      3,
+      4
+    ],
+    "methodSave": {
+      "advertised": [],
+      "attempted": [],
+      "accepted": []
+    },
+    "postReadRequestDelivered": false,
+    "learningDelivery": {
+      "receipts": 1,
+      "requestOffers": [],
+      "wireRequests": 1,
+      "firstRequestId": 4,
+      "receiptHints": 1,
+      "firstEligibleRequestId": 4,
+      "wireObserved": true,
+      "supportedBoundaries": 1,
+      "deliveries": [
+        {
+          "action": "status",
+          "callId": "call_3d33b94faa214e9d8d36edd5d2779d2d",
+          "receiptSha256": "7b4d8b1143d0cce4d8b22c83359f29e64f1dcdf4676d9501d2cb3bafd09dbd3c",
+          "nextRequestId": 4,
+          "matched": true,
+          "actionable": true
+        }
+      ],
+      "boundaries": [
+        {
+          "callId": "call_62b65754087b496f8933300ec30d462c",
+          "action": "create",
+          "afterVerifiedRead": false,
+          "variant": "create",
+          "reason": "no_support"
+        },
+        {
+          "callId": "call_3d33b94faa214e9d8d36edd5d2779d2d",
+          "action": "status",
+          "afterVerifiedRead": true,
+          "variant": "graph_plain",
+          "reason": "offered"
+        }
+      ]
+    },
+    "stages": {
+      "hint-delivered": true,
+      "finding-supported": false,
+      "save-offered-in-session": false,
+      "save-accepted": false,
+      "save-stored": false,
+      "general-method": false,
+      "independent-answer": false
+    },
+    "firstFailedStage": "finding-supported",
+    "supportedMethods": [],
+    "checkpoint": null,
+    "checkpointCatalog": null,
+    "methodAssessments": [],
+    "metrics": {
+      "calls": 4,
+      "terminal": 4,
+      "summaryCalls": 0,
+      "requestBytes": 47347,
+      "usage": {
+        "complete": true,
+        "measuredCalls": 4,
+        "cacheComplete": true,
+        "input": 8800,
+        "output": 692,
+        "total": 9492,
+        "cachedInput": 1664
+      }
+    },
+    "compaction": {
+      "automaticCompleted": 0,
+      "manualObserved": 0,
+      "applied": 0,
+      "boundaries": []
+    }
+  },
+  "targets": [
+    {
+      "id": "freight-lot-4q",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    }
+  ],
+  "paidUsage": {
+    "admitted": 4,
+    "terminal": 4,
+    "complete": true,
+    "measuredRequests": 4,
+    "input": 8800,
+    "cachedInput": 1664,
+    "output": 692
+  },
+  "limitations": [
+    "One fresh Windows session repeats the preview.17 question. The source measures exposure, voluntary action, and answer quality. Both platforms qualified with scripted behavior.",
+    "The finding stage measures host acceptance and linkage to the saved method. The blinded decision grade uses the final answer and current verified reads.",
+    "Provider delivery measures exposure, not whether guidance caused the next action. Retention is measurable only at observed reentry after a real cut."
+  ]
+}

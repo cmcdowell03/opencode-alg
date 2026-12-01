@@ -3,8 +3,9 @@ import { calculatedFieldCount, investigationSchema } from "./input-usage.ts"
 
 export const maxProviderCalls = 36
 export const maxProviderBytes = 192 * 1024
-export type Message = { role?: string; content?: unknown; wireSource?: "responses.instructions"; tool_calls?: { function?: { name?: string } }[] }
-export type Completion = { text: string; pressure?: number; reason?: string } | { tool: string; args: Record<string, unknown> }
+export type Message = { role?: string; content?: unknown; wireSource?: "responses.instructions"; tool_call_id?: string; tool_calls?: { function?: { name?: string } }[] }
+type ScriptedCall = { tool: string; args: Record<string, unknown> }
+export type Completion = { text: string; pressure?: number; reason?: string } | (ScriptedCall & { parallel?: readonly ScriptedCall[] })
 export type TurnInput = { messages: Message[]; tools: string[]; summary: boolean }
 export const summarySignature = /<template>\s*## Objective[\s\S]{0,900}## Decisions[\s\S]{0,900}## Work State/
 export const textOf = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value) ?? ""
@@ -61,7 +62,9 @@ export function startTransport(options: {
         const summary = content.some(value => summarySignature.test(value))
         receipt.kind = summary ? "summary" : "ordinary"
         // Only the Responses adapter can identify a top-level instructions field.
-        Object.assign(receipt, options.classify(body.messages.map(({ role, content, tool_calls }) => ({ role, content, tool_calls })), id))
+        Object.assign(receipt, options.classify(body.messages.map(({ role, content, tool_calls, tool_call_id }) => ({
+          role, content, tool_calls, ...(role === "tool" && typeof tool_call_id === "string" && { tool_call_id }),
+        })), id))
         receipt.stale = text.includes(options.stale)
         receipt.correction = text.includes(options.correction)
         receipt.oldSummary = content.some(value => includes(value, baselineSummary))
@@ -71,7 +74,7 @@ export function startTransport(options: {
           await gate
         }
         const completion = options.decide({ messages: body.messages, tools: receipt.tools, summary })
-        if (!completion || ("tool" in completion && !receipt.tools.includes(completion.tool)))
+        if (!completion || ("tool" in completion && [completion, ...completion.parallel ?? []].some(call => !receipt.tools.includes(call.tool))))
           return respond(new Response(null, { status: 400 }))
         if ("text" in completion) {
           receipt.scriptOutcome = completion.reason ?? (completion.pressure ? "pressure_" + completion.pressure : "text")
@@ -100,7 +103,10 @@ function scriptedResponse(stream: boolean | undefined, model: string, id: string
   const usage = { prompt_tokens: input, completion_tokens: 48, total_tokens: input + 48 }
   const finish_reason = "tool" in completion ? "tool_calls" : "stop"
   const delta = "tool" in completion
-    ? { tool_calls: [{ index: 0, id, type: "function", function: { name: completion.tool, arguments: JSON.stringify(completion.args) } }] }
+    ? { tool_calls: [completion, ...completion.parallel ?? []].map((call, index) => ({
+      index, id: index === 0 ? id : id + "-parallel-" + index, type: "function",
+      function: { name: call.tool, arguments: JSON.stringify(call.args) },
+    })) }
     : { content: completion.text }
   if (!stream) return Response.json({ ...base, object: "chat.completion", usage,
     choices: [{ index: 0, message: { role: "assistant", ...delta }, finish_reason }] })
