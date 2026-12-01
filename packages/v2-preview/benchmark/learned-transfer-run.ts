@@ -9,7 +9,7 @@ import { MethodMemory } from "../src/method-memory.ts"
 import { learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { runLearnedTransferHost, learnedTransferHistoryPath, learnedTransferNativeLimits, type LearnedTransferHostOptions } from "./learned-transfer-host.ts"
-import { diagnosticScriptedFinding, scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
+import { diagnosticScriptedFinding, postReadResponder, scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { wireToolObjects } from "./method-transfer-script.ts"
 import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, usesDiagnosticSource, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
@@ -19,6 +19,8 @@ const load = async (path: string) => JSON.parse(await readFile(path, "utf8"))
 type Plan = Awaited<ReturnType<typeof transferProtocol>>
 type Receipt = Awaited<ReturnType<typeof runLearnedTransferHost>>
 type LearningDelivery = {receipts: number; wireRequests: number; firstRequestId: number | null; wireObserved: boolean;
+  receiptHints?: number; firstEligibleRequestId?: number | null;
+  deliveries?: readonly {matched: boolean; actionable: boolean}[];
   requestOffers?: readonly {requestId: number; readCallId: string | null}[]}
 
 function qualifyResponder(packet: LearningCase, source: boolean, studyVersion: StudyVersion): NonNullable<LearnedTransferHostOptions["scripted"]> {
@@ -93,13 +95,32 @@ export function verifiedLearningDelivery(delivery?: LearningDelivery | null) {
     typeof delivery.firstRequestId === "number" && Number.isSafeInteger(delivery.firstRequestId) && delivery.firstRequestId >= 0
 }
 
+function verifiedPostReadRequest(delivery?: LearningDelivery | null) {
+  const offer = delivery?.requestOffers?.[0]
+  return delivery?.wireObserved === true && delivery.requestOffers?.length === 1 &&
+    !!offer && Number.isSafeInteger(offer.requestId) && offer.requestId >= 0 &&
+    offer.requestId === delivery.firstEligibleRequestId && typeof offer.readCallId === "string" && offer.readCallId.length > 0
+}
+
+function verifiedPostReadDelivery(delivery?: LearningDelivery | null) {
+  return verifiedPostReadRequest(delivery) && delivery?.receipts === 0 && delivery.receiptHints === 0 &&
+    delivery.wireRequests === 1 && delivery.firstRequestId === delivery.firstEligibleRequestId
+}
+
 export function followupSourceOutcome(input: {
   learningDelivery?: LearningDelivery | null; findingSupported: boolean; saveOfferedInSession: boolean;
   saveAccepted: boolean; saveStored: boolean; generalMethod: boolean; answerPassed: boolean;
   problem: string | null; checkpoint: boolean; checkpointCatalog?: "matched" | "mismatch" | "unverified"; live: boolean;
+  studyVersion?: StudyVersion;
 }) {
+  const {learningDelivery} = input
+  const postRead = input.studyVersion === "post-read"
+  const postReadRequestDelivered = postRead && verifiedPostReadRequest(learningDelivery)
+  const receiptDelivered = postRead && learningDelivery?.wireObserved === true &&
+    learningDelivery.deliveries?.some(row => row.matched && row.actionable) === true
   const stages = {
-    "hint-delivered": verifiedLearningDelivery(input.learningDelivery),
+    "hint-delivered": verifiedLearningDelivery(learningDelivery) || postReadRequestDelivered || receiptDelivered,
+    ...(postRead && !input.live && {"post-read-qualification": verifiedPostReadDelivery(learningDelivery)}),
     "finding-supported": input.findingSupported,
     "save-offered-in-session": input.saveOfferedInSession,
     "save-accepted": input.saveAccepted,
@@ -116,7 +137,7 @@ export function followupSourceOutcome(input: {
   const stop = input.problem && input.problem !== "NO_FINAL_ASSISTANT_TEXT" ? "source-apparatus-or-budget" :
     firstBlockingStage ? "source-" + firstBlockingStage + "-unmet" :
     input.problem ? "source-independent-answer-unmet" : !input.checkpoint ? "no-source-checkpoint" : null
-  return {stages, firstFailedStage, stop}
+  return {stages, firstFailedStage, stop, ...(postRead && {postReadRequestDelivered})}
 }
 
 function cutFacts(receipt: Receipt) {
@@ -141,8 +162,13 @@ export function qualifyFollowupSource(report: {
   assert.equal(report.studyVersion, expected)
   // This scripted source has one learning decision before it records its finding.
   assert.ok((report.source.learningDelivery?.requestOffers?.length ?? 0) <= 1, "Repeated request-level hint in scripted source")
-  assert.ok(verifiedLearningDelivery(report.source.learningDelivery), "No verified learning opportunity on the next owner wire request")
-  if (usesDiagnosticSource(expected)) {
+  if (expected === "post-read") {
+    assert.ok(verifiedPostReadDelivery(report.source.learningDelivery),
+      "Expected one verified request hint on the first eligible post-read owner request and no tool-result hints")
+  } else {
+    assert.ok(verifiedLearningDelivery(report.source.learningDelivery), "No verified learning opportunity on the next owner wire request")
+  }
+  if (expected !== "post-read" && usesDiagnosticSource(expected)) {
     const boundaries = report.source.learningDelivery?.boundaries
     assert.ok(boundaries && boundaries.some(row => row.reason === "offered"), "Missing host learning diagnostic for the scripted offer")
     assert.ok(boundaries.every(row => row.variant !== "unknown" && row.reason !== "unknown"), "Unmeasured scripted learning boundary")
@@ -201,7 +227,8 @@ async function measure(options: {
         gradeDecision: (text, reads) => gradeLearnedTransfer(packet, text, reads, historyRead(history))},
       ...(live ? {model: plan.model, credential: options.authPath, onNativeReceipt: row =>
         appendFile(join(receipts, "provider-usage.jsonl"), JSON.stringify({arm, incident: packet.id, ...row}) + "\n",
-          {mode: 0o600, flush: true})} : {scripted: qualifyResponder(packet, arm === "source", studyVersion)})})
+          {mode: 0o600, flush: true})} : {scripted: studyVersion === "post-read" && arm === "source"
+          ? postReadResponder(packet, plan.runtime.bundleSha256) : qualifyResponder(packet, arm === "source", studyVersion)})})
   }
   const source = await run(learningSource, "source")
   const sourceReceipt = join(receipts, "source.json")
@@ -232,7 +259,7 @@ async function measure(options: {
       row.findingStatus === "supported"),
     saveOfferedInSession: source.methodSave.advertised.length > 0, saveAccepted: source.methodSave.accepted.length > 0,
     saveStored: candidates.length > 0, generalMethod: confirmed.length > 0, answerPassed: grade.passed,
-    problem: source.problem, checkpoint: !!checkpoint?.files, checkpointCatalog: checkpointCatalog?.status, live,
+    problem: source.problem, checkpoint: !!checkpoint?.files, checkpointCatalog: checkpointCatalog?.status, live, studyVersion,
   })
   const sourceStop = followup ? outcome.stop : source.problem ? "source-apparatus-or-budget" : !candidates.length ? "no-verified-natural-save" :
     !confirmed.length ? "source-method-rubric-unmet" :

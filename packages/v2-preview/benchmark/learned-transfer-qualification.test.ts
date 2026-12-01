@@ -6,6 +6,7 @@ import { matchedRoster } from "./learned-transfer-state.ts"
 import preview15 from "../evidence/learning-opportunity-preview15.json" with {type: "json"}
 
 import createRecoveryEvidence from "../evidence/create-recovery-preview17.json" with {type: "json"}
+import postReadEvidence from "../evidence/post-read-learning-preview18.json" with {type: "json"}
 
 const wire = {receipts: 1, wireRequests: 1, firstRequestId: 7, wireObserved: true}
 
@@ -48,6 +49,61 @@ test("create-recovery requires its own qualification report and the diagnostic o
   expect(() => qualifyFollowupSource({...report, format: "learned-transfer-diagnostic-result-v1"}, "create-recovery")).toThrow()
   expect(() => qualifyFollowupSource({...report, studyVersion: "diagnostic"}, "create-recovery")).toThrow()
   expect(() => qualifyFollowupSource({...report, source: {...source, learningDelivery: wire}}, "create-recovery")).toThrow()
+})
+
+test("post-read pins the preview.18 replay bytes and keeps the full scan-room fixture", () => {
+  const study = "post-read"
+  expect(parseStudyVersion(study)).toBe(study)
+  expect(sourceForStudy(study)).toBe(sourceForStudy("create-recovery"))
+  const {version, packageSha256, bundleSha256} = postReadEvidence.comparison.preview18
+  const exact = {name: "opencode-alg-v2-preview", version, packageSha256, bundleSha256}
+  expect(requireFollowupPackage(exact, study)).toEqual(exact)
+  const prior = postReadEvidence.comparison.preview17
+  for (const field of ["version", "packageSha256", "bundleSha256"] as const) {
+    expect(() => requireFollowupPackage({...exact, [field]: prior[field]}, study)).toThrow()
+  }
+})
+
+test("post-read qualification requires exactly one verified offer on the first eligible request", () => {
+  const offer = {requestId: 3, readCallId: "read-1"}
+  const delivered = {wireObserved: true, receipts: 0, receiptHints: 0, wireRequests: 1, firstRequestId: 3,
+    firstEligibleRequestId: 3, requestOffers: [offer]}
+  const reportFor = (learningDelivery: Parameters<typeof qualifyFollowupSource>[0]["source"]["learningDelivery"]) => ({
+    format: "learned-transfer-post-read-result-v1", studyVersion: "post-read",
+    source: {learningDelivery, confirmed: ["m"], checkpointCatalog: {status: "matched", digests: ["m"]}},
+  })
+  expect(() => qualifyFollowupSource(reportFor(delivered), "post-read")).not.toThrow()
+  for (const invalid of [
+    undefined,
+    {...delivered, wireObserved: false},
+    {...delivered, firstEligibleRequestId: null},
+    {...delivered, firstRequestId: 4, requestOffers: [{...offer, requestId: 4}]},
+    {...delivered, requestOffers: [{...offer, readCallId: null}]},
+    {...delivered, requestOffers: [offer, {...offer, requestId: 4}]},
+    {...delivered, receipts: 1},
+    {...delivered, receiptHints: 1},
+    {...delivered, receiptHints: undefined},
+    {...delivered, requestOffers: [], firstRequestId: null, wireRequests: 0},
+  ]) {
+    expect(() => qualifyFollowupSource(reportFor(invalid), "post-read")).toThrow()
+  }
+})
+
+test("post-read reports receipt exposure separately and gates live transfer on source quality", () => {
+  const source = {studyVersion: "post-read" as const, findingSupported: true, saveOfferedInSession: true,
+    saveAccepted: true, saveStored: true, generalMethod: true, answerPassed: true, problem: null, checkpoint: true, live: true}
+  const learningDelivery = {...wire, receiptHints: 1, firstEligibleRequestId: 3,
+    requestOffers: [{requestId: 3, readCallId: null}], deliveries: [{matched: true, actionable: true}]}
+  expect(followupSourceOutcome({...source, learningDelivery})).toMatchObject({
+    stages: {"hint-delivered": true}, postReadRequestDelivered: false, firstFailedStage: null, stop: null,
+  })
+  expect(followupSourceOutcome(source)).toMatchObject({
+    stages: {"hint-delivered": false}, postReadRequestDelivered: false, firstFailedStage: "hint-delivered", stop: null,
+  })
+  expect(followupSourceOutcome({...source, learningDelivery, live: false})).toMatchObject({
+    stages: {"hint-delivered": true, "post-read-qualification": false}, stop: "source-post-read-qualification-unmet",
+  })
+  expect(followupSourceOutcome({...source, learningDelivery, answerPassed: false}).stop).toBe("source-independent-answer-unmet")
 })
 
 test("follow-up opts into a distinct source and the exact known preview.15 bytes", () => {

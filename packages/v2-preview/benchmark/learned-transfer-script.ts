@@ -1,4 +1,10 @@
+import { isDeepStrictEqual } from "node:util"
+import { algTool, asObject, parseObject } from "../acceptance/host.ts"
+import { scopedTools } from "./discovery-tools.ts"
 import { diagnosticLearningSource, followupLearningSource, type LearningCase } from "./learned-transfer-cases.ts"
+import type { LearnedTransferHostOptions } from "./learned-transfer-host.ts"
+import { wireTextParts } from "./skill-delivery.ts"
+import type { Message } from "./transport.ts"
 
 export const scriptedLearnedMethodCandidate = {
   decisionKind: "governing-rule-assessment",
@@ -33,6 +39,85 @@ export const scriptedFollowupLearnedMethodCandidate = {
 export const diagnosticScriptedFinding =
   "AX-508 has Basalt-Stack installed, but its only passing double-feed rejection test was on Reed-Feed. " +
   "The ordinary 36-sheet limit therefore applies, and the 54-sheet batch is ineligible for one unattended pass."
+
+type ScriptedCall = { tool: string; args: Record<string, unknown> }
+
+function batchResults(messages: readonly Message[], expected: readonly ScriptedCall[]) {
+  const calls = messages.filter(row => row.role === "assistant" && row.tool_calls?.length).at(-1)?.tool_calls
+  if (calls?.length !== expected.length) return
+  const callIds = new Set<string>()
+  const results = []
+  for (const step of expected) {
+    const call = calls.find(row => {
+      const args = asObject(row.function)?.arguments
+      return row.function?.name === step.tool && typeof args === "string" && isDeepStrictEqual(parseObject(args), step.args)
+    })
+    const id = asObject(call)?.id
+    if (typeof id !== "string" || !id || callIds.has(id)) return
+    callIds.add(id)
+    const outputs = messages.filter(row => row.role === "tool" && row.tool_call_id === id)
+    const texts = wireTextParts(outputs[0]?.content)
+    const value = texts.length === 1 ? parseObject(texts[0]!) : undefined
+    if (outputs.length !== 1 || !value) return
+    results.push(value)
+  }
+  return results
+}
+
+export function postReadResponder(packet: LearningCase, runtime: string) {
+  const answer = scriptedLearnedTransferAnswer(packet)
+  const create = { tool: algTool, args: { action: "create" } }
+  const reads = packet.sources.map(({ path }) => ({ tool: scopedTools("root").read, args: { path } }))
+  const findingId = "observed-decision-rule"
+  let previous: readonly ScriptedCall[] = []
+  let revision: unknown
+  let finished = false
+  const acknowledged = (row: Record<string, unknown> | undefined) =>
+    row?.ok === true && row.runtimeSha256 === runtime && !Object.hasOwn(row, "learning_opportunity")
+
+  return { answer, respond(input) {
+    if (input.summary || input.phase !== "final") return
+    const { actions, investigationSchema, messages } = input
+    const finish = () => { finished = true; return { text: answer } }
+    if (finished) return finish()
+    if (!previous.length && actions.includes("create")) {
+      previous = [create]
+      return create
+    }
+
+    const results = batchResults(messages, previous)
+    const result = results?.[0]
+    if (previous[0] === create && acknowledged(result)) {
+      revision = result?.decision_revision
+      const [first, ...parallel] = reads
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 || !first) return finish()
+      previous = reads
+      return { ...first, parallel }
+    }
+    if (previous === reads && results && investigationSchema?.postReadFindingHint === true &&
+        !investigationSchema.malformedFindingHint && actions.includes("record_finding")) {
+      const support = results.flatMap((row, index) => {
+        const source = packet.sources[index]!
+        return row.path === source.path && row.content === source.content &&
+          typeof row.receipt === "string" && row.receipt ? [source.path] : []
+      })
+      if (support.length !== reads.length || new Set(results.map(row => row.receipt)).size !== support.length) return finish()
+      const record = { tool: algTool, args: {
+        action: "record_finding", expected_decision_revision: revision,
+        finding: { id: findingId, scope: packet.id, interpretation: diagnosticScriptedFinding, support, counterevidence: [] },
+      } }
+      previous = [record]
+      return record
+    }
+    if (previous[0]?.args.action === "record_finding" && acknowledged(result) && result?.finding_id === findingId &&
+        result.finding_status === "supported" && result.decision_revision === revision && actions.includes("method_save")) {
+      finished = true
+      return { tool: algTool, args: { action: "method_save", expected_decision_revision: result.decision_revision,
+        finding_id: findingId, candidate: scriptedFollowupLearnedMethodCandidate } }
+    }
+    return finish()
+  } } satisfies NonNullable<LearnedTransferHostOptions["scripted"]>
+}
 
 type ScriptedAnswer = {
   eligibility: string; timestampEffect: string; action: string

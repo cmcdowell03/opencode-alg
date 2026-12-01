@@ -87,6 +87,33 @@ test("request-level delivery must follow a verified owner read with matching byt
     expect(verifiedLearningDelivery(failed)).toBe(false)
   }
 })
+
+test("measures eligibility independently of offers and counts even invalid ALG result hints", () => {
+  const laterRead = {...read, callId: "read-2", messageId: "m2", path: "b"}
+  const reads = [read, laterRead].map(row => ({...row, receipt: row.callId, sha256: sha256("real")}))
+  const outputs = reads.map(row => ({role: "tool", tool_call_id: row.callId,
+    content: JSON.stringify({path: row.path, receipt: row.receipt, content: "real"})}))
+  const [readPart, algPart] = ownerMessage.content
+  const transcript = [
+    {...ownerMessage, content: [
+      readPart,
+      {...algPart, state: {...completed, input: {action: "status"},
+        content: [{type: "text", text: JSON.stringify({...result, learning_opportunity: null})}]}},
+    ]},
+    {...ownerMessage, id: laterRead.messageId, content: [{...readPart, id: laterRead.callId, time: {completed: 101}}]},
+  ] as unknown as Rows
+  const later = request(4, 5)
+  const delayedHint = {...later, investigationSchema: {...later.investigationSchema!, postReadFindingHint: true}}
+  const first = request(3, 2)
+  const captured = new Map([[3, outputs.slice(0, 1)], [4, outputs]])
+  expect(observeLearningDelivery(transcript, [first, delayedHint], captured, reads, "bundle", 98)).toMatchObject({
+    firstEligibleRequestId: 3, firstRequestId: 4, wireRequests: 1, receipts: 0, receiptHints: 1,
+    requestOffers: [{requestId: 4, readCallId: laterRead.callId}],
+  })
+  expect(observeLearningDelivery(transcript, [first, later], captured, reads, "bundle", 98)).toMatchObject({
+    firstEligibleRequestId: 3, firstRequestId: null, requestOffers: [],
+  })
+})
 const unknown = {variant: "unknown", reason: "unknown"} as const
 function observeBoundary(action: string, reply: object, metadata?: unknown, reads = [read],
   message: Partial<typeof ownerMessage> = {}) {

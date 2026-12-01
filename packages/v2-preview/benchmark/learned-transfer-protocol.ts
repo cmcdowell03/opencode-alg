@@ -5,10 +5,10 @@ import { fileDigest, runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
 import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { matchedRoster } from "./learned-transfer-state.ts"
 
-export type StudyVersion = "original" | "followup" | "diagnostic" | "create-recovery"
+export type StudyVersion = "original" | "followup" | "diagnostic" | "create-recovery" | "post-read"
 
-export function usesDiagnosticSource(studyVersion: string): studyVersion is "diagnostic" | "create-recovery" {
-  return studyVersion === "diagnostic" || studyVersion === "create-recovery"
+export function usesDiagnosticSource(studyVersion: string): studyVersion is "diagnostic" | "create-recovery" | "post-read" {
+  return studyVersion === "diagnostic" || studyVersion === "create-recovery" || studyVersion === "post-read"
 }
 
 export function parseStudyVersion(value: string = "original"): StudyVersion {
@@ -47,6 +47,13 @@ const pinnedPackages = {
   followup: followupPackage,
   diagnostic: diagnosticPackage,
   "create-recovery": createRecoveryPackage,
+  // Portable replay bytes recorded in evidence/post-read-learning-preview18.json.
+  "post-read": {
+    name: "opencode-alg-v2-preview",
+    version: "0.1.0-preview.18",
+    packageSha256: "dba9d751b033cffaee8e0e87b24a4c2635f91ba61a1694a14203f9d53f36417d",
+    bundleSha256: "ffe81236dd8b77ea77cf7790a19d15dc6fbdb4ea49c3c63cfc8d2ac59f2dbf21",
+  },
 }
 
 export function requireFollowupPackage(actual: typeof followupPackage, study: Exclude<StudyVersion, "original"> = "followup") {
@@ -86,7 +93,9 @@ export async function transferProtocol(
   return {
     format: studyVersion === "original" ? "learned-transfer-pilot-v1" : `learned-transfer-${studyVersion}-v1`,
     ...(pinnedPackage && {studyVersion, followupPackage: pinnedPackage,
-      qualificationGate: "verified next owner wire learning opportunity",
+      qualificationGate: studyVersion === "post-read"
+        ? "one verified request hint on the first eligible post-read owner request and no tool-result hints"
+        : "verified next owner wire learning opportunity",
       checkpointGate: "frozen catalog contains exactly the source-qualified method digests in the authorized project and source scope"}),
     platform, arch, runtime, bun: Bun.version, model, limits, cases: caseIdentities,
     packageLock: await fileDigest(join(preview, "package-lock.json")),

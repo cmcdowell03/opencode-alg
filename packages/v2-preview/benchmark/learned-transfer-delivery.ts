@@ -22,6 +22,8 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
   const deliveries: { action: string; callId: string; receiptSha256: string; nextRequestId: number | null;
     matched: boolean; actionable: boolean }[] = []
   const boundaries: Boundary[] = []
+  const eligibleRequests = new Set<number>()
+  let receiptHints = 0
   const requestOffers = ordinary.filter(row => row.investigationSchema?.postReadFindingHint)
     .map(row => ({ requestId: row.id, readCallId: null as string | null }))
   const resets = (rows ?? []).flatMap(row => row.type === "user" || row.type === "compaction" ? [row.time.created] : [])
@@ -34,12 +36,10 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
       if (part.name === "sources_discovery_read") {
         const read = reads.find(read => read.messageId === message.id && read.callId === part.id)
         if (read) supported.add(read.path)
-        if (requestOffers.length && runtime && read?.receipt && read.sha256) {
+        if (runtime && read?.receipt && read.sha256) {
           const completed = part.time.completed
           const next = ordinary.find(row => timeOrigin + row.startedAtMs >= completed)
-          const offer = next && requestOffers.find(row => row.requestId === next.id)
-          if (offer && next.status === 200 && next.finishedAtMs !== null && next.investigationSchema?.actions?.includes("record_finding") &&
-              !next.investigationSchema.malformedFindingHint &&
+          if (next && next.status === 200 && next.finishedAtMs !== null && next.investigationSchema?.actions?.includes("record_finding") &&
               !resets.some(at => at >= completed && at <= timeOrigin + next.startedAtMs)) {
             const verified = inputs.get(next.id)?.some(item => item.role === "tool" && item.tool_call_id === read.callId &&
               wireTextParts(item.content).some(text => {
@@ -47,15 +47,21 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
                 return value?.path === read.path && value.receipt === read.receipt && typeof value.content === "string" &&
                   sha256(value.content) === read.sha256
               }))
-            if (verified) offer.readCallId ??= read.callId
+            if (verified) {
+              eligibleRequests.add(next.id)
+              const offer = requestOffers.find(row => row.requestId === next.id)
+              if (offer && !next.investigationSchema.malformedFindingHint) offer.readCallId ??= read.callId
+            }
           }
         }
         continue
       }
       const action = asObject(part.state.input)?.action
-      if (part.name !== algTool || (action !== "create" && action !== "status")) continue
+      if (part.name !== algTool) continue
       const raw = part.state.content.find(item => item.type === "text")?.text
       const receipt = raw && parseObject(raw)
+      if (receipt && Object.hasOwn(receipt, "learning_opportunity")) receiptHints++
+      if (action !== "create" && action !== "status") continue
       if (!raw || !receipt || !runtime || receipt.runtimeSha256 !== runtime || receipt.ok !== true) continue
       const afterVerifiedRead = supported.size > 0
       if (afterVerifiedRead) supportedBoundaries++
@@ -87,6 +93,7 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
   for (const offer of requestOffers) if (offer.readCallId !== null) delivered.add(offer.requestId)
   return {
     receipts: deliveries.length, requestOffers, wireRequests: delivered.size, firstRequestId: ordinary.find(row => delivered.has(row.id))?.id ?? null,
+    receiptHints, firstEligibleRequestId: ordinary.find(row => eligibleRequests.has(row.id))?.id ?? null,
     wireObserved: rows !== undefined && ordinary.length > 0 &&
       ordinary.every(row => inputs.has(row.id) && row.status === 200 && row.finishedAtMs !== null),
     supportedBoundaries, deliveries, boundaries,

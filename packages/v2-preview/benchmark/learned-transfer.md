@@ -52,6 +52,19 @@ requests, 10,000 output tokens and five minutes per session.
 
 ## Reproduce the current trial
 
+For preview.18, use `--study-version post-read` with the preview.18 portable
+package for both qualification and live execution. Qualification opens the
+investigation before reading both scan-room files together. The scripted
+owner must receive the optional learning hint on its first request after
+the reads, record a supported finding and save a method. The live owner
+gets the same question and evidence as in preview.17. It chooses its own
+actions. Record which request carried the hint, what the owner did next,
+whether a supported method survived, and which parts of the answer passed.
+Run one fresh live source. Only a passing answer and qualified method open
+the three held-out cases for Build, ALG with retrieval off, and ALG with
+retrieval on. The case order, compaction settings and spending limits carry
+forward from preview.17.
+
 For the preview.17 recovery trial, use `--study-version create-recovery`
 with the qualified preview.17 portable package in both commands below.
 It repeats the preview.16 scan-room question in a fresh session. The model
