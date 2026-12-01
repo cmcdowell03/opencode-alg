@@ -50,7 +50,7 @@ facts and cases without an observed cut do not establish information loss.
 Keep the paid limits at one attempt per assigned incident and arm, up to 16
 requests, 10,000 output tokens and five minutes per session.
 
-## Reproduce
+## Reproduce the current trial
 
 For the instrumented preview.16 trial, pass `--study-version diagnostic` to
 both commands. This selects a fresh source, the tested portable package, and
@@ -60,12 +60,14 @@ the actual hint on the provider request. The native source is issued once.
 Report its disposition, citations, diagnostic reason, next-request delivery,
 finding, and durable save separately. The source and target spending gates
 are unchanged. A single source cannot estimate an overall improvement rate.
+The finding stage measures host acceptance and its link to the saved method.
+The independent grades cover the final decision and the reusable method.
 
-Use the same installed OpenCode 2.3.2 executable and staged V2 preview package for both commands. The first command creates a new study directory. The second requires its passing qualification and frozen inputs, and accepts the existing OpenCode OpenAI login. Omit `--study-version followup` in both commands to select the original study.
+Use the same installed OpenCode 2.3.2 executable and staged preview.16 package for both commands. The first command creates a new study directory. The second requires its passing qualification and frozen inputs, and accepts the existing OpenCode OpenAI login. To reproduce the earlier runs, select `followup` with preview.15 or `original` with the original bundle.
 
 ```sh
-bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode qualify --study-version followup --study STUDY --host OPENCODE --package BUNDLE
-bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode live --study-version followup --study STUDY --host OPENCODE --package BUNDLE --model openai/gpt-6-luna --allow-model-calls
+bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode qualify --study-version diagnostic --study STUDY --host OPENCODE --package BUNDLE
+bun packages/v2-preview/benchmark/learned-transfer-run.ts --mode live --study-version diagnostic --study STUDY --host OPENCODE --package BUNDLE --model openai/gpt-6-luna --allow-model-calls
 ```
 
 Read `live/report.json` for the assigned roster and outcomes, `live/receipts` for verified reads and tool actions, and `live/checkpoints` for the frozen method store and per-session state manifests. A fresh operating-system temporary directory isolates each host. The frozen local results identify a simulated provider, while live receipts record the provider's observed usage. The retention trace detects verbatim evidence rows. A missing verbatim row leaves paraphrased recall unmeasured.

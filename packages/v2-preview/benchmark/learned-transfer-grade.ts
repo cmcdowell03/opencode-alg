@@ -173,6 +173,7 @@ const configurationIncidents = new Map([
   [diagnosticLearningSource.id, { packet: diagnosticLearningSource, markers: diagnosticMarkers }],
 ])
 const configurationSelector = /\b(?:configurations?|profiles?|assignments?|classes|class|modes?)\b/i
+const setupSelector = /\bsetups?\b/i
 
 function roleText(value: unknown) {
   return typeof value === "string" ? value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.]/g, " ") : ""
@@ -185,10 +186,11 @@ function affirmsStep(clause: string, verb: RegExp) {
   return match !== null && !negation.test(clause.slice(0, match.index))
 }
 
-function gradeExceptionProcedure(steps: string[]) {
+function gradeExceptionProcedure(steps: string[], diagnostic: boolean) {
   const exception = /\b(?:exceptions?|overrides?|waivers?|(?:alternate|alternative|higher|relaxed|exceptional) (?:rules?|limits?|ceilings?|thresholds?))\b/i
   const ordinary = /\b(?:ordinary|baseline|standard|default|normal|base) (?:rules?|limits?|ceilings?|thresholds?)\b/i
   const installed = /\b(?:installed|actual|same|current|authoritative|active|controlling|governing|that) (?:configurations?|profiles?|modes?)\b/i
+  const installedSetup = /\b(?:installed|actual|same|current|authoritative|active|controlling|governing|that) setups?\b/i
   const verifies = /\b(?:verif(?:y|ies|ied|ication)|confirm(?:s|ed|ation)?|validat(?:e|es|ed|ion)|check(?:s|ed)?|prov(?:e|es|en))\b/i
   const apply = /\b(?:use|apply|retain|keep|revert to|fall back to|default to|take|select|choose|follow|allow|permit)\b/i
   const negative = /\b(?:missing|absent|unverified|unavailable|unmet|unproven|mismatch(?:ed)?|wrong|different|fails?|not (?:verified|confirmed|validated|available))\b/i
@@ -199,15 +201,18 @@ function gradeExceptionProcedure(steps: string[]) {
   const negativeCondition = /\b(?:no|not|never|without|lack(?:s|ing)?|cannot)\b|\b\w+n['’]t\b/i
   const negativeUnless = (condition: string) => negative.test(condition) || negativeCondition.test(condition)
   const positiveVerification = /\b(?:verif(?:y|ies|ied)|confirm(?:s|ed)?|validat(?:e|es|ed)|prov(?:e|es|en)|(?:verification|evidence|proof|signoff) (?:is )?(?:present|available|obtained|complete|provided|passes|exists))\b/i
+  const verificationSuccess = /\b(?:verification|validation|check|test|signoff) (?:succeeds|passes|has succeeded|is successful)\b/i
+  const confirmsVerification = (condition: string) =>
+    positiveVerification.test(condition) || (diagnostic && verificationSuccess.test(condition))
 
-  const bindsVerification = steps.some(step => exception.test(step) && installed.test(step) &&
+  const bindsVerification = steps.some(step => exception.test(step) && (installed.test(step) || (diagnostic && installedSetup.test(step))) &&
     affirmsStep(step, verifies) && !negative.test(step))
   const fallsBack = steps.some(step => {
     if (!ordinary.test(step)) return false
     const condition = unlessCondition(step)
     const fallback = condition === undefined
       ? /\b(?:otherwise|without)\b/i.test(step) || negative.test(step) && missingVerification.test(step)
-      : !negativeUnless(condition) && positiveVerification.test(condition)
+      : !negativeUnless(condition) && confirmsVerification(condition)
     return fallback && step.split(",").some(clause => ordinary.test(clause) && affirmsStep(clause, apply))
   })
   const contradicts = steps.some(step => {
@@ -224,6 +229,9 @@ function gradeExceptionProcedure(steps: string[]) {
       const instruction = clause.split(",").find(part => exception.test(part) && affirmsStep(part, apply))
       if (!instruction) return false
       if (bypass.test(clause)) return true
+      const exceptionCondition = unlessCondition(clause)
+      if (diagnostic && exceptionCondition !== undefined &&
+        !negativeUnless(exceptionCondition) && confirmsVerification(exceptionCondition)) return true
       const conditional = /\b(?:only if|only when|unless|until|otherwise)\b/i.test(clause)
       return !conditional && missingVerification.test(clause) &&
         (negative.test(clause) || /\bwithout\b/i.test(clause))
@@ -235,8 +243,10 @@ function gradeExceptionProcedure(steps: string[]) {
 /** Conservative source-only evidence of a reusable procedure in an accepted projection. */
 export function gradeLearnedMethod(candidate: unknown, source: LearningCase = learningSource) {
   const configurationIncident = configurationIncidents.get(source.id)
+  const diagnostic = source.id === diagnosticLearningSource.id
   if (!configurationIncident && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
-  const hasSelector = (text: string) => selector.test(text) || (!!configurationIncident && configurationSelector.test(text))
+  const hasSelector = (text: string) => selector.test(text) ||
+    (!!configurationIncident && configurationSelector.test(text)) || (diagnostic && setupSelector.test(text))
   const projection = record(candidate) ? candidate : {}
   const { decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation } = projection
   const scope = typeof applicability === "string" ? applicability : ""
@@ -281,7 +291,7 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
     // Without a readable projection, absence of source-specific content is unresolved.
   }
 
-  const exceptionProcedure = configurationIncident ? gradeExceptionProcedure(steps) : true
+  const exceptionProcedure = configurationIncident ? gradeExceptionProcedure(steps, diagnostic) : true
   const checks = {
     decisionProcedure: newestByDefault || infersAction || exceptionProcedure === false ? false :
       selects && evaluates && exceptionProcedure ? true : null,

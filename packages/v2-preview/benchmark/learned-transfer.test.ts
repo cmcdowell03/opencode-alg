@@ -122,6 +122,36 @@ test("the diagnostic source shares the follow-up procedure and rejects replay of
   expect(check(candidate.applicability + " Cedar-Loop").checks.sourceIndependent).toBe(true)
 })
 
+test("the diagnostic method rejects an exception inverted by unless", () => {
+  const candidate = scriptedFollowupLearnedMethodCandidate
+  const withStep = (step: string) => gradeLearnedMethod({
+    ...candidate, applicability: candidate.applicability + " " + step,
+  }, diagnosticLearningSource)
+  expect(withStep("Apply the alternate limit unless verification succeeds.")).toMatchObject({
+    passed: false, status: "rejected", checks: { decisionProcedure: false },
+  })
+  expect(withStep("Unless verification succeeds, apply the alternate limit.").checks.decisionProcedure).toBe(false)
+  expect(withStep("Apply the alternate limit unless verification fails.").passed).toBe(true)
+  expect(gradeLearnedMethod({
+    ...candidate,
+    applicability: candidate.applicability.replace("If verification is missing or mismatched, use the ordinary limit.",
+      "Use the ordinary limit unless verification succeeds."),
+  }, diagnosticLearningSource).passed).toBe(true)
+})
+
+test("the diagnostic method recognizes installed setup as the governing selector", () => {
+  const candidate = scriptedFollowupLearnedMethodCandidate
+  expect(gradeLearnedMethod({
+    ...candidate,
+    requiredRoles: candidate.requiredRoles.map(role => role.name === "installedConfiguration"
+      ? { name: "installedSetup", unit: "setup identifier" } : role),
+    applicability: candidate.applicability.replaceAll("configuration", "setup"),
+    counterexample: candidate.counterexample.replaceAll("configuration", "setup"),
+  }, diagnosticLearningSource)).toMatchObject({
+    passed: true, status: "supported", checks: { inputRoles: true, applicability: true, decisionProcedure: true },
+  })
+})
+
 test("the follow-up method accepts a configuration mismatch boundary and rejects incident replay", () => {
   const packet = followupLearningSource
   const candidate = scriptedFollowupLearnedMethodCandidate
