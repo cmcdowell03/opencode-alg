@@ -1,0 +1,105 @@
+{
+  "format": "learning-diagnostic-local-acceptance-v1",
+  "commit": "1a6de3c65f3fcca61f78b5dddad4926d9d56956b",
+  "hostVersion": "2.3.2",
+  "transport": "installed host, scripted loopback provider",
+  "paidModelCalls": 0,
+  "platforms": {
+    "windows": {
+      "typecheck": "passed",
+      "suite": {
+        "passed": 459,
+        "failed": 0,
+        "logSha256": "32afcbe5b49b650f920e66021df99694046680452830cfad81cb1e252c37d8df"
+      },
+      "nativeBuild": "a30238f398e9831ae2f406802e6684151e26bc7739db60f7d1039e8d923a02ae"
+    },
+    "linux": {
+      "typecheck": "passed",
+      "suite": {
+        "passed": 459,
+        "failed": 0,
+        "logSha256": "ffac4ff30f2bdd854dd79f8aecabc55b801d30371c50e4abe748942d988dddd2"
+      },
+      "nativeBuild": "20fdb835c3cc1de57cfdeec2e0c5f962dc4f7f5588381716ac18799563bab92f"
+    }
+  },
+  "comparison": {
+    "previous": {
+      "version": "0.1.0-preview.15",
+      "bundleSha256": "95aef577538beb2827e4902c44e4716517a00308e86fadfa57da7f7c1b53412d"
+    },
+    "current": [
+      {
+        "variant": "uninitialized",
+        "reason": "no_investigation",
+        "afterVerifiedRead": false
+      },
+      {
+        "variant": "create",
+        "reason": "no_support",
+        "afterVerifiedRead": false
+      },
+      {
+        "variant": "evidence",
+        "reason": "status_variant",
+        "afterVerifiedRead": true
+      },
+      {
+        "variant": "graph_plain",
+        "reason": "offered",
+        "afterVerifiedRead": true
+      },
+      {
+        "variant": "graph_plain",
+        "reason": "already_claimed",
+        "afterVerifiedRead": true
+      }
+    ],
+    "platforms": [
+      "windows",
+      "linux"
+    ],
+    "matchingModelVisibleToolResults": 5,
+    "normalizedFields": [
+      "runtimeSha256",
+      "source messageId",
+      "source receipt UUID",
+      "session-scoped reference ID"
+    ],
+    "diagnosticOnWire": false,
+    "normalizedResultSha256": "e0c786086da098cb1b2764de0ea235c70f4ce10adf0389856e8128734d129b14",
+    "old": [
+      {
+        "variant": "unknown",
+        "reason": "unknown",
+        "afterVerifiedRead": false
+      },
+      {
+        "variant": "unknown",
+        "reason": "unknown",
+        "afterVerifiedRead": false
+      },
+      {
+        "variant": "unknown",
+        "reason": "unknown",
+        "afterVerifiedRead": true
+      },
+      {
+        "variant": "unknown",
+        "reason": "unknown",
+        "afterVerifiedRead": true
+      },
+      {
+        "variant": "unknown",
+        "reason": "unknown",
+        "afterVerifiedRead": true
+      }
+    ]
+  },
+  "limitations": [
+    "The five compared model-facing results come from one scripted sequence on each OS.",
+    "Preview.15 did not record its suppression gate. Its historical Luna omission remains unattributed.",
+    "The preliminary Windows suite spanned a parser edit. Only the final committed-suite result is used here."
+  ]
+}

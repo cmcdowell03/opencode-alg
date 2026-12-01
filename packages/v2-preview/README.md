@@ -161,11 +161,14 @@ the tool call ID, the status path, the reason, and whether the benchmark had
 verified a source read. For example, `evidence / status_variant` identifies
 a selective evidence lookup that bypassed learning, while
 `graph_plain / already_claimed` identifies a plain status check following
-an earlier claim for that decision revision. These labels live in OpenCode
-tool metadata. Actual delivery is measured separately by matching the hint
+an earlier claim for that decision revision. In a normal OpenCode session,
+inspect the completed tool part's `state.metadata.algLearning` for these
+same labels. Actual delivery is measured separately by matching the hint
 to the next owner request. Older receipts without metadata report `unknown`.
 Refused operations remain visible in the attempt's tool actions. The
-preview.15 pilot remains pinned to its original package.
+preview.15 pilot remains pinned to its original package. The
+[preview.16 local acceptance record](evidence/learning-diagnostic-preview16.json)
+compares the five model-facing tool replies on Windows and Linux.
 
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
