@@ -156,7 +156,7 @@ export function importDatasetExperience(project: string, receiptPath: string, ob
   const Count = z.number().int().min(0).max(100_000)
   const receipt = z.object({
     schema_version: z.literal(1), operation: z.enum(["import", "export"]),
-    source_sha256: Hash, request_sha256: Hash, engine_version: z.literal("1.4.0"), arrow_version: z.literal("21.0.0"),
+    source_sha256: Hash, request_sha256: Hash, engine_version: z.literal("1.4.0"), arrow_version: z.enum(["21.0.0", "23.0.1"]),
     source_rows: Count, rows: Count, sample_rows: z.literal(0), ok: z.literal(true),
     columns: z.array(z.object({ name: z.string().min(1).max(256), type: z.string().min(1).max(128), nulls: Count, distinct_nonnull: Count,
       mean: z.number().finite().nullable().optional(), population_stddev: z.number().finite().nonnegative().nullable().optional(),
