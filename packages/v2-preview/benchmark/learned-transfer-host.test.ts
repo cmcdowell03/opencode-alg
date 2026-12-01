@@ -160,8 +160,12 @@ test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence
     expect(source.problem).toBeNull()
     expect(source.learningDelivery.boundaries.map(({variant, reason}) => [variant, reason])).toEqual([
       ["uninitialized", "no_investigation"], ["create", "no_support"], ["evidence", "status_variant"],
-      ["graph_plain", "offered"], ["graph_plain", "already_claimed"],
+      ["graph_plain", "already_claimed"], ["graph_plain", "already_claimed"],
     ])
+    expect(source.learningDelivery.receipts).toBe(0)
+    expect(source.learningDelivery.requestOffers).toEqual([{
+      requestId: source.learningDelivery.firstRequestId, readCallId: source.reads[0]!.callId,
+    }])
     expect(source.learningDelivery.wireRequests).toBe(1)
     expect(source.turns.map(turn => turn.phase)).toEqual(["final"])
     expect(source.answer).toBe(sourceAnswer)
