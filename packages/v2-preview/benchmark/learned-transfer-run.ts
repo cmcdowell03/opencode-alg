@@ -11,7 +11,7 @@ import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "
 import { runLearnedTransferHost, learnedTransferHistoryPath, learnedTransferNativeLimits, type LearnedTransferHostOptions } from "./learned-transfer-host.ts"
 import { diagnosticScriptedFinding, scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { wireToolObjects } from "./method-transfer-script.ts"
-import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
+import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, usesDiagnosticSource, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 
@@ -44,7 +44,7 @@ function qualifyResponder(packet: LearningCase, source: boolean, studyVersion: S
         result?.ok === true && revision === result.decision_revision && Number.isSafeInteger(revision) &&
         Array.isArray(support) && support.length > 0 && support.every(path => packet.sources.some(row => row.path === path)))) {
       return call("record_finding", {expected_decision_revision: revision, finding: {
-        id: finding, scope: packet.id, interpretation: studyVersion === "diagnostic" ? diagnosticScriptedFinding : followup
+        id: finding, scope: packet.id, interpretation: usesDiagnosticSource(studyVersion) ? diagnosticScriptedFinding : followup
           ? "The signed startup test verifies the interlock on the installed profile, and the peak is within that profile's verified limit."
           : "The official lodging time selected the earlier circular; the ledger independently confirms posting.",
         support, counterevidence: [],
@@ -136,7 +136,7 @@ export function qualifyFollowupSource(report: {
   assert.equal(report.format, `learned-transfer-${expected}-result-v1`, "Unexpected qualification report format")
   assert.equal(report.studyVersion, expected)
   assert.ok(verifiedLearningDelivery(report.source.learningDelivery), "No verified learning opportunity on the next owner wire request")
-  if (expected === "diagnostic") {
+  if (usesDiagnosticSource(expected)) {
     const boundaries = report.source.learningDelivery?.boundaries
     assert.ok(boundaries && boundaries.some(row => row.reason === "offered"), "Missing host learning diagnostic for the scripted offer")
     assert.ok(boundaries.every(row => row.variant !== "unknown" && row.reason !== "unknown"), "Unmeasured scripted learning boundary")

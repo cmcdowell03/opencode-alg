@@ -5,6 +5,8 @@ import { parseStudyVersion, requireFollowupPackage, sourceForStudy } from "./lea
 import { matchedRoster } from "./learned-transfer-state.ts"
 import preview15 from "../evidence/learning-opportunity-preview15.json" with {type: "json"}
 
+import createRecoveryEvidence from "../evidence/create-recovery-preview17.json" with {type: "json"}
+
 const wire = {receipts: 1, wireRequests: 1, firstRequestId: 7, wireObserved: true}
 
 test("the diagnostic study requires the instrumented package and an observed host reason before spending", () => {
@@ -23,6 +25,28 @@ test("the diagnostic study requires the instrumented package and an observed hos
   expect(() => qualifyFollowupSource(withReason("unknown"), "diagnostic")).toThrow()
   expect(() => qualifyFollowupSource(withReason("offered"), "diagnostic")).not.toThrow()
   expect(() => qualifyFollowupSource(withReason("offered"), "followup")).toThrow()
+})
+
+test("create-recovery reuses the diagnostic source and pins the preview.17 replay bytes", () => {
+  const study = parseStudyVersion("create-recovery")
+  expect(sourceForStudy(study)).toBe(sourceForStudy("diagnostic"))
+  const {preview16, preview17} = createRecoveryEvidence.sharedPortableReplay
+  const exact = {name: "opencode-alg-v2-preview", version: "0.1.0-preview.17", ...preview17}
+  expect(requireFollowupPackage(exact, study)).toEqual(exact)
+  expect(() => requireFollowupPackage({...exact, version: "0.1.0-preview.16", ...preview16}, study)).toThrow()
+  for (const field of ["packageSha256", "bundleSha256"] as const) {
+    expect(() => requireFollowupPackage({...exact, [field]: preview16[field]}, study)).toThrow()
+  }
+})
+
+test("create-recovery requires its own qualification report and the diagnostic offer gate", () => {
+  const learningDelivery = {...wire, boundaries: [{action: "create", variant: "create", reason: "offered"}]}
+  const source = {learningDelivery, confirmed: ["m"], checkpointCatalog: {status: "matched", digests: ["m"]}}
+  const report = {format: "learned-transfer-create-recovery-result-v1", studyVersion: "create-recovery", source}
+  expect(() => qualifyFollowupSource(report, "create-recovery")).not.toThrow()
+  expect(() => qualifyFollowupSource({...report, format: "learned-transfer-diagnostic-result-v1"}, "create-recovery")).toThrow()
+  expect(() => qualifyFollowupSource({...report, studyVersion: "diagnostic"}, "create-recovery")).toThrow()
+  expect(() => qualifyFollowupSource({...report, source: {...source, learningDelivery: wire}}, "create-recovery")).toThrow()
 })
 
 test("follow-up opts into a distinct source and the exact known preview.15 bytes", () => {

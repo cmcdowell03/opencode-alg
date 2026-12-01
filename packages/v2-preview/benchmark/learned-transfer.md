@@ -52,6 +52,18 @@ requests, 10,000 output tokens and five minutes per session.
 
 ## Reproduce the current trial
 
+For the preview.17 recovery trial, use `--study-version create-recovery`
+with the qualified preview.17 portable package in both commands below.
+It repeats the preview.16 scan-room question in a fresh session. The model
+gets the same source rows and prompt, including no instruction to open an
+investigation or retry a tool. Record whether the first create was accepted,
+whether an invalid call was followed by a corrected one, and whether the
+model reached the learning hint, supported finding and durable method.
+A successful first call measures startup. Measuring recovery requires an
+observed rejected call. The existing source quality gate determines whether
+the nine target sessions run. A repeat of a previously examined question
+does not provide an independent estimate of model reliability.
+
 For the instrumented preview.16 trial, pass `--study-version diagnostic` to
 both commands. This selects a fresh source, the tested portable package, and
 the same three previously unissued target incidents and controls. Scripted

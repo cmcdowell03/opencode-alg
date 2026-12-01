@@ -5,15 +5,19 @@ import { fileDigest, runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
 import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { matchedRoster } from "./learned-transfer-state.ts"
 
-export type StudyVersion = "original" | "followup" | "diagnostic"
+export type StudyVersion = "original" | "followup" | "diagnostic" | "create-recovery"
+
+export function usesDiagnosticSource(studyVersion: string): studyVersion is "diagnostic" | "create-recovery" {
+  return studyVersion === "diagnostic" || studyVersion === "create-recovery"
+}
 
 export function parseStudyVersion(value: string = "original"): StudyVersion {
-  assert.ok(value === "original" || value === "followup" || value === "diagnostic", "Unknown learned-transfer study version")
+  assert.ok(value === "original" || value === "followup" || usesDiagnosticSource(value), "Unknown learned-transfer study version")
   return value
 }
 
 export function sourceForStudy(studyVersion: StudyVersion) {
-  if (studyVersion === "diagnostic") return diagnosticLearningSource
+  if (usesDiagnosticSource(studyVersion)) return diagnosticLearningSource
   return studyVersion === "followup" ? followupLearningSource : learningSource
 }
 
@@ -31,8 +35,22 @@ const diagnosticPackage = {
   bundleSha256: "a30238f398e9831ae2f406802e6684151e26bc7739db60f7d1039e8d923a02ae",
 }
 
+// Shared portable replay bytes recorded in evidence/create-recovery-preview17.json.
+const createRecoveryPackage = {
+  name: "opencode-alg-v2-preview",
+  version: "0.1.0-preview.17",
+  packageSha256: "e8eab3c11dbd4582b1acc867edf5822c253d84436c78076992dbbfcc7ef04655",
+  bundleSha256: "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+}
+
+const pinnedPackages = {
+  followup: followupPackage,
+  diagnostic: diagnosticPackage,
+  "create-recovery": createRecoveryPackage,
+}
+
 export function requireFollowupPackage(actual: typeof followupPackage, study: Exclude<StudyVersion, "original"> = "followup") {
-  const expected = study === "diagnostic" ? diagnosticPackage : followupPackage
+  const expected = pinnedPackages[study]
   assert.deepEqual(actual, expected, "Expected the frozen package for " + study)
   return expected
 }
