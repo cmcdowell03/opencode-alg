@@ -18,7 +18,7 @@ test("optional manifests reject drift, extra metadata and unpinned or activated 
     expect(verifyOptionalManifests(root).datascience.files).toBe(6)
     for (const [kind, modify] of [
       ["datascience", (value: any) => { value.runtime.network_access = true }],
-      ["datascience", (value: any) => { value.dependencies.pyarrow = ">=21.0.0" }],
+      ["datascience", (value: any) => { value.dependencies.pyarrow = ">=23.0.1" }],
       ["datascience", (value: any) => { value.approved = true }],
       ["datascience", (value: any) => { value.files_sha256["extra.py"] = "a".repeat(64) }],
       ["connectors", (value: any) => { value.remote_activation = true }],

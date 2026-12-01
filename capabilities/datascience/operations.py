@@ -25,7 +25,7 @@ DEVICE = re.compile(r"^(con|prn|aux|nul|clock\$|com[1-9]|lpt[1-9])(?:\..*)?$", r
 
 
 def runtime_pins() -> None:
-    if duckdb.__version__ != "1.4.0" or pa.__version__ != "21.0.0":
+    if duckdb.__version__ != "1.4.0" or pa.__version__ != "23.0.1":
         raise ValueError("data-science runtime differs from the exact pins")
 
 def digest(raw: bytes) -> str:
