@@ -197,6 +197,14 @@ The original Luna receipt does not identify its rejected field.
 bun packages/v2-preview/benchmark/create-recovery-acceptance.ts <opencode-binary> <preview.16-bundle> <current-bundle> --out <result.json>
 ```
 
+The [Windows and Linux replay](evidence/create-recovery-preview17.json)
+used identical portable packages on both hosts. Preview.16 exposed
+`detail` on the first request. Preview.17 exposed only `action` and
+supplied a usable correction when the script deliberately sent `detail`.
+Each arm opened one investigation and read its detailed status.
+To reproduce the earlier Luna study, use its recorded checkout and bundle
+so its benchmark source and dependency hashes still match.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 
