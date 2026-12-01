@@ -205,6 +205,18 @@ Each arm opened one investigation and read its detailed status.
 To reproduce the earlier Luna study, use its recorded checkout and bundle
 so its benchmark source and dependency hashes still match.
 
+In the [preview.17 live Luna trial](evidence/learned-transfer-preview17-native.json),
+the first request showed the exact create call and Luna opened the investigation
+on its first attempt. It read both scan-room sources once. Its subsequent
+status calls requested detail once and selected evidence twice. All three
+responses succeeded and reported `status_variant`. No learning hint reached
+Luna, although `record_finding` appeared in five requests. Luna recorded no
+finding or method. It correctly held the batch and cited the rule and station
+records. The independent grade failed because the answer also sought evidence
+of execution, outside the eligibility question. The source gate left all nine
+target sessions unissued. Six provider requests used 16,285 input tokens
+(6,656 cached) and 485 output tokens. No compaction occurred.
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 

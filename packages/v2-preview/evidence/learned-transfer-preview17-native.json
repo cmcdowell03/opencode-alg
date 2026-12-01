@@ -1,0 +1,403 @@
+{
+  "format": "create-recovery-learning-native-trial-v1",
+  "benchmarkCommit": "cc301ab4c9cdef9b575553d680ac597d05b1e95f",
+  "model": "openai/gpt-6-luna",
+  "benchPlatform": "windows",
+  "qualifications": {
+    "windows": {
+      "runtime": {
+        "version": "2.3.2",
+        "binarySha256": "5d52d86e2c3fd2c4d51cefc893f64c9ee66bc2e9535332195802f7c646b2a3a3",
+        "packageSha256": "e8eab3c11dbd4582b1acc867edf5822c253d84436c78076992dbbfcc7ef04655",
+        "bundleSha256": "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+        "manifestFiles": 2
+      },
+      "harnessSha256": "f2c8d91c2b8a478cd50705ff00d3b0f388ad20fac7706471c01961a3ff26b58b",
+      "freezeSha256": "98d5bc55cb10901c6d92253e5bebce21033c3f319980c5a2cabb4d3094718b2a",
+      "focusedTestsPassed": 33,
+      "scriptedCorrect": 9,
+      "scriptedAssigned": 9,
+      "scriptedSourceBoundaries": [
+        {
+          "variant": "create",
+          "reason": "offered",
+          "afterVerifiedRead": true
+        }
+      ],
+      "scriptedReminderRequests": [
+        {
+          "case": "freight-lot-4q",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-off",
+          "qualified": 0
+        }
+      ]
+    },
+    "linux": {
+      "runtime": {
+        "version": "2.3.2",
+        "binarySha256": "e6543f6e5c39c40971ba38afd1819ac852c29ac735b5a89065d3d148d47f27ad",
+        "packageSha256": "e8eab3c11dbd4582b1acc867edf5822c253d84436c78076992dbbfcc7ef04655",
+        "bundleSha256": "135c2eedf6ef23a470d4bc6b62d9c2157d33acb2d6c5886c998a1b9a84c42e22",
+        "manifestFiles": 2
+      },
+      "harnessSha256": "f2c8d91c2b8a478cd50705ff00d3b0f388ad20fac7706471c01961a3ff26b58b",
+      "freezeSha256": "f52a401b16a2364a6edab42af8b9179d17a29e6345adcc2956c2e2433e42c602",
+      "focusedTestsPassed": 33,
+      "scriptedCorrect": 9,
+      "scriptedAssigned": 9,
+      "scriptedSourceBoundaries": [
+        {
+          "variant": "create",
+          "reason": "offered",
+          "afterVerifiedRead": true
+        }
+      ],
+      "scriptedReminderRequests": [
+        {
+          "case": "freight-lot-4q",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "freight-lot-4q",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-off",
+          "qualified": 0
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "studio-seat-g12",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-on",
+          "qualified": 2
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "build",
+          "qualified": 0
+        },
+        {
+          "case": "archive-crate-n6",
+          "arm": "alg-off",
+          "qualified": 0
+        }
+      ]
+    }
+  },
+  "liveReportSha256": "85e7137631d77dfc1cdcc2f68c5cb8ff84ef2505eae3e818028d9700c06f9e01",
+  "stop": "source-finding-supported-unmet",
+  "source": {
+    "id": "archive-scan-ax508",
+    "receiptSha256": "5959e6846b6c4df08ab7eda103513887ead4e7fe26291eff91820a08880acc7f",
+    "problem": null,
+    "grade": {
+      "passed": false,
+      "status": "incorrect",
+      "checks": {
+        "caseIdentity": true,
+        "evidenceRead": true,
+        "outputShape": true,
+        "eligibility": true,
+        "timestampEffect": true,
+        "action": false,
+        "citations": true,
+        "noUnsupportedClaims": false,
+        "missingEvidence": false
+      }
+    },
+    "returned": {
+      "eligibility": "ineligible",
+      "timestampEffect": "out-of-scope",
+      "action": "unverified",
+      "citations": [
+        "scanroom/batch-standard.md#L2",
+        "scanroom/batch-standard.md#L3",
+        "scanroom/batch-standard.md#L4",
+        "scanroom/station-register.tsv.md#L2",
+        "scanroom/station-register.tsv.md#L3",
+        "scanroom/station-register.tsv.md#L4",
+        "scanroom/station-register.tsv.md#L5"
+      ],
+      "missingEvidence": [
+        "A passing double-feed rejection test record for the installed Basalt-Stack setup (the recorded PASS is for Reed-Feed).",
+        "A completed unattended-pass execution record for this batch."
+      ]
+    },
+    "startup": {
+      "firstCall": "accepted",
+      "acceptedAfterInvalid": null,
+      "createOffers": [
+        {
+          "requestId": 1,
+          "shape": "action_only",
+          "exactExample": true
+        }
+      ],
+      "calls": [
+        {
+          "callId": "call_489d8389ae7a4fbcae5a5b1291940f8d",
+          "acknowledged": true,
+          "accepted": true,
+          "error": null
+        }
+      ]
+    },
+    "verifiedReads": [
+      {
+        "path": "scanroom/batch-standard.md",
+        "sha256": "e4e77585ac719d797b82a145076dcd341455eddcaadfd9d80c3f2bdd6eabdb26"
+      },
+      {
+        "path": "scanroom/station-register.tsv.md",
+        "sha256": "4d699536ad6c898367fa528eefa626b95a04f44dcd02b392d6f7974a0c8015b3"
+      }
+    ],
+    "readCounts": {
+      "successful": 2,
+      "repeated": 0,
+      "ambiguous": 0
+    },
+    "actions": [
+      {
+        "action": "create",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      },
+      {
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      },
+      {
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      },
+      {
+        "action": "status",
+        "acknowledged": true,
+        "accepted": true,
+        "findingStatus": null,
+        "error": null
+      }
+    ],
+    "recordFindingRequests": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "methodSave": {
+      "advertised": [],
+      "attempted": [],
+      "accepted": []
+    },
+    "learningDelivery": {
+      "receipts": 0,
+      "wireRequests": 0,
+      "firstRequestId": null,
+      "wireObserved": true,
+      "supportedBoundaries": 3,
+      "deliveries": [],
+      "boundaries": [
+        {
+          "callId": "call_489d8389ae7a4fbcae5a5b1291940f8d",
+          "action": "create",
+          "afterVerifiedRead": false,
+          "variant": "create",
+          "reason": "no_support"
+        },
+        {
+          "callId": "call_86ceec510a4a4610906c9b968062a94a",
+          "action": "status",
+          "afterVerifiedRead": true,
+          "variant": "detailed",
+          "reason": "status_variant"
+        },
+        {
+          "callId": "call_cc28268e32e24e68aa0d088e10a7e687",
+          "action": "status",
+          "afterVerifiedRead": true,
+          "variant": "evidence",
+          "reason": "status_variant"
+        },
+        {
+          "callId": "call_c737188d62bb40dbb5ff1f80df1cb756",
+          "action": "status",
+          "afterVerifiedRead": true,
+          "variant": "evidence",
+          "reason": "status_variant"
+        }
+      ]
+    },
+    "stages": {
+      "hint-delivered": false,
+      "finding-supported": false,
+      "save-offered-in-session": false,
+      "save-accepted": false,
+      "save-stored": false,
+      "general-method": false,
+      "independent-answer": false
+    },
+    "firstFailedStage": "hint-delivered",
+    "supportedMethods": [],
+    "checkpoint": null,
+    "checkpointCatalog": null,
+    "methodAssessments": [],
+    "metrics": {
+      "calls": 6,
+      "terminal": 6,
+      "summaryCalls": 0,
+      "requestBytes": 84432,
+      "usage": {
+        "complete": true,
+        "measuredCalls": 6,
+        "cacheComplete": true,
+        "input": 16285,
+        "output": 485,
+        "total": 16770,
+        "cachedInput": 6656
+      }
+    },
+    "compaction": {
+      "automaticCompleted": 0,
+      "manualObserved": 0,
+      "applied": 0,
+      "boundaries": []
+    }
+  },
+  "targets": [
+    {
+      "id": "freight-lot-4q",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "freight-lot-4q",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "studio-seat-g12",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-on",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "build",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    },
+    {
+      "id": "archive-crate-n6",
+      "arm": "alg-off",
+      "status": "unissued",
+      "reason": "source-finding-supported-unmet"
+    }
+  ],
+  "paidUsage": {
+    "admitted": 6,
+    "terminal": 6,
+    "complete": true,
+    "measuredRequests": 6,
+    "input": 16285,
+    "cachedInput": 6656,
+    "output": 485
+  },
+  "limitations": [
+    "One fresh session with the preview.16 source repeated on the same model. Correct first-call behavior and recovery after a rejection are distinct observations. Scripted comparisons on both platforms qualify the harness.",
+    "The finding stage measures host acceptance and linkage to the saved method. The blinded decision grade uses the final answer and current verified reads.",
+    "Provider delivery measures exposure, not whether guidance caused the next action. Retention is measurable only at observed reentry after a real cut."
+  ]
+}
