@@ -241,8 +241,23 @@ the two reads shared an assistant message. Preview.18 delivered the hint
 on request 3 of 6 when both results reached the owner. The description grew
 by 209 UTF-8 bytes on that request. Preview.17 offered zero hints, and all
 six tool results matched across versions after checking their session-specific
-identifiers. Each platform passed all 491 preview tests. Live uptake of the
-hint remains an open benchmark question.
+identifiers. Each platform passed all 491 preview tests.
+
+In the [preview.18 live Luna trial](evidence/learned-transfer-preview18-native.json),
+the first request containing both verified reads also carried a plain status
+result with the learning hint. On that fourth and final request Luna could
+record a finding. It answered directly. No supported finding or reusable
+method was saved. The status result had already delivered the hint, so this
+run did not exercise the new tool-description path. The scripted source
+exercised that path on Windows and Linux and saved a qualified method on both.
+
+Luna correctly held the 54-sheet batch and cited the rule and station records.
+It classified execution as unverified even though the question asked only
+about eligibility. It also listed a passing test on the installed setup as
+missing evidence, although the documented fallback already settled eligibility.
+The independent answer grade failed. All nine target sessions remained unissued.
+The four live requests consumed 8,800 input tokens (1,664 cached) and 692
+output tokens, with zero compactions.
 
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
