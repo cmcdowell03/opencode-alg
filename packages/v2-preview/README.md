@@ -224,6 +224,8 @@ description. The suggestion contains fixed text. The owner still chooses
 whether the evidence supports a finding and whether the method is reusable.
 The request and tool-result paths share one durable claim per owner and
 decision revision. A new status view or host restart does not reset it.
+If the host exits after recording the claim but before transmitting the
+request, that revision can miss the suggestion.
 
 The offline comparison replays opening the investigation, reading both
 scan-room files, requesting detailed status and looking up each source.
@@ -233,6 +235,14 @@ request first saw the suggestion.
 ```sh
 bun packages/v2-preview/benchmark/post-read-opportunity-acceptance.ts <opencode-binary> <preview.17-bundle> <preview.18-bundle> --out <result.json>
 ```
+
+In the [Windows and Linux replay](evidence/post-read-learning-preview18.json),
+the two reads shared an assistant message. Preview.18 delivered the hint
+on request 3 of 6 when both results reached the owner. The description grew
+by 209 UTF-8 bytes on that request. Preview.17 offered zero hints, and all
+six tool results matched across versions after checking their session-specific
+identifiers. Each platform passed all 491 preview tests. Live uptake of the
+hint remains an open benchmark question.
 
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
