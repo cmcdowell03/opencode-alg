@@ -111,6 +111,26 @@ function graphFrame(request: Awaited<ReturnType<Awaited<ReturnType<typeof fixtur
   return text && JSON.parse(text.slice(text.indexOf("\n") + 1))
 }
 
+test.each(["routed", "routed-compact"])("%s passive turns expose selectors only after the investigation opens", async turnRouting => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-passive-create-"))
+  const host = await fixture(directory, { graphLoop: true, turnRouting })
+  try {
+    const properties = async () => (await host.request()).tools[TOOL].input!.properties
+    expect(Object.keys(await properties())).toEqual(["action"])
+    expect(await host.call("create", { detail: true })).toMatchObject({ ok: false, retry_arguments: { action: "create" } })
+    expect(Object.keys(await properties())).toEqual(["action"])
+    expect(await host.call("create")).toMatchObject({ ok: true })
+    expect(await properties()).toHaveProperty("source_path")
+    host.revokeALG()
+    const denied = await host.call("create")
+    expect(denied.ok).toBe(false)
+    expect(denied).not.toHaveProperty("retry_arguments")
+  } finally {
+    await host.detach()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test("a fresh user turn stays independent of a durable investigation and can discover the saved calibration", async () => {
   const directory = await mkdtemp(join(tmpdir(), "alg-independent-turn-"))
   const host = await fixture(directory, { graphLoop: true, turnRouting: "routed-compact" })

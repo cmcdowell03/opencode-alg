@@ -32,7 +32,8 @@ import { compactProcedureReads } from "./procedure-history.ts"
 import { selectReviewQuestion } from "./scoped-review.ts"
 import { registerReadOnlyReview, reviewTool } from "./read-only-review.ts"
 import { ActiveQuestionProjection, activeQuestion } from "./active-question.ts"
-import { buildTurnStatus, presentTurnTool, turnRoutingSchema } from "./turn-tool.ts"
+import { actionSelector, buildTurnStatus, createArguments, presentTurnTool, turnRoutingSchema } from "./turn-tool.ts"
+import { createRejectionDiagnostic } from "./create-rejection.ts"
 import { TurnParticipation } from "./turn-participation.ts"
 import { buildSynthesisReadout, synthesisRequestSchema } from "./synthesis.ts"
 import { MethodMemory } from "./method-memory.ts"
@@ -144,7 +145,7 @@ function registeredInput(readOnly: boolean, graphLoop: boolean, routed: boolean,
           description: "Required for set_next_measurement and record_finding. Optional for render_report." },
       } : { refutation, runId, citation, result }),
       ...(learning && methodInputProperties),
-      action: { ...common.action, enum: [...(readOnly ? readOnlyActions : jobBackedActions), ...(learning ? methodActions : [])] },
+      action: actionSelector([...(readOnly ? readOnlyActions : jobBackedActions), ...(learning ? methodActions : [])]),
     },
   }
 }
@@ -159,7 +160,7 @@ function explicitlyRequests(request: SessionContext, action: "diagnostics" | "pr
   return /\b(?:read|show|display|fetch|retrieve|inspect|verify|review|quote|print|view|what is) (?:me )?(?:the )?(?:(?:current|approved|research) )*procedure\b|^\s*procedure\s*$/i.test(text ?? "")
 }
 
-function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false) {
+function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false, hasInvestigation = true) {
   const tool = request.tools?.[TOOL]
   // Host permissions and the registered execution contract still apply to every call.
   if (!tool || !isDeepStrictEqual(tool.input, input)) return
@@ -177,7 +178,7 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
       fields.add("report_decision")
     }
     if (readOnly && available.includes("render_report")) fields.add("expected_decision_revision")
-    if (readOnly && available.includes("status")) {
+    if (readOnly && hasInvestigation && available.includes("status")) {
       for (const field of evidenceStatusFields) fields.add(field)
       if (graphLoop) for (const field of graphStatusFields) fields.add(field)
       if ("synthesis" in input.properties && !checker) fields.add("synthesis")
@@ -186,7 +187,7 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
     const guidance = methodDescription(available)
     tools[TOOL] = { ...tool, ...(guidance && { description: tool.description + " " + guidance }), input: structuredClone({
       ...input, required: checker ? ["action", "runId"] : ["action"],
-      properties: { action: { ...input.properties.action, enum: available }, ...properties },
+      properties: { action: actionSelector(available), ...properties },
     }) }
   }
   request.tools = tools
@@ -1121,12 +1122,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         : []
       if (methods && compacting && !route) withoutMethods()
       if (route?.mode === "passive" && !compacting) {
+        if (!request.tools?.[TOOL]) return
+        const hasInvestigation = view === undefined ? !!bridge?.hasPrimary(scope(owner)) : view !== null
         const available: Action[] = ["status", "create"]
         if (config.approvedProcedure) available.push("procedure")
         if (explicitlyRequests(request, "diagnostics")) available.push("diagnostics")
         if (presentMethods.length) presentTool(request, investigationInput,
-          [...available, ...presentMethods], false, false, readOnly, graphLoop)
-        else presentTurnTool(request, investigationInput, "idle", available, turnRouting === "routed-compact")
+          [...available, ...presentMethods], false, false, readOnly, graphLoop, hasInvestigation)
+        else presentTurnTool(request, investigationInput, "idle", available, turnRouting === "routed-compact", hasInvestigation)
         return
       }
       if (route && compacting) {
@@ -1148,8 +1151,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         if (route && view) available.push("create") // Idempotently open an existing investigation for this turn.
         available.push(...presentMethods)
         const presented = !presentMethods.length && route && route.mode !== "passive" && presentTurnTool(request, investigationInput,
-          route.mode, available, turnRouting === "routed-compact")
-        if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest, readOnly, graphLoop)
+          route.mode, available, turnRouting === "routed-compact", view !== null)
+        if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest, readOnly, graphLoop, view !== null)
       }
       if (!view && !config.approvedProcedure && !graph) return
       if (view && brief && !hasBrief && !graphLoop) return
@@ -1413,7 +1416,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
                 (graphLoop || !(graphStatusFields as readonly string[]).includes(field)) &&
                 (readOnly ? field !== "refutation" && field !== "runId" : !["evidence_refs", "report_decision", ...evidenceStatusFields].includes(field))),
             } : undefined
-            return { content: JSON.stringify({ ok: false, runtimeSha256, error: "UNSUPPORTED_OR_INVALID_ACTION", contract }) }
+            const invalidCreate = known.success && known.data.action === "create"
+            return { content: JSON.stringify({ ok: false, runtimeSha256, error: "UNSUPPORTED_OR_INVALID_ACTION", contract,
+              ...(invalidCreate && { retry_arguments: createArguments }) }),
+              ...(invalidCreate && { metadata: { algCreateRejection: createRejectionDiagnostic(input, Object.keys(investigationInput.properties)) } }) }
           }
           try {
             // Host transcript metadata stays out of the model's tool result and its size budget.

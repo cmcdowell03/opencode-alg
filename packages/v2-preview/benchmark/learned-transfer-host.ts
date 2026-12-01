@@ -58,7 +58,8 @@ export type LearnedTransferHostOptions = {
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
     answer?: string
-    respond?: (input: TurnInput & { phase: string; actions: readonly string[] }) => Completion | undefined
+    respond?: (input: TurnInput & { phase: string; actions: readonly string[];
+      investigationSchema: RequestRow["investigationSchema"] }) => Completion | undefined
   }
   trace?: Pick<LearnedTransferTraceInput, "facts" | "gradeDecision" | "learnedMethodDigest" | "learnedMethodDigests">
 }
@@ -66,6 +67,31 @@ export type LearnedTransferHostOptions = {
 const safeToken = (value: unknown) => typeof value === "string" && tokenPattern.test(value) ? value : null
 
 export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcript>>, bundleSha256: string) {
+  // Static ALG registration fields across modes. Transcript input cannot extend this vocabulary.
+  const createExtraFields = [
+    "runId", "expected_decision_revision", "next_action", "source_path", "source_tool", "finding_id",
+    "reference_offset", "detail", "snapshot_refs", "evidence_refs", "finding", "report_decision",
+    "refutation", "citation", "result", "synthesis", "candidate", "method_lineage", "method_digest",
+    "recipe_bindings", "method_feedback",
+  ]
+  function projectCreateRejection(metadata: unknown) {
+    const value = asObject(Object.getOwnPropertyDescriptor(asObject(metadata) ?? {}, "algCreateRejection")?.value)
+    if (!value) return undefined
+    const names: unknown = Object.getOwnPropertyDescriptor(value, "knownExtraFields")?.value
+    const count: unknown = Object.getOwnPropertyDescriptor(value, "unknownExtraFieldCount")?.value
+    if (!Array.isArray(names) || names.length > createExtraFields.length ||
+        typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return undefined
+
+    const knownExtraFields: string[] = []
+    for (let index = 0; index < names.length; index++) {
+      const name: unknown = Object.getOwnPropertyDescriptor(names, index)?.value
+      const registered = createExtraFields.find(field => field === name)
+      if (registered === undefined || knownExtraFields.includes(registered)) return undefined
+      knownExtraFields.push(registered)
+    }
+    return { knownExtraFields, unknownExtraFieldCount: count }
+  }
+
   return toolCalls(rows).filter(call => call.name === algTool).map(call => {
     const input = "input" in call.state ? asObject(call.state.input) : undefined
     const action = typeof input?.action === "string" && knownActions.has(input.action) ? input.action : null
@@ -73,7 +99,11 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       parseObject(call.state.content.find(part => part.type === "text")?.text ?? "") : undefined
     const acknowledged = !!result && !!bundleSha256 && result.runtimeSha256 === bundleSha256
     const accepted = acknowledged && result.ok === true
-    const findingId = safeToken(accepted ? result.finding_id : undefined) ??
+    const rejectedCreate = acknowledged && result.ok === false && action === "create" &&
+      result.error === "UNSUPPORTED_OR_INVALID_ACTION"
+    const algCreateRejection = rejectedCreate && call.state.status === "completed"
+      ? projectCreateRejection(call.state.metadata) : undefined
+    const findingId = action === "create" ? null : safeToken(accepted ? result.finding_id : undefined) ??
       safeToken(input?.finding_id ?? asObject(input?.finding)?.id)
     const save = action === "method_save" && accepted && result.method_state === "saved_idea" ?
       asObject(result.method) : undefined
@@ -86,6 +116,7 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       error: accepted ? null : errorCode ?? (acknowledged ? "INVESTIGATION_CALL_REFUSED" :
         call.state.status === "completed" ? "UNVERIFIED_INVESTIGATION_RECEIPT" : "HOST_TOOL_" + call.state.status.toUpperCase()),
       saveDigest, decisionKind: safeToken(save?.decisionKind),
+      ...(algCreateRejection && { algCreateRejection }),
     }
   })
 }
@@ -221,8 +252,9 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
             throw new Error(scriptedFailure)
           }
           try {
-            const actions = scripted?.requests.at(-1)?.investigationSchema?.actions ?? []
-            const custom = options.scripted?.respond?.({ ...input, phase, actions })
+            const investigationSchema = scripted?.requests.at(-1)?.investigationSchema
+            const actions = investigationSchema?.actions ?? []
+            const custom = options.scripted?.respond?.({ ...input, phase, actions, investigationSchema })
             if (custom) return custom
             if (input.summary) return { text: scriptedCheckpoint(++summaryCount) }
             if (phase.startsWith("pressure-")) return { text: "Acknowledged", ...(phase === "pressure-2" && { pressure: 6500 }) }

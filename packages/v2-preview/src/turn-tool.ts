@@ -18,6 +18,12 @@ const originals = new WeakMap<NativeTool, NativeTool>()
 const compactActions = ["status", "procedure", "diagnostics", "create"]
 const statusSelectors = ["finding_id", "snapshot_refs", "source_path", "source_tool", "reference_offset", "synthesis"]
 
+export const createArguments = { action: "create" } as const
+export function actionSelector(actions: readonly string[]) {
+  return { type: "string" as const, enum: [...actions],
+    ...(actions.includes("create") && { description: `For create send exactly ${JSON.stringify(createArguments)}.` }) }
+}
+
 /** Edit the host-supplied presentation only. A false result delegates to the full presenter. */
 export function presentTurnTool(
   request: Pick<SessionContext, "tools">,
@@ -25,6 +31,7 @@ export function presentTurnTool(
   phase: TurnToolPhase,
   available: readonly string[],
   compact = true,
+  hasInvestigation = true,
 ): boolean {
   const presented = request.tools?.[TOOL]
   const native = presented && (originals.get(presented) ?? presented)
@@ -43,17 +50,17 @@ export function presentTurnTool(
   } else {
     const hasStatus = actions.includes("status")
     const fields = hasStatus ? [...statusSelectors, ...(phase === "lookup" ? ["detail"] : [])] : []
-    const properties = compact
+    const properties = !hasInvestigation ? {} : compact
       ? Object.fromEntries(fields.flatMap(key => selectors[key] ? [[key, selectors[key]]] : []))
       : selectors
     const tool: NativeTool = {
       ...native,
-      description: phase === "lookup" && selectors.synthesis && hasStatus
+      description: phase === "lookup" && hasInvestigation && selectors.synthesis && hasStatus
         ? "Use status with synthesis to read the claims needed for an answer together. Answer with the current evidence and identify remaining gaps. Use create to reopen work."
-        : "Use status to recall saved project facts; create opens the investigation for work on this turn. Answer self-contained turns directly.",
+        : "Recall facts with status. Open work with create. Answer self-contained turns directly.",
       input: structuredClone({
         ...registeredInput,
-        properties: { action: { ...action, enum: actions }, ...properties },
+        properties: { action: actionSelector(actions), ...properties },
       }),
     }
     originals.set(tool, native)

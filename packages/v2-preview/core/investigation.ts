@@ -249,10 +249,15 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
     return lockedOperation(scope(ctx), operate)
   }
 
-  function ownerLedger(ctx: V2InvestigationSession): InvestigationLedger | undefined {
+  function existingOwnerScope(ctx: V2InvestigationSession): InvestigationScope | undefined {
     if (ctx.parentID != null) return undefined
     const binding = scope(ctx)
-    if (!existsSync(runContainedPath(binding.project_directory, binding.run_id, "investigation", "head.json"))) return undefined
+    return existsSync(runContainedPath(binding.project_directory, binding.run_id, "investigation", "head.json")) ? binding : undefined
+  }
+
+  function ownerLedger(ctx: V2InvestigationSession): InvestigationLedger | undefined {
+    const binding = existingOwnerScope(ctx)
+    if (!binding) return undefined
     const ledger = InvestigationStore.open(binding).snapshot
     checkMode(ledger)
     return ledger
@@ -305,6 +310,11 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
       const ledger = store.snapshot
       checkMode(ledger)
       return view(ledger)
+    },
+
+    // A passive turn only needs to know whether to advertise status selectors.
+    hasPrimary(ctx: V2InvestigationSession): boolean {
+      return !!existingOwnerScope(ctx)
     },
 
     primary(ctx: V2InvestigationSession): V2InvestigationView | null {

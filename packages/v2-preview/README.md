@@ -179,6 +179,24 @@ answer also treated execution as unverified and requested a new test,
 although the question asked only about present eligibility. Four provider
 calls completed, with no compaction, saved method or issued transfer.
 
+In preview.17, when ALG knows there is no investigation, it removes status
+selectors from the initial tool schema. Wherever `create` is offered, its
+description shows the complete call, `{"action":"create"}`. A malformed
+create returns that same object in `retry_arguments` for the caller to use.
+ALG records recognized extra field names and the count of unknown names in
+`state.metadata.algCreateRejection`. The diagnostic omits field values and
+unknown names. Once an investigation is open, detailed status is available.
+
+To replay the boundary against preview.16 and a current package, run the
+following with Bun and an installed OpenCode 2.3.2 binary. The output path
+must be new. The local scripted provider deliberately sends an extra
+`detail` field and checks the corrected call and the following status read.
+The original Luna receipt does not identify its rejected field.
+
+```sh
+bun packages/v2-preview/benchmark/create-recovery-acceptance.ts <opencode-binary> <preview.16-bundle> <current-bundle> --out <result.json>
+```
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 

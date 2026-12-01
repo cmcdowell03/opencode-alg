@@ -25,7 +25,7 @@ test("ordered action receipts preserve provenance and sanitize rejected attempts
   }] })
   const ok = { ok: true, runtimeSha256: bundleSha256 }
   const rows = [
-    make("create", { action: "create" }, ok),
+    make("create", { action: "create", finding: { id: "private-nested-id" } }, ok),
     make("find", { action: "record_finding", finding: { id: "fixture-finding" } },
       { ...ok, finding_status: "supported", unreported: "fixture-private-body" }),
     make("wrong-digest", { action: "method_save", finding_id: "fixture-finding" },
@@ -40,11 +40,61 @@ test("ordered action receipts preserve provenance and sanitize rejected attempts
     ["create", true, true], ["find", true, true], ["wrong-digest", false, false],
     ["refused", true, false], ["accepted", true, true],
   ])
+  expect(actions[0]?.findingId).toBeNull()
   expect(actions[1]).toMatchObject({ findingId: "fixture-finding", findingStatus: "supported" })
   expect(actions[2]).toMatchObject({ saveDigest: null, error: "UNVERIFIED_INVESTIGATION_RECEIPT" })
   expect(actions[3]).toMatchObject({ error: "METHOD_REQUIRES_SUPPORTED_FINDING" })
   expect(actions[4]).toMatchObject({ saveDigest: methodDigest, decisionKind: "fixture-method", findingId: "fixture-finding" })
   expect(JSON.stringify(actions)).not.toContain("fixture-private-body")
+})
+
+test("create rejection diagnostics require an acknowledged exact rejection and safe transcript metadata", () => {
+  const rejection = { ok: false, runtimeSha256: bundleSha256, error: "UNSUPPORTED_OR_INVALID_ACTION" }
+  const valid = { knownExtraFields: ["source_path", "finding_id"], unknownExtraFieldCount: 1 }
+  const make = (id: string, diagnostic?: unknown, result: object = rejection, action = "create", hostError?: string) => ({
+    type: "assistant", content: [{
+      type: "tool", name: "alg_investigation", id, state: {
+        ...(hostError
+          ? { status: "error", error: { type: hostError, message: "private-value" } }
+          : { status: "completed", content: [{ type: "text", text: JSON.stringify(result) }] }),
+        input: { action, finding_id: action === "create" ? "private-id" : "control-id",
+          source_path: "private-value", "private-key": true },
+        ...(diagnostic === undefined ? {} : { metadata: { algCreateRejection: diagnostic } }),
+      },
+    }],
+  })
+  const rows = [
+    make("valid", { ...valid, forgedProperty: "private-value" }),
+    make("legacy"),
+    make("unverified", valid, { ...rejection, runtimeSha256: "other" }),
+    make("accepted", valid, { ...rejection, ok: true, finding_id: "private-result-id" }),
+    make("host-error", valid, rejection, "create", "ToolExecutionError"),
+    make("permission-denied", valid, rejection, "create", "PermissionDenied"),
+    make("missing-ok", valid, { ...rejection, ok: undefined }),
+    make("wrong-error", valid, { ...rejection, error: "INVESTIGATION_CALL_REFUSED" }),
+    make("wrong-action", valid, rejection, "status"),
+    make("body-only", undefined, { ...rejection, algCreateRejection: valid }),
+    make("forged-name", { ...valid, knownExtraFields: ["private-key"] }),
+    make("action-name", { ...valid, knownExtraFields: ["action"] }),
+    make("duplicate", { ...valid, knownExtraFields: ["source_path", "source_path"] }),
+    make("sparse", { ...valid, knownExtraFields: Array(1) }),
+    make("inherited", Object.create(valid)),
+    ...[-1, 1.25, "1", Infinity, Number.MAX_SAFE_INTEGER + 1].map((count, index) =>
+      make("invalid-count-" + index, { ...valid, unknownExtraFieldCount: count })),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  const actions = learnedTransferActions(rows, bundleSha256)
+  expect(actions[0]?.algCreateRejection).toEqual(valid)
+  expect(actions[1]).toMatchObject({ acknowledged: true, accepted: false, findingId: null, error: rejection.error })
+  for (const row of actions.slice(1)) expect(row).not.toHaveProperty("algCreateRejection")
+  const serialized = JSON.stringify(actions)
+  expect(serialized).not.toContain("private-key")
+  expect(serialized).not.toContain("private-value")
+  expect(actions).toHaveLength(rows.length)
+  for (const row of actions) {
+    expect(row.findingId, row.callId).toBe(row.callId === "wrong-action" ? "control-id" : null)
+  }
+  expect(serialized).not.toContain("private-id")
+  expect(serialized).not.toContain("private-result-id")
 })
 
 test("provider metrics distinguish summary spend and incomplete or simulated usage", () => {

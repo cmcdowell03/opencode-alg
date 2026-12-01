@@ -15,8 +15,16 @@ export function investigationSchema(tools: unknown) {
     const actions = tool.parameters?.properties?.action?.enum
     if (!Array.isArray(actions) || actions.length > 32 ||
         !actions.every(action => typeof action === "string" && /^[a-z_]{1,32}$/.test(action))) return null
-    return { bytes: Buffer.byteLength(JSON.stringify(tool.parameters)), offersResult: actions.includes("result"),
-      offersDispatch: actions.includes("dispatch"), actions: actions as string[] }
+    const schema = tool.parameters, properties = schema.properties
+    const closed = schema.type === "object" && schema.additionalProperties === false &&
+      Array.isArray(schema.required) && schema.required.length === 1 && schema.required[0] === "action"
+    const createShape = !closed ? null : Object.keys(properties).length === 1 ? "action_only" as const : "shared_fields" as const
+    return { bytes: Buffer.byteLength(JSON.stringify(schema)), offersResult: actions.includes("result"),
+      offersDispatch: actions.includes("dispatch"), actions: actions as string[],
+      ...(actions.includes("create") && { createShape, createExample: typeof properties.action.description === "string" &&
+        properties.action.description.includes('{"action":"create"}') }),
+      ...(actions.includes("status") && { statusSourcePath: Object.hasOwn(properties, "source_path"),
+        statusDetail: Object.hasOwn(properties, "detail") }) }
   }
   return null
 }

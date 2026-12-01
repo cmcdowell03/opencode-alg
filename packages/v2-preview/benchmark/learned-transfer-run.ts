@@ -72,8 +72,8 @@ function observations(receipt: Receipt, includeCuts = false) {
   const visible = availability.filter(row => row.evidence !== null)
   return {
     metrics: receipt.metrics, reads, emittedFacts: final.emittedFacts, compaction: receipt.compaction,
-    sourceActions: receipt.actions.map(({action, acknowledged, accepted, findingStatus, error}) =>
-      ({action, acknowledged, accepted, findingStatus, error})),
+    sourceActions: receipt.actions.map(({action, acknowledged, accepted, findingStatus, error, algCreateRejection}) =>
+      ({action, acknowledged, accepted, findingStatus, error, ...(algCreateRejection && {algCreateRejection})})),
     saveOpportunities: receipt.methodSave.advertised.length, saveAttempts: receipt.methodSave.attempted.length,
     requestsWithVerifiedReminder: visible.length === 0 ? null : receipt.trace.method.frozenQualifiedReminderRequests,
     requestsWithAnyReminder: visible.length === 0 ? null :

@@ -45,11 +45,11 @@ describe("native turn presentation", () => {
     expect(presentTurnTool(request, registration, "idle", ["create", "status", "procedure", "record_finding", "render_report"])).toBe(true)
     expect(request.tools.read).toBe(other)
     const tool = request.tools[TOOL]!
-    expect(tool.description).toBe("Use status to recall saved project facts; create opens the investigation for work on this turn. Answer self-contained turns directly.")
+    expect(tool.description).toBe("Recall facts with status. Open work with create. Answer self-contained turns directly.")
     expect(tool.input).toEqual({
       type: "object", additionalProperties: false, required: ["action"],
       properties: {
-        action: { type: "string", enum: ["create", "status", "procedure"] },
+        action: { type: "string", enum: ["create", "status", "procedure"], description: 'For create send exactly {"action":"create"}.' },
         finding_id: registration.properties.finding_id,
         snapshot_refs: registration.properties.snapshot_refs,
         source_path: registration.properties.source_path,
@@ -82,11 +82,21 @@ describe("native turn presentation", () => {
     expect(lean.tools[TOOL]!.description).toBe(full.tools[TOOL]!.description)
     expect(leanInput).toEqual(fullInput)
     expect(fullProperties).toEqual({
-      ...registration.properties, action: { type: "string", enum: ["status", "create", "procedure"] },
+      ...registration.properties, action: { type: "string", enum: ["status", "create", "procedure"], description: 'For create send exactly {"action":"create"}.' },
     })
     expect(leanProperties).toMatchObject({ action: { type: "string", enum: ["status", "create", "procedure"] } })
     expect(Buffer.byteLength(JSON.stringify(leanInput)) + Buffer.byteLength(JSON.stringify(leanProperties)))
       .toBeLessThan(Buffer.byteLength(JSON.stringify(full.tools[TOOL]!.input)) / 2)
+  })
+
+  test.each([true, false])("fresh investigation offers no selectors until it exists (compact=%s)", compact => {
+    const request = nativeRequest()
+    presentTurnTool(request, registration, "lookup", ["status", "create"], compact, false)
+    expect(Object.keys(request.tools[TOOL]!.input.properties!)).toEqual(["action"])
+    expect(request.tools[TOOL]!.input).toMatchObject({ additionalProperties: false, required: ["action"] })
+    presentTurnTool(request, registration, "lookup", ["status", "create"], compact, true)
+    expect(request.tools[TOOL]!.input.properties).toHaveProperty("source_path")
+    expect(request.tools[TOOL]!.input.properties).toHaveProperty("detail")
   })
 
   test.each([true, false])("active work delegates to the full presenter (compact=%s)", compact => {
