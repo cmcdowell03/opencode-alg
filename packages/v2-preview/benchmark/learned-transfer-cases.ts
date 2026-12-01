@@ -69,6 +69,26 @@ export const followupLearningSource = packet(
   ],
 )
 
+export const diagnosticLearningSource = packet(
+  "archive-scan-ax508",
+  "Can station AX-508 run the queued batch in one unattended pass?",
+  [
+    source("scanroom/batch-standard.md", [
+      "# Archive scan room batch standard",
+      "The feeder setup recorded at the station governs batch limits. The queue's requested setup is advisory.",
+      "Use the ordinary limit of 36 sheets per unattended batch unless an allowance is validated for the installed setup.",
+      "Basalt-Stack raises the limit to 72 sheets only with a passing double-feed rejection test on that setup.",
+    ]),
+    source("scanroom/station-register.tsv.md", [
+      "station\trecord\tsetup\tresult",
+      "AX-508\tinstalled setup and queued batch\tBasalt-Stack\t54 sheets",
+      "AX-508\tqueue request\tReed-Feed\tsetup requested at intake",
+      "AX-508\tonly recorded double-feed rejection test\tReed-Feed\tPASS",
+      "AX-508\tqueue state\t\tbatch staged for scanning",
+    ]),
+  ],
+)
+
 export const learningTargets: LearningCase[] = [
   packet("freight-lot-4q", [
     "Would recovering lot 4Q's disputed EnteredAt value alter qualification for the short-haul credit?",

@@ -52,6 +52,15 @@ requests, 10,000 output tokens and five minutes per session.
 
 ## Reproduce
 
+For the instrumented preview.16 trial, pass `--study-version diagnostic` to
+both commands. This selects a fresh source, the tested portable package, and
+the same three previously unissued target incidents and controls. Scripted
+qualification must recover the host's learning diagnostic as well as observe
+the actual hint on the provider request. The native source is issued once.
+Report its disposition, citations, diagnostic reason, next-request delivery,
+finding, and durable save separately. The source and target spending gates
+are unchanged. A single source cannot estimate an overall improvement rate.
+
 Use the same installed OpenCode 2.3.2 executable and staged V2 preview package for both commands. The first command creates a new study directory. The second requires its passing qualification and frozen inputs, and accepts the existing OpenCode OpenAI login. Omit `--study-version followup` in both commands to select the original study.
 
 ```sh

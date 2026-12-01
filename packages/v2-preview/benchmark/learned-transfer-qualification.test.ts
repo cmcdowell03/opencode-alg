@@ -7,6 +7,24 @@ import preview15 from "../evidence/learning-opportunity-preview15.json" with {ty
 
 const wire = {receipts: 1, wireRequests: 1, firstRequestId: 7, wireObserved: true}
 
+test("the diagnostic study requires the instrumented package and an observed host reason before spending", () => {
+  const study = parseStudyVersion("diagnostic")
+  const priorIds = [learningSource, followupLearningSource, ...learningTargets].map(row => row.id)
+  expect(priorIds).not.toContain(sourceForStudy(study).id)
+  const prior = {name: "opencode-alg-v2-preview", version: preview15.version,
+    packageSha256: preview15.platforms.windows.packageSha256, bundleSha256: preview15.bundleSha256}
+  expect(() => requireFollowupPackage(prior, "diagnostic")).toThrow()
+  const report = {format: "learned-transfer-diagnostic-result-v1", studyVersion: "diagnostic",
+    source: {learningDelivery: wire, confirmed: ["m"], checkpointCatalog: {status: "matched", digests: ["m"]}}}
+  expect(() => qualifyFollowupSource(report, "diagnostic")).toThrow()
+  const withReason = (reason: string) => ({...report, source: {...report.source, learningDelivery: {
+    ...wire, boundaries: [{action: "create", variant: "create", reason}],
+  }}})
+  expect(() => qualifyFollowupSource(withReason("unknown"), "diagnostic")).toThrow()
+  expect(() => qualifyFollowupSource(withReason("offered"), "diagnostic")).not.toThrow()
+  expect(() => qualifyFollowupSource(withReason("offered"), "followup")).toThrow()
+})
+
 test("follow-up opts into a distinct source and the exact known preview.15 bytes", () => {
   expect(sourceForStudy(parseStudyVersion())).toBe(learningSource)
   expect(sourceForStudy(parseStudyVersion("original"))).toBe(learningSource)

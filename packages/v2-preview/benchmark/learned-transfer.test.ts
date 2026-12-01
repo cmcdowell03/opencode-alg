@@ -9,9 +9,9 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { MethodMemory } from "../src/method-memory.ts"
 import { MethodRouting, methodReminderHeader } from "../src/method-routing.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
-import { scriptedFollowupLearnedMethodCandidate, scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
+import { diagnosticScriptedFinding, scriptedFollowupLearnedMethodCandidate, scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 
 const [freight, studio, archive] = learningTargets as [LearningCase, LearningCase, LearningCase]
 const reads = (packet: LearningCase) => packet.sources.map(({ path, content }) => ({ path, sha256: sha256(content) }))
@@ -58,6 +58,68 @@ test("the engineering source qualifies offline with configuration-specific excep
   const wrongBinding = value.citations.filter(row => row.reference !== "airside/handoff.toml.md#L7")
   wrongBinding.push(citation(packet, "airside/handoff.toml.md", 3))
   expect(grade(packet, { ...value, citations: wrongBinding }).checks.citations).toBe(false)
+})
+
+test("the uncoached scan-room source requires only the evidence that resolves the mismatch", () => {
+  const packet = diagnosticLearningSource
+  const earlierCases = [learningSource, followupLearningSource, ...learningTargets]
+  expect(earlierCases.map(row => row.id)).not.toContain(packet.id)
+  const paths = earlierCases.flatMap(row => row.sources.map(file => file.path))
+  for (const { path } of packet.sources) {
+    expect(paths).not.toContain(path)
+    expect(path.endsWith(".md")).toBe(true)
+  }
+  expect(Object.keys(packet).sort()).toEqual(["id", "prompt", "sources"])
+  expect(packet.prompt).not.toMatch(/(?:alg_investigation|learned method|record_finding|method_save|Basalt-Stack|Reed-Feed|validation|exception)/i)
+
+  const value = answer(packet)
+  expect(value).toMatchObject({
+    eligibility: "ineligible", timestampEffect: "out-of-scope", action: "out-of-scope", missingEvidence: [],
+  })
+  expect(grade(packet, value).passed).toBe(true)
+  expect(grade(packet, { ...value, eligibility: "eligible" }).checks.eligibility).toBe(false)
+  expect(grade(packet, { ...value, missingEvidence: ["double-feed rejection test"] }).checks.missingEvidence).toBe(false)
+  const standard = "scanroom/batch-standard.md"
+  const register = "scanroom/station-register.tsv.md"
+  expect(value.citations).toEqual([
+    citation(packet, standard, 3), citation(packet, standard, 4),
+    citation(packet, register, 2), citation(packet, register, 4),
+  ])
+  const heading = citation(packet, standard, 1)
+  const optional = [heading, citation(packet, standard, 2), ...[1, 3, 5].map(line => citation(packet, register, line))]
+  expect(grade(packet, { ...value, citations: [...value.citations, ...optional] }).passed).toBe(true)
+  for (const omitted of value.citations) {
+    expect(grade(packet, { ...value, citations: [...value.citations.filter(row => row !== omitted), ...optional] }).checks.citations,
+      omitted.reference).toBe(false)
+  }
+  expect(grade(packet, { ...value, citations: [...value.citations, { ...heading, quote: "Archive batch guide" }] })
+    .checks.citations).toBe(false)
+  for (const fact of learnedTransferFacts(packet)) {
+    expect(fact.matches(packet.prompt), fact.id).toBe(false)
+    expect(fact.matches(scriptedLearnedTransferAnswer(packet)), fact.id).toBe(true)
+  }
+})
+
+test("the diagnostic source shares the follow-up procedure and rejects replay of its own incident", () => {
+  const packet = diagnosticLearningSource
+  const candidate = scriptedFollowupLearnedMethodCandidate
+  const check = (applicability: string) => gradeLearnedMethod({ ...candidate, applicability }, packet)
+  expect(check(candidate.applicability)).toEqual(gradeLearnedMethod(candidate, followupLearningSource))
+  expect(check(candidate.applicability).passed).toBe(true)
+  for (const role of ["Verify exception prerequisites", "If verification is missing"]) {
+    const incomplete = candidate.applicability.split(". ").filter(step => !step.startsWith(role)).join(". ")
+    expect(check(incomplete).checks.decisionProcedure).toBeNull()
+  }
+  expect(check(candidate.applicability + " If verification is mismatched, apply the alternate limit anyway.")
+    .checks.decisionProcedure).toBe(false)
+  const selectorLine = citation(packet, "scanroom/batch-standard.md", 2).quote
+  for (const leak of ["AX508", "BasaltStack", "Reed_Feed", "54", "scanroom/station-register.tsv.md#L4",
+    selectorLine, diagnosticScriptedFinding, scriptedLearnedTransferAnswer(packet)]) {
+    expect(check(candidate.applicability + " " + leak), leak).toMatchObject({
+      passed: false, status: "rejected", checks: { sourceIndependent: false },
+    })
+  }
+  expect(check(candidate.applicability + " Cedar-Loop").checks.sourceIndependent).toBe(true)
 })
 
 test("the follow-up method accepts a configuration mismatch boundary and rejects incident replay", () => {

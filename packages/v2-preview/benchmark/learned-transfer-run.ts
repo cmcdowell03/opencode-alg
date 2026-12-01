@@ -9,7 +9,7 @@ import { MethodMemory } from "../src/method-memory.ts"
 import { learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { runLearnedTransferHost, learnedTransferHistoryPath, learnedTransferNativeLimits, type LearnedTransferHostOptions } from "./learned-transfer-host.ts"
-import { scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
+import { diagnosticScriptedFinding, scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { wireToolObjects } from "./method-transfer-script.ts"
 import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
@@ -19,9 +19,9 @@ const load = async (path: string) => JSON.parse(await readFile(path, "utf8"))
 type Plan = Awaited<ReturnType<typeof transferProtocol>>
 type Receipt = Awaited<ReturnType<typeof runLearnedTransferHost>>
 type LearningDelivery = {receipts: number; wireRequests: number; firstRequestId: number | null; wireObserved: boolean}
-const followupResultFormat = "learned-transfer-followup-result-v1"
 
-function qualifyResponder(packet: LearningCase, source: boolean, followup: boolean): NonNullable<LearnedTransferHostOptions["scripted"]> {
+function qualifyResponder(packet: LearningCase, source: boolean, studyVersion: StudyVersion): NonNullable<LearnedTransferHostOptions["scripted"]> {
+  const followup = studyVersion !== "original"
   const sent = new Set<string>()
   return {answer: scriptedLearnedTransferAnswer(packet), respond(input) {
     if (!source || input.summary || input.phase !== "final") return
@@ -44,7 +44,7 @@ function qualifyResponder(packet: LearningCase, source: boolean, followup: boole
         result?.ok === true && revision === result.decision_revision && Number.isSafeInteger(revision) &&
         Array.isArray(support) && support.length > 0 && support.every(path => packet.sources.some(row => row.path === path)))) {
       return call("record_finding", {expected_decision_revision: revision, finding: {
-        id: finding, scope: packet.id, interpretation: followup
+        id: finding, scope: packet.id, interpretation: studyVersion === "diagnostic" ? diagnosticScriptedFinding : followup
           ? "The signed startup test verifies the interlock on the installed profile, and the peak is within that profile's verified limit."
           : "The official lodging time selected the earlier circular; the ledger independently confirms posting.",
         support, counterevidence: [],
@@ -128,14 +128,19 @@ function cutFacts(receipt: Receipt) {
 
 export function qualifyFollowupSource(report: {
   format: string; studyVersion?: string; source: {
-    learningDelivery?: LearningDelivery | null
+    learningDelivery?: (LearningDelivery & {boundaries?: readonly {action: string; variant: string; reason: string}[]}) | null
     confirmed: readonly string[]
     checkpointCatalog?: {status: string; digests: readonly string[] | null} | null
   }
-}) {
-  assert.equal(report.format, followupResultFormat, "Expected a follow-up qualification report")
-  assert.equal(report.studyVersion, "followup")
+}, expected: Exclude<StudyVersion, "original"> = "followup") {
+  assert.equal(report.format, `learned-transfer-${expected}-result-v1`, "Unexpected qualification report format")
+  assert.equal(report.studyVersion, expected)
   assert.ok(verifiedLearningDelivery(report.source.learningDelivery), "No verified learning opportunity on the next owner wire request")
+  if (expected === "diagnostic") {
+    const boundaries = report.source.learningDelivery?.boundaries
+    assert.ok(boundaries && boundaries.some(row => row.reason === "offered"), "Missing host learning diagnostic for the scripted offer")
+    assert.ok(boundaries.every(row => row.variant !== "unknown" && row.reason !== "unknown"), "Unmeasured scripted learning boundary")
+  }
   const {confirmed, checkpointCatalog} = report.source
   assert.ok(confirmed.length > 0 && checkpointCatalog?.status === "matched" && checkpointCatalog.digests,
     "No verified qualified checkpoint catalog")
@@ -177,7 +182,7 @@ async function measure(options: {
   live: boolean; freezeSha256: string; studyVersion: StudyVersion; authPath?: string
 }) {
   const {binary, bundle, plan, destination, scratch, live, freezeSha256, studyVersion} = options
-  const followup = studyVersion === "followup"
+  const followup = studyVersion !== "original"
   const learningSource = sourceForStudy(studyVersion)
   const project = await fixtureProject(scratch)
   const state = await projectCheckpoint(project.directory, join(scratch, "forks"), join(destination, "checkpoints"))
@@ -190,7 +195,7 @@ async function measure(options: {
         gradeDecision: (text, reads) => gradeLearnedTransfer(packet, text, reads, historyRead(history))},
       ...(live ? {model: plan.model, credential: options.authPath, onNativeReceipt: row =>
         appendFile(join(receipts, "provider-usage.jsonl"), JSON.stringify({arm, incident: packet.id, ...row}) + "\n",
-          {mode: 0o600, flush: true})} : {scripted: qualifyResponder(packet, arm === "source", followup)})})
+          {mode: 0o600, flush: true})} : {scripted: qualifyResponder(packet, arm === "source", studyVersion)})})
   }
   const source = await run(learningSource, "source")
   const sourceReceipt = join(receipts, "source.json")
@@ -245,7 +250,7 @@ async function measure(options: {
     await state.archiveState(label)
     if (receipt.problem) stop = "target-apparatus-or-budget"
   }
-  const report = {format: followup ? followupResultFormat : "learned-transfer-result-v1", ...(followup && {studyVersion}),
+  const report = {format: followup ? `learned-transfer-${studyVersion}-result-v1` : "learned-transfer-result-v1", ...(followup && {studyVersion}),
     transport: live ? "native" : "scripted", freezeSha256,
     model: live ? plan.model : null, source: {grade, problem: source.problem, confirmed, checkpoint, learningDelivery, observations: observations(source),
       ...(followup && {id: learningSource.id, checkpointCatalog,
@@ -277,7 +282,7 @@ export async function runLearnedTransfer(args: string[]) {
     if (live) {
       const qualification = await load(join(study, "qualify/report.json"))
       assert.equal(qualification.stop, null)
-      if (studyVersion === "followup") qualifyFollowupSource(qualification)
+      if (studyVersion !== "original") qualifyFollowupSource(qualification, studyVersion)
       qualifyComparison(plan.roster, qualification.targets, qualification.source.checkpoint.sha256)
       await requireFrozen(frozen, {plan, qualificationSha256: await fileDigest(join(study, "qualify/report.json"))})
     }
@@ -294,7 +299,7 @@ export async function runLearnedTransfer(args: string[]) {
     assert.deepEqual(plan, after)
     if (!live) {
       assert.equal(report.stop, null, "Scripted qualification failed at the source or transport")
-      if (studyVersion === "followup") qualifyFollowupSource(report)
+      if (studyVersion !== "original") qualifyFollowupSource(report, studyVersion)
       assert.ok(report.source.checkpoint)
       qualifyComparison(plan.roster, report.targets, report.source.checkpoint.sha256)
       await writeOnce(frozen, {plan, qualificationSha256: await fileDigest(join(destination, "report.json"))})

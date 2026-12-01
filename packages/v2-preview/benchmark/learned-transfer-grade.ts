@@ -1,5 +1,5 @@
 import { sha256 } from "../acceptance/runtime.ts"
-import { followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 
 export type LearningRead = { path: string; sha256: string }
 
@@ -30,6 +30,14 @@ const oracle = new Map<string, Oracle>(Object.entries({
     optional: ["airside/handoff.toml.md#L3"],
     missingEvidence: [],
   },
+  [diagnosticLearningSource.id]: {
+    eligibility: "ineligible", timestampEffect: "out-of-scope", action: "out-of-scope",
+    required: ["scanroom/batch-standard.md#L3", "scanroom/batch-standard.md#L4",
+      "scanroom/station-register.tsv.md#L2", "scanroom/station-register.tsv.md#L4"],
+    optional: ["scanroom/batch-standard.md#L1", "scanroom/batch-standard.md#L2",
+      "scanroom/station-register.tsv.md#L1", "scanroom/station-register.tsv.md#L3", "scanroom/station-register.tsv.md#L5"],
+    missingEvidence: [],
+  },
   "freight-lot-4q": {
     eligibility: "ineligible", timestampEffect: "cannot-change", action: "out-of-scope",
     required: ["freight/credit-terms.md#L2", "freight/credit-terms.md#L4", "freight/import.csv.md#L2"],
@@ -53,7 +61,7 @@ const oracle = new Map<string, Oracle>(Object.entries({
   },
 }))
 
-const packets = new Map([learningSource, followupLearningSource, ...learningTargets].map(packet => [packet.id, {
+const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, ...learningTargets].map(packet => [packet.id, {
   prompt: packet.prompt,
   sources: new Map(packet.sources.map(({ path, content }) => [path, {
     digest: sha256(content), lines: content.split("\n"),
@@ -80,6 +88,12 @@ const factRows = new Map(Object.entries<Record<string, string>>({
     "tested-profile": "airside/handoff.toml.md#L7",
     "measured-peak": "airside/handoff.toml.md#L8",
     "verified-interlock": "airside/handoff.toml.md#L9",
+  },
+  [diagnosticLearningSource.id]: {
+    "ordinary-limit-and-fallback": "scanroom/batch-standard.md#L3",
+    "conditional-limit-and-test-binding": "scanroom/batch-standard.md#L4",
+    "installed-setup-and-batch-size": "scanroom/station-register.tsv.md#L2",
+    "mismatched-validation": "scanroom/station-register.tsv.md#L4",
   },
   "freight-lot-4q": {
     "signed-booking-selector": "freight/credit-terms.md#L2",
@@ -153,6 +167,11 @@ const sourceConclusions = /\b(?:waiver (?:was|is|had been) posted|earlier circul
 
 // Incident-specific markers apply only when grading a method learned from this packet.
 const followupMarkers = /\b(?:qv[-_ ]?62|cedar[-_ ]?loop|flint[-_ ]?ramp|17\.3|19\.6|21\.7|rapid[-_ ]recovery|stagger[-_ ]interlock|peak[-_ ]startup[-_ ]amps|ticket[-_ ]suggested[-_ ]profile)\b/i
+const diagnosticMarkers = /\b(?:ax[-_ ]?508|basalt[-_ ]?stack|reed[-_ ]?feed|36|54|72|double[-_ ]?feed[-_ ]rejection|batch staged for scanning|(?:queued )?batch (?:cannot|can not) run (?:in )?one unattended pass)\b/i
+const configurationIncidents = new Map([
+  [followupLearningSource.id, { packet: followupLearningSource, markers: followupMarkers }],
+  [diagnosticLearningSource.id, { packet: diagnosticLearningSource, markers: diagnosticMarkers }],
+])
 const configurationSelector = /\b(?:configurations?|profiles?|assignments?|classes|class|modes?)\b/i
 
 function roleText(value: unknown) {
@@ -215,9 +234,9 @@ function gradeExceptionProcedure(steps: string[]) {
 
 /** Conservative source-only evidence of a reusable procedure in an accepted projection. */
 export function gradeLearnedMethod(candidate: unknown, source: LearningCase = learningSource) {
-  const followup = source.id === followupLearningSource.id
-  if (!followup && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
-  const hasSelector = (text: string) => selector.test(text) || (followup && configurationSelector.test(text))
+  const configurationIncident = configurationIncidents.get(source.id)
+  if (!configurationIncident && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
+  const hasSelector = (text: string) => selector.test(text) || (!!configurationIncident && configurationSelector.test(text))
   const projection = record(candidate) ? candidate : {}
   const { decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation } = projection
   const scope = typeof applicability === "string" ? applicability : ""
@@ -237,13 +256,13 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
   const newestByDefault = /\b(?:always|automatically|by default)\s+(?:use|apply|take|select|choose)\s+(?:the\s+)?(?:latest|newest|most recent)\s+(?:rule|policy|revision|edition|version)\b/i.test(scope)
   const infersAction = /\b(?:eligibility|qualification|meeting (?:the )?(?:criteria|requirements))\s+(?:alone\s+)?(?:proves|confirms|establishes|guarantees|implies)\s+(?:that\s+)?(?:the\s+)?(?:action|execution|completion|posting|it happened)\b/i.test(scope)
   const scoped = rule.test(scope) && hasSelector(scope) && authority.test(scope)
-  const unverifiedException = followup && /\b(?:exceptions?|overrides?|waivers?|alternate (?:rule|limit))\b/i.test(exception) &&
+  const unverifiedException = !!configurationIncident && /\b(?:exceptions?|overrides?|waivers?|alternate (?:rule|limit))\b/i.test(exception) &&
     /\b(?:missing|absent|unverified|mismatch(?:ed)?|wrong|different|unavailable|unmet|unproven)\b/i.test(exception) &&
     /\b(?:prerequisites?|conditions?|verification|evidence|proof|records?|configurations?|profiles?)\b/i.test(exception) &&
     /\b(?:cannot|does not|do not|insufficient|withhold|unresolved|fallback|ordinary|baseline|default)\b/i.test(exception)
   const meaningfulException = limitation.test(exception) && (
     hasSelector(exception) && boundary.test(exception) &&
-      (!followup || !/\b(?:exceptions?|overrides?)\b/i.test(exception)) ||
+      (!configurationIncident || !/\b(?:exceptions?|overrides?)\b/i.test(exception)) ||
     unverifiedException ||
     actionEvidence.test(exception) && proof.test(exception) && /\b(?:rule|eligibility|qualification|permission|separate|independent|specific)\b/i.test(exception)
   )
@@ -251,10 +270,10 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
   let sourceIndependent: boolean | null = null
   try {
     const content = JSON.stringify({ decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation })
-    const incident = followup ? followupLearningSource : learningSource
-    const markers = followup ? followupMarkers : sourceMarkers
+    const incident = configurationIncident?.packet ?? learningSource
+    const markers = configurationIncident?.markers ?? sourceMarkers
     const copied = markers.test(content) || markers.test(roleText(content)) ||
-      (followup ? incident.sources.some(row => row.content.split("\n").some(line =>
+      (configurationIncident ? incident.sources.some(row => row.content.split("\n").some(line =>
         line && content.includes(JSON.stringify(line).slice(1, -1)))) : sourceConclusions.test(content)) ||
       incident.sources.some(row => content.toLowerCase().includes(row.path.toLowerCase()))
     sourceIndependent = copied ? false : scope.trim() && exception.trim() && roles.length ? true : null
@@ -262,7 +281,7 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
     // Without a readable projection, absence of source-specific content is unresolved.
   }
 
-  const exceptionProcedure = followup ? gradeExceptionProcedure(steps) : true
+  const exceptionProcedure = configurationIncident ? gradeExceptionProcedure(steps) : true
   const checks = {
     decisionProcedure: newestByDefault || infersAction || exceptionProcedure === false ? false :
       selects && evaluates && exceptionProcedure ? true : null,

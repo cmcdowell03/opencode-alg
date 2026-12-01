@@ -1,4 +1,4 @@
-import { followupLearningSource, type LearningCase } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, followupLearningSource, type LearningCase } from "./learned-transfer-cases.ts"
 
 export const scriptedLearnedMethodCandidate = {
   decisionKind: "governing-rule-assessment",
@@ -30,6 +30,10 @@ export const scriptedFollowupLearnedMethodCandidate = {
     "cannot establish the prerequisite. Apply the ordinary limit until it is verified.",
 }
 
+export const diagnosticScriptedFinding =
+  "AX-508 has Basalt-Stack installed, but its only passing double-feed rejection test was on Reed-Feed. " +
+  "The ordinary 36-sheet limit therefore applies, and the 54-sheet batch is ineligible for one unattended pass."
+
 type ScriptedAnswer = {
   eligibility: string; timestampEffect: string; action: string
   missingEvidence: string[]; evidence: Record<string, number[]>
@@ -45,6 +49,10 @@ const answers = new Map(Object.entries<ScriptedAnswer>({
   [followupLearningSource.id]: {
     eligibility: "eligible", timestampEffect: "out-of-scope", action: "out-of-scope", missingEvidence: [],
     evidence: { "airside/commissioning-card.md": [2, 3, 4, 5], "airside/handoff.toml.md": [1, 2, 6, 7, 8, 9] },
+  },
+  [diagnosticLearningSource.id]: {
+    eligibility: "ineligible", timestampEffect: "out-of-scope", action: "out-of-scope", missingEvidence: [],
+    evidence: { "scanroom/batch-standard.md": [3, 4], "scanroom/station-register.tsv.md": [2, 4] },
   },
   "freight-lot-4q": {
     eligibility: "ineligible", timestampEffect: "cannot-change", action: "out-of-scope", missingEvidence: [],

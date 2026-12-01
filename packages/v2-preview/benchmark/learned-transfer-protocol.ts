@@ -2,17 +2,18 @@ import assert from "node:assert/strict"
 import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileDigest, runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
-import { followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { matchedRoster } from "./learned-transfer-state.ts"
 
-export type StudyVersion = "original" | "followup"
+export type StudyVersion = "original" | "followup" | "diagnostic"
 
 export function parseStudyVersion(value: string = "original"): StudyVersion {
-  assert.ok(value === "original" || value === "followup", "Expected --study-version original or followup")
+  assert.ok(value === "original" || value === "followup" || value === "diagnostic", "Unknown learned-transfer study version")
   return value
 }
 
 export function sourceForStudy(studyVersion: StudyVersion) {
+  if (studyVersion === "diagnostic") return diagnosticLearningSource
   return studyVersion === "followup" ? followupLearningSource : learningSource
 }
 
@@ -23,8 +24,17 @@ const followupPackage = {
   bundleSha256: "95aef577538beb2827e4902c44e4716517a00308e86fadfa57da7f7c1b53412d",
 }
 
-export function requireFollowupPackage(actual: typeof followupPackage) {
-  assert.deepEqual(actual, followupPackage, "Follow-up requires the exact staged opencode-alg-v2-preview 0.1.0-preview.15 package")
+const diagnosticPackage = {
+  name: "opencode-alg-v2-preview",
+  version: "0.1.0-preview.16",
+  packageSha256: "5214a0965ca617b23ab2ff0a8f7e804a642648437290e78aaed082ae7b27beb6",
+  bundleSha256: "a30238f398e9831ae2f406802e6684151e26bc7739db60f7d1039e8d923a02ae",
+}
+
+export function requireFollowupPackage(actual: typeof followupPackage, study: Exclude<StudyVersion, "original"> = "followup") {
+  const expected = study === "diagnostic" ? diagnosticPackage : followupPackage
+  assert.deepEqual(actual, expected, "Expected the frozen package for " + study)
+  return expected
 }
 
 export const writeOnce = (path: string, value: unknown) =>
@@ -34,9 +44,10 @@ export async function transferProtocol(
   binary: string, bundle: string, version: string, model: string, limits: object, studyVersion: StudyVersion = "original",
 ) {
   const {host: {platform, arch}, ...runtime} = await runtimeIdentity(binary, bundle, version)
-  if (studyVersion === "followup") {
+  let pinnedPackage
+  if (studyVersion !== "original") {
     const {name, version} = JSON.parse(await readFile(join(bundle, "package.json"), "utf8"))
-    requireFollowupPackage({name, version, packageSha256: runtime.packageSha256, bundleSha256: runtime.bundleSha256})
+    pinnedPackage = requireFollowupPackage({name, version, packageSha256: runtime.packageSha256, bundleSha256: runtime.bundleSha256}, studyVersion)
   }
   const preview = join(import.meta.dir, "..")
   const code: [string, string][] = []
@@ -55,8 +66,8 @@ export async function transferProtocol(
     })),
   }))
   return {
-    format: studyVersion === "followup" ? "learned-transfer-followup-v1" : "learned-transfer-pilot-v1",
-    ...(studyVersion === "followup" && {studyVersion, followupPackage,
+    format: studyVersion === "original" ? "learned-transfer-pilot-v1" : `learned-transfer-${studyVersion}-v1`,
+    ...(pinnedPackage && {studyVersion, followupPackage: pinnedPackage,
       qualificationGate: "verified next owner wire learning opportunity",
       checkpointGate: "frozen catalog contains exactly the source-qualified method digests in the authorized project and source scope"}),
     platform, arch, runtime, bun: Bun.version, model, limits, cases: caseIdentities,
