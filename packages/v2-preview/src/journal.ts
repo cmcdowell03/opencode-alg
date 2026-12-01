@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { linkSync } from "node:fs"
 import { link, mkdir, open, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { z } from "zod"
@@ -73,8 +74,7 @@ export async function readReceipt<S extends z.ZodType>(path: string, schema: S, 
   } finally { await file.close() }
 }
 
-/** All publishers expose only complete, fsynced receipts and never replace a winner. */
-export async function publishReceipt(path: string, value: unknown) {
+async function withReceiptFile<T>(path: string, value: unknown, use: (temp: string) => Promise<T>) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const temp = join(dirname(path), randomUUID() + ".tmp")
   const file = await open(temp, "wx", 0o600)
@@ -83,13 +83,32 @@ export async function publishReceipt(path: string, value: unknown) {
       await file.writeFile(JSON.stringify(value) + "\n")
       await file.sync()
     } finally { await file.close() }
+    return await use(temp)
+  } finally { await unlink(temp).catch(() => {}) }
+}
+
+/** All publishers expose only complete, fsynced receipts and never replace a winner. */
+export function publishReceipt(path: string, value: unknown) {
+  return withReceiptFile(path, value, async temp => {
     try { await link(temp, path) }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
       throw error
     }
     return true
-  } finally { await unlink(temp).catch(() => {}) }
+  })
+}
+
+/** Stage a receipt asynchronously, then let the caller publish it without yielding. */
+export function withPreparedReceipt<T>(path: string, value: unknown, use: (commit: () => boolean) => Promise<T>) {
+  return withReceiptFile(path, value, temp => use(() => {
+    try { linkSync(temp, path) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
+      throw error
+    }
+    return true
+  }))
 }
 
 export class WorkerJournal {

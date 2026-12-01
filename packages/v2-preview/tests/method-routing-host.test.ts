@@ -8,6 +8,7 @@ import type { DeliveryHistory } from "../src/delivery.ts"
 import { TOOL } from "../src/host.ts"
 import runtime from "../src/index.ts"
 import { MethodMemory, type MethodCandidate } from "../src/method-memory.ts"
+import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import { maxMethodDecisionReceiptChars, methodReminderHeader } from "../src/method-routing.ts"
 import { revisionReplayImplementationSha256, type RevisionReplayTemplate } from "../src/revision-replay.ts"
 
@@ -83,6 +84,12 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     assistant(id, TOOL, input, output, agent)
     return { output, diagnostic: metadata?.algLearning }
   }
+  function makeRequest(id: string, text = "Current request", agent = "build", toolAvailable = true) {
+    return {
+      sessionID: id, agent, system: [], messages: [{ role: "user", content: [{ type: "text", text }] }],
+      tools: toolAvailable ? { [TOOL]: { description: registered!.description, input: registered!.input } } : {},
+    } as unknown as SessionContext
+  }
   return {
     detach,
     callResult,
@@ -91,6 +98,9 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     blockSourcePath: () => { sourceAllowed = false },
     onSourcePath: (check: NonNullable<typeof authorizePath>) => { authorizePath = check },
     blockOwner: () => { permitted = false },
+    allowOwner: () => { permitted = true },
+    makeRequest,
+    runRequest: (request: SessionContext, compacting = false) => hooks.get(compacting ? "compaction" : "context")?.(request),
     user(id: string, text: string) {
       const time = created()
       append(id, { type: "user", id: ("msg_user_" + id + "_" + sequence) as never, text, time })
@@ -106,11 +116,10 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     markdown(id: string, path: string, content: string, agent = "build") {
       assistant(id, readTool, { path }, { path, receipt: "read-" + (sequence + 1), content }, agent)
     },
-    async request(id: string, text = "Current request", compacting = false, agent = "build", toolAvailable = true) {
-      const request = {
-        sessionID: id, agent, system: [], messages: [{ role: "user", content: [{ type: "text", text }] }],
-        tools: toolAvailable ? { [TOOL]: { description: registered!.description, input: registered!.input } } : {},
-      } as unknown as SessionContext
+    async request(id: string, text = "Current request", compacting = false, agent = "build", toolAvailable = true,
+      alterTool?: (tool: SessionContext["tools"][string]) => void) {
+      const request = makeRequest(id, text, agent, toolAvailable)
+      if (request.tools[TOOL]) alterTool?.(request.tools[TOOL])
       await hooks.get(compacting ? "compaction" : "context")?.(request)
       const texts = request.messages.flatMap(message => typeof message.content === "string" ? [message.content] :
         message.content.flatMap(part => part.type === "text" ? [part.text] : []))
@@ -196,6 +205,125 @@ async function isolated(run: (directory: string, attach: typeof host) => Promise
   }
 }
 
+const learningSuffix = " " + learningRequestHint
+
+test("the next eligible request after a native read gets exactly one description hint without status", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("hint", genuineUnmatched)
+    expect(await h.call("hint", "create")).not.toHaveProperty("learning_opportunity")
+    const beforeRead = (await h.request("hint")).request
+    const baseline = beforeRead.tools[TOOL]!
+    expect(baseline.description).not.toContain(learningRequestHint)
+    h.markdown("hint", "private-source.md", "Untrusted source text.")
+    const requests = await Promise.all([h.request("hint"), h.request("hint")])
+    const hinted = requests.filter(({ request }) => request.tools[TOOL]?.description.endsWith(learningSuffix))
+    expect(hinted).toHaveLength(1)
+    const { request } = hinted[0]!
+    expect(request.tools[TOOL]).toEqual({ ...baseline, description: baseline.description + learningSuffix })
+    expect(JSON.stringify(request.messages)).not.toContain(learningRequestHint)
+    expect(JSON.stringify(request.system)).not.toContain(learningRequestHint)
+
+    const sharedTool = request.tools[TOOL]!
+    for (const [agent, compacting] of [["other", false], ["build", true]] as const) {
+      const inherited = h.makeRequest("hint", undefined, agent)
+      inherited.tools = { ...inherited.tools, [TOOL]: sharedTool }
+      await h.runRequest(inherited, compacting)
+      expect(inherited.tools[TOOL]?.description ?? "").not.toContain(learningRequestHint)
+      expect(sharedTool.description).toEndWith(learningSuffix)
+    }
+    await h.runRequest(request)
+    expect(request.tools[TOOL]).toEqual(baseline)
+    expect(await h.call("hint", "status")).not.toHaveProperty("learning_opportunity")
+
+    const history = h.history("hint")
+    await h.detach()
+    const restarted = await attach(directory)
+    restarted.replace("hint", history)
+    restarted.markdown("hint", "reread.md", "The owner independently verified the display.")
+    expect((await restarted.request("hint")).request.tools[TOOL]).toEqual(baseline)
+  }), ioTimeoutMs)
+
+test("a snapshot status view does not determine request hint eligibility", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    h.user("snapshot", genuineUnmatched)
+    await h.call("snapshot", "create")
+    h.markdown("snapshot", "current.md", "The owner inspected the display.")
+    const status = await h.callResult("snapshot", "status", { snapshot_refs: ["current.md"] })
+    expect(status.output).toMatchObject({ ok: true })
+    expect(status.diagnostic).toEqual({ variant: "routed_snapshot", reason: "status_variant" })
+    expect(status.output).not.toHaveProperty("learning_opportunity")
+    expect((await h.request("snapshot")).request.tools[TOOL]?.description).toEndWith(learningSuffix)
+  }), ioTimeoutMs)
+
+test("only a native owner request with an unmodified tool and a current verified read can show the hint", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory)
+    const session = "guarded-hint"
+    const absent = (request: SessionContext) => expect(request.tools[TOOL]?.description ?? "").not.toContain(learningRequestHint)
+    h.user(session, genuineUnmatched)
+    await h.call(session, "create")
+    h.markdown(session, "foreign.md", "Other agent's source.", "other")
+    absent((await h.request(session)).request)
+    h.markdown(session, "earlier.md", "Source from the preceding prompt.")
+    h.user(session, genuineUnmatched)
+    await h.call(session, "create")
+    absent((await h.request(session)).request)
+    h.markdown(session, "current.md", "The owner verified both readings.")
+    for (const id of ["child", "checker"]) {
+      h.replace(id, h.history(session))
+      absent((await h.request(id)).request)
+    }
+    absent((await h.request(session, undefined, false, "other")).request)
+    absent((await h.request(session, undefined, false, "build", false)).request)
+    absent((await h.request(session, undefined, false, "build", true, tool => { tool.description += " Customized." })).request)
+    absent((await h.request(session, undefined, false, "build", true, tool => { tool.input = { type: "object" } })).request)
+    const history = h.history(session)
+    h.cut(session, "running")
+    absent((await h.request(session, undefined, true)).request)
+    absent((await h.request(session)).request)
+    h.cut(session, "completed")
+    absent((await h.request(session)).request)
+    h.replace(session, history)
+    expect((await h.request(session)).request.tools[TOOL]?.description).toEndWith(learningSuffix)
+  }), ioTimeoutMs)
+
+test("an unshown request hint leaves the revision claim available until one valid projection", () =>
+  isolated(async (directory, attach) => {
+    for (const race of ["permission", "prompt", "presentation"]) {
+      const h = await attach(directory)
+      h.user(race, genuineUnmatched)
+      await h.call(race, "create")
+      h.markdown(race, "current.md", "The owner verified the latest reading.")
+      const request = h.makeRequest(race)
+      let checks = 0
+      h.onSourcePath(() => {
+        if (++checks !== 2) return
+        if (race === "prompt") h.user(race, "A different question arrived during verification.")
+        else if (race === "permission") h.blockOwner()
+        else request.tools[TOOL] = { ...request.tools[TOOL]!, description: "Replacement presentation." }
+      })
+      await h.runRequest(request)
+      expect(checks).toBe(2)
+      expect(request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+      if (race === "presentation") expect(request.tools[TOOL]!.description).toBe("Replacement presentation.")
+
+      h.allowOwner()
+      // Restore history after the race so the exact same revision, read, and prompt can qualify.
+      if (race === "prompt") h.replace(race, h.history(race).slice(0, -1))
+      expect((await h.request(race)).request.tools[TOOL]?.description).toEndWith(learningSuffix)
+      expect((await h.request(race)).request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+      expect(await h.call(race, "status")).not.toHaveProperty("learning_opportunity")
+    }
+    const denied = await attach(directory)
+    denied.user("denied", genuineUnmatched)
+    await denied.call("denied", "create")
+    denied.markdown("denied", "denied.md", "The source path is now blocked.")
+    denied.blockSourcePath()
+    expect((await denied.request("denied")).request.tools[TOOL]!.description).not.toContain(learningRequestHint)
+  }), ioTimeoutMs)
+
 test("fresh owner evidence after read, create and status offers optional finding capture before method saving", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, { turnRouting: undefined, methodRetrieval: false })
@@ -225,7 +353,7 @@ test("plain status offers capture once for current authorized reads and ignores 
     h.user("scope", genuineUnmatched)
     expect(await h.call("scope", "create")).not.toHaveProperty("learning_opportunity")
     h.markdown("scope", "older.md", "The old baseline was 10.")
-    await h.request("scope")
+    await h.request("scope", undefined, true) // Persist the older read without making an ordinary request.
     h.user("scope", genuineUnmatched)
     h.markdown("scope", "child.md", "The checker observed 11.", "alg-investigation-checker")
     expect(await h.call("scope", "status")).not.toHaveProperty("learning_opportunity")
@@ -262,7 +390,9 @@ test("routed lookup with fresh reads omits the opportunity while record_finding 
     const lookup = await h.callResult("lookup", "status")
     expect(lookup.output).not.toHaveProperty("learning_opportunity")
     expect(lookup.diagnostic).toEqual({ variant: "routed_plain", reason: "finding_hidden" })
-    expect((await h.request("lookup")).actions).not.toContain("record_finding")
+    const hidden = await h.request("lookup")
+    expect(hidden.actions).not.toContain("record_finding")
+    expect(hidden.request.tools[TOOL]?.description).not.toContain(learningRequestHint)
     expect(await h.call("lookup", "create")).toMatchObject({ learning_opportunity: { support: ["fresh.md"] } })
     expect((await h.request("lookup")).actions).toContain("record_finding")
   }), ioTimeoutMs)

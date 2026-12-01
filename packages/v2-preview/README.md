@@ -217,6 +217,23 @@ of execution, outside the eligibility question. The source gate left all nine
 target sessions unissued. Six provider requests used 16,285 input tokens
 (6,656 cached) and 485 output tokens. No compaction occurred.
 
+Preview.18 can offer learning on the ordinary owner's next model request
+after a verified source read. When the investigation is active and exposes
+`record_finding`, ALG adds a short, optional suggestion to its tool
+description. The suggestion contains fixed text. The owner still chooses
+whether the evidence supports a finding and whether the method is reusable.
+The request and tool-result paths share one durable claim per owner and
+decision revision. A new status view or host restart does not reset it.
+
+The offline comparison replays opening the investigation, reading both
+scan-room files, requesting detailed status and looking up each source.
+It compares the two packages' tool results and records which provider
+request first saw the suggestion.
+
+```sh
+bun packages/v2-preview/benchmark/post-read-opportunity-acceptance.ts <opencode-binary> <preview.17-bundle> <preview.18-bundle> --out <result.json>
+```
+
 Set `methodRetrieval` to `false` with learning enabled to save the same
 candidates while withholding reminders; the comparison uses this control.
 

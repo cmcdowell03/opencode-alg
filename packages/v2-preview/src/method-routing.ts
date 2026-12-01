@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import { canonicalJson } from "../../../src/persistence.ts"
 import type { DeliveryHistory } from "./delivery.ts"
 import type { EvidenceReadStore, EvidenceReadView } from "./evidence-reads.ts"
-import { publishReceipt, readReceipt } from "./journal.ts"
+import { publishReceipt, readReceipt, withPreparedReceipt } from "./journal.ts"
 import { TOOL } from "./host.ts"
 import type { OpportunityOmissionReason } from "./learning-diagnostic.ts"
 import { MethodMemory, methodCandidateSchema, methodLineageSchema, methodRecipePinSchema } from "./method-memory.ts"
@@ -184,18 +185,19 @@ function choose(candidates: readonly Candidate[], text: string) {
 
 const continuationPrompt = /^\s*(?:please\s+)?(?:continue|resume|go on|keep going)(?:\s+(?:the|this)\s+(?:investigation|decision|work))?[.!]?\s*$/i
 
-function nativeDecision(history: DeliveryHistory) {
+function nativeDecision(history: DeliveryHistory, ordinary = false) {
   let prompt: User | undefined
   let cut: string | undefined
   let start = history.length
   for (let i = history.length - 1; i >= 0; i--) {
     const row = history[i]!
+    if (ordinary && (row.type === "idle" || row.type === "compaction")) return
     if (row.type === "idle" && !prompt && !cut) return
     if (row.type === "user") {
       if (prompt) break
       prompt = row
       if (!cut) start = i + 1
-      if (!continuationPrompt.test(row.text)) break
+      if (ordinary || !continuationPrompt.test(row.text)) break
     }
     if (row.type === "compaction" && row.status === "completed" && !cut) {
       cut = row.id
@@ -234,8 +236,8 @@ function decisionReceipts(history: DeliveryHistory, runtimeSha256: string, revis
   return { findings, opened }
 }
 
-function ownerDecision(history: DeliveryHistory, owner: Owner) {
-  const native = history.length <= 1024 ? nativeDecision(history) : undefined
+function ownerDecision(history: DeliveryHistory, owner: Owner, ordinary = false) {
+  const native = history.length <= 1024 ? nativeDecision(history, ordinary) : undefined
   if (!native) return
   const current = history.slice(native.start).filter(row => row.type === "assistant" && row.agent === owner.agent && !row.error)
   return { ...native, current }
@@ -326,18 +328,26 @@ export class MethodRouting {
       catalogSha256: selection && familyDigest(selection.candidate.decisionKind), last: history.at(-1) }
   }
 
-  async opportunity(call: Call, options: { routed: boolean; opening: boolean; fits(value: Opportunity): boolean; observed?: Evidence }): Promise<OpportunityResult> {
+  async opportunity(call: Call, options: {
+    routed: boolean
+    opening: boolean
+    fits(value: Opportunity): boolean
+    observed?: Evidence
+    request?: { freshHistory: Call["history"]; promptId?: string; projection(): (() => void) | undefined }
+  }): Promise<OpportunityResult> {
     const revision = call.decisionRevision
     if (!call.activeDecision) return { reason: "inactive_decision" }
     if (revision === undefined) return { reason: "missing_decision_revision" }
-    const native = ownerDecision(await call.history(), call.owner)
+    const { request } = options
+    const native = ownerDecision(await call.history(), call.owner, !!request)
     if (!native?.prompt) return { reason: "no_native_prompt" }
+    if (request?.promptId !== undefined && request.promptId !== native.prompt.id) return { reason: "decision_changed" }
     const { current } = native
     const receipts = decisionReceipts(current, this.runtimeSha256, revision)
     if (!receipts) return { reason: "receipt_scan_limit" }
     if (!current.length) return { reason: "no_current_assistant" }
     if (options.routed && native.cut) return { reason: "routed_cut" }
-    if (options.routed && !options.opening && !receipts.opened) return { reason: "finding_hidden" }
+    if (!request && options.routed && !options.opening && !receipts.opened) return { reason: "finding_hidden" }
     await call.authorize()
     // One conservative claim per owner and decision revision, even when a cut,
     // restart or interrupted tool reply obscures the original opportunity.
@@ -362,15 +372,36 @@ export class MethodRouting {
     }
     if (!options.fits(opportunity)) return { reason: "offer_too_large" }
     await inspectReferences(call, observed, support, current)
-    if (!await publishReceipt(path, opportunitySchema.parse({ version: 1, decisionRevision: revision }))) return { reason: "claim_conflict" }
-    const fresh = ownerDecision(await call.history(), call.owner)
-    if (fresh?.prompt?.id !== native.prompt.id || fresh.cut !== native.cut) return { reason: "decision_changed" }
-    const latest = decisionReceipts(fresh.current, this.runtimeSha256, revision)
-    if (!latest) return { reason: "receipt_scan_limit" }
-    if (options.routed && !options.opening && !latest.opened) return { reason: "finding_hidden" }
-    if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return { reason: "can_save" }
-    await inspectReferences(call, observed, support, fresh.current)
-    return { reason: "offered", opportunity }
+    const freshHistory = request?.freshHistory ?? call.history
+    const prompt = native.prompt
+    const finish = async (commit?: () => boolean): Promise<OpportunityResult> => {
+      const fresh = ownerDecision(await freshHistory(), call.owner, !!request)
+      if (fresh?.prompt?.id !== prompt.id || fresh.cut !== native.cut ||
+          (request && fresh.prompt.text !== prompt.text)) return { reason: "decision_changed" }
+      const latest = decisionReceipts(fresh.current, this.runtimeSha256, revision)
+      if (!latest) return { reason: "receipt_scan_limit" }
+      if (!request && options.routed && !options.opening && !latest.opened) return { reason: "finding_hidden" }
+      if (await this.canSave(call, fresh.current, latest.findings, legacySave, observed)) return { reason: "can_save" }
+      await inspectReferences(call, observed, support, fresh.current)
+      if (request && commit) {
+        // Authorization is asynchronous. Check that the verified window still belongs to this request.
+        const final = ownerDecision(await freshHistory(), call.owner, true)
+        if (final?.prompt?.id !== fresh.prompt.id || final.prompt.text !== fresh.prompt.text ||
+            !isDeepStrictEqual(final.current, fresh.current)) return { reason: "decision_changed" }
+        const project = request.projection()
+        if (!project) return { reason: "finding_hidden" }
+        // The atomic link is the crash boundary. Before it, another request can try.
+        // After it, an interruption before delivery can lose the hint, but cannot repeat it.
+        // Keep the link and request mutation in the same synchronous turn.
+        if (!commit()) return { reason: "claim_conflict" }
+        project()
+      }
+      return { reason: "offered", opportunity }
+    }
+    const claim = opportunitySchema.parse({ version: 1, decisionRevision: revision })
+    if (request) return withPreparedReceipt(path, claim, finish)
+    if (!await publishReceipt(path, claim)) return { reason: "claim_conflict" }
+    return finish()
   }
 
   private async canSave(call: Call, current: DeliveryHistory, findings: ReadonlySet<string>, legacySave: boolean, observed?: Evidence) {

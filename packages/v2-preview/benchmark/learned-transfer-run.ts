@@ -18,7 +18,8 @@ import { fixtureProject } from "./turn-routing-host.ts"
 const load = async (path: string) => JSON.parse(await readFile(path, "utf8"))
 type Plan = Awaited<ReturnType<typeof transferProtocol>>
 type Receipt = Awaited<ReturnType<typeof runLearnedTransferHost>>
-type LearningDelivery = {receipts: number; wireRequests: number; firstRequestId: number | null; wireObserved: boolean}
+type LearningDelivery = {receipts: number; wireRequests: number; firstRequestId: number | null; wireObserved: boolean;
+  requestOffers?: readonly {requestId: number; readCallId: string | null}[]}
 
 function qualifyResponder(packet: LearningCase, source: boolean, studyVersion: StudyVersion): NonNullable<LearnedTransferHostOptions["scripted"]> {
   const followup = studyVersion !== "original"
@@ -84,7 +85,10 @@ function observations(receipt: Receipt, includeCuts = false) {
 }
 
 export function verifiedLearningDelivery(delivery?: LearningDelivery | null) {
-  return delivery?.wireObserved === true && Number.isSafeInteger(delivery.receipts) && delivery.receipts > 0 &&
+  if (delivery?.requestOffers?.some(offer => !Number.isSafeInteger(offer.requestId) ||
+      typeof offer.readCallId !== "string" || !offer.readCallId.length)) return false
+  return delivery?.wireObserved === true && Number.isSafeInteger(delivery.receipts) && delivery.receipts >= 0 &&
+    (delivery.receipts > 0 || delivery.requestOffers?.some(offer => offer.requestId === delivery.firstRequestId) === true) &&
     Number.isSafeInteger(delivery.wireRequests) && delivery.wireRequests > 0 &&
     typeof delivery.firstRequestId === "number" && Number.isSafeInteger(delivery.firstRequestId) && delivery.firstRequestId >= 0
 }

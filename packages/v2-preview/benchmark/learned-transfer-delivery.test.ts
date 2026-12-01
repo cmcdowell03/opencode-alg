@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { nativeBody } from "./native-observer.ts"
+import { sha256 } from "../acceptance/runtime.ts"
+import { learningRequestHint } from "../src/learning-diagnostic.ts"
+import { investigationSchema } from "./input-usage.ts"
+import { verifiedLearningDelivery } from "./learned-transfer-run.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
 import type { Message } from "./transport.ts"
 
@@ -44,6 +48,45 @@ test("counts an actionable receipt once on the next owner request with verified 
 })
 
 const result = {ok: true, runtimeSha256: "bundle", decision_revision: 1}
+
+test("the request hint belongs to the ALG description in either provider format", () => {
+  const tool = { name: "alg_investigation", description: "Native. " + learningRequestHint,
+    parameters: { properties: { action: { enum: ["record_finding"] } } } }
+  expect(investigationSchema([tool])?.postReadFindingHint).toBe(true)
+  expect(investigationSchema([{ function: tool }])?.postReadFindingHint).toBe(true)
+  expect(investigationSchema([{ ...tool, name: "read" }])).toBeNull()
+  for (const description of [tool.description + " " + learningRequestHint, tool.description + " and more"]) {
+    expect(investigationSchema([{...tool, description}])).toMatchObject({postReadFindingHint: true, malformedFindingHint: true})
+  }
+  expect(investigationSchema([{ ...tool, description: "Native.", parameters: {
+    properties: { action: { enum: ["record_finding"], description: learningRequestHint } },
+  } }])?.postReadFindingHint).toBe(false)
+})
+
+test("request-level delivery must follow a verified owner read with matching bytes and an actionable tool", () => {
+  const support = { ...read, receipt: "source-receipt", sha256: sha256("real") }
+  const output = { role: "tool", tool_call_id: read.callId, content: JSON.stringify({path: read.path, receipt: support.receipt, content: "real"}) }
+  const row = request(2, 2)
+  const next = { ...row, investigationSchema: { ...row.investigationSchema!, postReadFindingHint: true } }
+  const sourceOnly = [{...ownerMessage, content: [ownerMessage.content[0]]}] as unknown as Rows
+  function observe(message: Message, requestRow = next, transcript = sourceOnly, reads = [support]) {
+    return observeLearningDelivery(transcript, [requestRow], new Map([[requestRow.id, [message]]]), reads, "bundle", 98)
+  }
+  const measured = observe(output)
+  expect(measured).toMatchObject({receipts: 0, wireRequests: 1, firstRequestId: 2, requestOffers: [{requestId: 2, readCallId: read.callId}]})
+  expect(verifiedLearningDelivery(measured)).toBe(true)
+  expect(verifiedLearningDelivery({...measured, requestOffers: [{requestId: 1, readCallId: null}, ...measured.requestOffers]})).toBe(false)
+  for (const failed of [
+    observe({...output, role: "user"}), observe({...output, tool_call_id: "other"}), observe({...output, content: "{}"}),
+    observe(output, next, rows, [{...support, sha256: sha256("stale")}]),
+    observe(output, {...next, investigationSchema: {...next.investigationSchema, actions: ["status"]}}),
+    observe(output, {...next, investigationSchema: {...next.investigationSchema, malformedFindingHint: true}}),
+    observe(output, next, [ownerMessage, {type:"user", time:{created:99}}] as unknown as Rows),
+  ]) {
+    expect(failed.requestOffers).toEqual([{requestId: 2, readCallId: null}])
+    expect(verifiedLearningDelivery(failed)).toBe(false)
+  }
+})
 const unknown = {variant: "unknown", reason: "unknown"} as const
 function observeBoundary(action: string, reply: object, metadata?: unknown, reads = [read],
   message: Partial<typeof ownerMessage> = {}) {

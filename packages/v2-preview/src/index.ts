@@ -37,7 +37,7 @@ import { createRejectionDiagnostic } from "./create-rejection.ts"
 import { TurnParticipation } from "./turn-participation.ts"
 import { buildSynthesisReadout, synthesisRequestSchema } from "./synthesis.ts"
 import { MethodMemory } from "./method-memory.ts"
-import type { LearningDiagnostic, LearningVariant } from "./learning-diagnostic.ts"
+import { learningRequestHint, type LearningDiagnostic, type LearningVariant } from "./learning-diagnostic.ts"
 import { isMethodAction, maxMethodDecisionReceiptChars, methodActionFields, methodActions, methodConfig, methodDescription,
   methodInputProperties, methodInputs, MethodRouting } from "./method-routing.ts"
 
@@ -312,6 +312,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
       (config.methodRecipes.length && !config.methodLearning)) throw new Error("METHOD_LEARNING_REQUIRES_READ_ONLY_GRAPH")
   const investigationInput = registeredInput(readOnly, graphLoop, !!turnRouting, config.methodLearning)
+  const investigationDescription = turnRouting
+    ? "Use status to recall earlier project findings when needed. Use create to begin an investigation. Answer self-contained requests directly."
+    : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report."
+    : "Manage the investigation. Use the projected procedure and the native skill tool for required activation."
   if (turnRouting && (!graphLoop || !readOnly || !config.enabled)) throw new Error("TURN_ROUTING_REQUIRES_READ_ONLY_GRAPH")
   if (graphLoop && !readOnly) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   if (readOnly && (config.ownerAgent === config.checkerAgent || config.preQueryPolicy ||
@@ -347,6 +351,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const methods = config.methodLearning ? new MethodRouting(new MethodMemory({
     directory, project: ctx.location.project.id, enabled: true, recipePins: config.methodRecipes,
   }), runtimeSha256, (ownerId, name) => runContainedPath(directory, journal(ownerId).runId, name), config.methodRetrieval) : undefined
+  type RequestTool = SessionContext["tools"][string]
+  type LearningProjection = {
+    native: RequestTool
+    projected: RequestTool
+    baseline: RequestTool
+  }
+  const learningProjections = new WeakMap<SessionContext, LearningProjection>()
+  const learningToolProjections = new WeakMap<RequestTool, LearningProjection>()
   let observedEvidenceTool: string | undefined
   const brief = bridge ? new OwnerBrief(host, async owner => {
     if (graphLoop) return null
@@ -501,6 +513,18 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     }).catch(() => ({ reason: "check_unavailable" as const }))
     record({ variant, reason: outcome.reason })
     return outcome.reason === "offered" ? { ...result, learning_opportunity: outcome.opportunity } : result
+  }
+
+  function clearLearningHint(request: SessionContext) {
+    const tool = request.tools?.[TOOL]
+    const prior = tool && (learningToolProjections.get(tool) ?? learningProjections.get(request))
+    learningProjections.delete(request)
+    const suffix = " " + learningRequestHint
+    if (!prior || !tool?.description.endsWith(suffix)) return
+    const baseline = { ...tool, description: tool.description.slice(0, -suffix.length) }
+    const unchanged = isDeepStrictEqual(baseline, prior.baseline)
+    if (tool !== prior.projected && !unchanged) return
+    request.tools = { ...request.tools, [TOOL]: unchanged ? prior.native : baseline }
   }
 
   async function calculationReport(owner: Session, view: V2InvestigationView | null) {
@@ -1043,6 +1067,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   }
 
   const recovery = async (request: SessionContext, compacting: boolean) => {
+    clearLearningHint(request)
     if (disposed) return
     delivery.clear(request)
     graph?.clear(request)
@@ -1114,7 +1139,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     }
     try {
       let ownerHistory: ReturnType<typeof ctx.session.context> | undefined
-      const historyForTurn = () => ownerHistory ??= ctx.session.context({ sessionID: owner.id })
+      const freshHistory = () => ctx.session.context({ sessionID: owner.id })
+      const historyForTurn = () => ownerHistory ??= freshHistory()
       const route = await participation?.route(request, historyForTurn, { ownerAgent: config.ownerAgent, runtimeSha256, compacting })
       const view = methods || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
@@ -1140,6 +1166,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         return
       }
       const store = journal(owner.id)
+      const nativeTool = request.tools?.[TOOL]
+      const genuineTool = methods && graph && readOnly && !compacting && !route?.compactionId &&
+        nativeTool?.description === investigationDescription && isDeepStrictEqual(nativeTool.input, investigationInput)
+        ? nativeTool : undefined
       if (!compacting && config.checkerAgent !== config.ownerAgent) {
         const settled = view?.work?.status === "result_recorded" || view?.work?.status === "reusable"
         const binding = settled ? await store.read("binding") : undefined
@@ -1154,6 +1184,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           route.mode, available, turnRouting === "routed-compact", view !== null)
         if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest, readOnly, graphLoop, view !== null)
       }
+      const hintTool = genuineTool && request.tools?.[TOOL]
+      const hintBaseline = hintTool && hintTool !== genuineTool &&
+        (hintTool.input as typeof investigationInput).properties.action.enum.includes("record_finding")
+        ? structuredClone(hintTool) : undefined
       if (!view && !config.approvedProcedure && !graph) return
       if (view && brief && !hasBrief && !graphLoop) return
       if (!hasBrief) {
@@ -1161,8 +1195,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         catch { return }
       }
       let graphProcedure: Awaited<ReturnType<typeof selectedProcedure>>
+      let graphReads: Awaited<ReturnType<typeof observeReads>> | undefined
       if (graph && bridge) {
         const reads = view && await observeReads(owner, historyForTurn)
+        if (reads) graphReads = reads
         graphProcedure = await selectedProcedure(view, false).catch(() => undefined)
         if (reads) await reads.authorize()
         else await assertReadOnlyTool(owner, TOOL)
@@ -1277,6 +1313,28 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           delivery.clear(request)
           request.system.push({ type: "text", text: "ALG evidence approval is unavailable. Withhold unsupported measurements." })
         }
+      }
+      if (methods && genuineTool && hintTool && hintBaseline && graphReads?.evidence.sources.length && view) {
+        const presentable = () => !disposed && request.sessionID === owner.id && request.agent === owner.agent &&
+          request.tools?.[TOOL] === hintTool && isDeepStrictEqual(hintTool, hintBaseline) &&
+          bridge?.primary(scope(owner))?.revision === view.revision
+        await methods.opportunity(methodCall(owner, view, historyForTurn), {
+          routed: !!route, opening: false, observed: graphReads, fits: presentable,
+          request: {
+            freshHistory, promptId: route?.promptId,
+            projection() {
+              if (!presentable()) return
+              const projected = { ...hintTool, description: hintTool.description + " " + learningRequestHint }
+              const tools = { ...request.tools, [TOOL]: projected }
+              const projection = { native: genuineTool, projected, baseline: hintBaseline }
+              return () => {
+                request.tools = tools
+                learningProjections.set(request, projection)
+                learningToolProjections.set(projected, projection)
+              }
+            },
+          },
+        }).catch(() => undefined)
       }
     } catch {
       if (!compacting && config.checkerAgent !== config.ownerAgent) {
@@ -1394,9 +1452,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (editor.get(TOOL)) throw new Error("V2_PREVIEW_TOOL_COLLISION")
       editor.add({
         name: TOOL,
-        description: turnRouting ? "Use status to recall earlier project findings when needed. Use create to begin an investigation. Answer self-contained requests directly."
-          : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report."
-          : "Manage the investigation. Use the projected procedure and the native skill tool for required activation.",
+        description: investigationDescription,
         input: structuredClone(investigationInput),
         options: { permission: TOOL, codemode: false },
         async execute(input, call) {

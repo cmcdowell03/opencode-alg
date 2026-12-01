@@ -1,3 +1,6 @@
+// Fixed description suffix. Evidence values never enter the tool's instructions.
+export const learningRequestHint = "You have verified source evidence. If it supports a useful finding, use record_finding with its references. After a supported finding, method_save can preserve a reusable method. You may also answer directly."
+
 const commonOpportunityOmissionReasons = [
   "inactive_decision",
   "missing_decision_revision",

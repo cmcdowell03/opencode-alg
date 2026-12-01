@@ -1,3 +1,4 @@
+import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import type { RequestObservation } from "./compaction.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import type { Message } from "./transport.ts"
@@ -16,11 +17,16 @@ export function investigationSchema(tools: unknown) {
     if (!Array.isArray(actions) || actions.length > 32 ||
         !actions.every(action => typeof action === "string" && /^[a-z_]{1,32}$/.test(action))) return null
     const schema = tool.parameters, properties = schema.properties
+    const description = typeof tool.description === "string" ? tool.description : ""
+    const hintAt = description.indexOf(learningRequestHint)
+    const cleanHint = hintAt > 0 && description[hintAt - 1] === " " && hintAt + learningRequestHint.length === description.length
     const closed = schema.type === "object" && schema.additionalProperties === false &&
       Array.isArray(schema.required) && schema.required.length === 1 && schema.required[0] === "action"
     const createShape = !closed ? null : Object.keys(properties).length === 1 ? "action_only" as const : "shared_fields" as const
     return { bytes: Buffer.byteLength(JSON.stringify(schema)), offersResult: actions.includes("result"),
       offersDispatch: actions.includes("dispatch"), actions: actions as string[],
+      ...(typeof tool.description === "string" && { postReadFindingHint: hintAt !== -1 }),
+      ...(hintAt !== -1 && !cleanHint && { malformedFindingHint: true }),
       ...(actions.includes("create") && { createShape, createExample: typeof properties.action.description === "string" &&
         properties.action.description.includes('{"action":"create"}') }),
       ...(actions.includes("status") && { statusSourcePath: Object.hasOwn(properties, "source_path"),

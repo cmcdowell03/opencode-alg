@@ -19,7 +19,7 @@ export type RequestObservation = {
   requestBytes?: number
   investigationSchema?: { bytes: number; offersResult: boolean; offersDispatch: boolean; actions?: string[];
     createShape?: "action_only" | "shared_fields" | null; createExample?: boolean;
-    statusSourcePath?: boolean; statusDetail?: boolean } | null
+    statusSourcePath?: boolean; statusDetail?: boolean; postReadFindingHint?: boolean; malformedFindingHint?: boolean } | null
   calculatedFieldCount?: number
   status: number | null
   scriptOutcome?: string
