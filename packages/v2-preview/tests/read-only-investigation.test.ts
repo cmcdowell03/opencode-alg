@@ -36,7 +36,7 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
   const hooks = new Map<string, ((request: unknown) => Promise<void>)[]>()
   const entries = new Map<string, unknown>()
   const commandNotices: unknown[] = []
-  const options = { enabled: true, investigationMode: "read-only", readOnlyEvidenceTools: [sourceTool], ...overrides }
+  const options = { enabled: true, ownerAgent: agent, investigationMode: "read-only", readOnlyEvidenceTools: [sourceTool], ...overrides }
   let allowSourceRead = true
   let allowed = true
   let allowedNativeUse = true

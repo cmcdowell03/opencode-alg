@@ -103,7 +103,7 @@ async function fixture(directory: string) {
   const subscription = () => ({ dispose: async () => {} })
   const detach = await runtime.setup({
     app: { version: "2.3.2" },
-    options: { enabled: true, investigationMode: "read-only", graphLoop: true, readOnlyEvidenceTools: [sourceTool] },
+    options: { enabled: true, ownerAgent: "build", investigationMode: "read-only", graphLoop: true, readOnlyEvidenceTools: [sourceTool] },
     location: { directory, project: { id: projectID } },
     command: { transform(edit: (editor: unknown) => void) {
       edit({ get: () => undefined, add(value: Command) { if (value.name === "alg-report") command = value } })

@@ -67,6 +67,7 @@ async function fixture() {
   const tool = (name: string) => ({ name, schemaHash })
   const options = {
     enabled: true,
+    ownerAgent: "build",
     adapter: {
       endpoint: `http://127.0.0.1:${service.port}/mcp`,
       serverId: "fixture", serverRevision: "1", principalId: "fixture",
@@ -200,8 +201,23 @@ async function fixture() {
     return { call, detach, hooks, get toolInput() { return advertisedInput } }
   }
 
-  return { directory, sessions, histories, attach, counters, serviceCalls, state, catalog, installProcedure, outcomes }
+  return { directory, sessions, histories, options, attach, counters, serviceCalls, state, catalog, installProcedure, outcomes }
 }
+
+test("the orchestrator owns new investigations by default and an explicit Build owner remains exclusive", async () => {
+  const f = await fixture()
+  const root = f.sessions.get(owner)!
+  f.sessions.set("orch-root", { ...root, id: "orch-root", agent: "orchestrator" })
+  f.sessions.set("orch-child", { ...root, id: "orch-child", agent: "orchestrator", parentID: owner })
+  const { ownerAgent: _pinnedOwner, ...unconfigured } = f.options
+  const automatic = await f.attach({ options: unconfigured })
+  expect(await automatic.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ ok: true })
+  expect(await automatic.call("create", {}, "orch-child", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
+  expect(await automatic.call("create")).toMatchObject({ error: "OWNER_REQUIRED" })
+  const pinned = await f.attach()
+  expect(await pinned.call("create")).toMatchObject({ ok: true })
+  expect(await pinned.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
+})
 
 async function ready(f: Awaited<ReturnType<typeof fixture>>, options?: unknown) {
   const host = await f.attach(options ? { options } : {})
@@ -454,7 +470,7 @@ test("procedure-only install checks the exact native winner and both digests", a
   const f = await fixture()
   const options = await f.installProcedure()
   const host = await f.attach({ options: {
-    approvedProcedure: options.approvedProcedure, approvedProcedureSha256: options.approvedProcedureSha256,
+    ownerAgent: options.ownerAgent, approvedProcedure: options.approvedProcedure, approvedProcedureSha256: options.approvedProcedureSha256,
   } })
   expect(await host.call("procedure")).toMatchObject({ ok: true, procedure: { id: skillId, name: "Research Fixture", content: skillBody } })
   const current = f.catalog.skills[0]!

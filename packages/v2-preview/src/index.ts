@@ -52,7 +52,7 @@ const configSchema = z.object({
   readOnlyEvidenceTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
   readOnlyReviewResidualTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16).default([]),
-  ownerAgent: agentId.default("build"),
+  ownerAgent: agentId.default("orchestrator"),
   checkerAgent: agentId.default("alg-investigation-checker"),
   adapter: InvestigationAdapterSchema.optional(),
   approvedJob: InvestigationWorkInputSchema.optional(),

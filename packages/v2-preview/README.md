@@ -33,7 +33,7 @@ generated `package.json`. This configuration enables diagnostics:
 }
 ```
 
-Open a session in that location and call `alg_investigation` with
+Open a top-level session as `orchestrator` in that location and call `alg_investigation` with
 `{"action":"diagnostics"}`. Compare its `runtimeSha256` with the build receipt.
 The default job-backed mode additionally requires `enabled: true`, one
 configured `approvedJob`, a matching qualified loopback MCP `adapter` and a
@@ -41,6 +41,24 @@ restricted checker agent. The [fixture configuration](acceptance/host.ts) and
 [synthetic service](acceptance/service.ts) provide a working local example.
 The connector profile limits authority to the configured operation, budget,
 project and principal.
+
+ALG defaults to the OpenCode agent ID `orchestrator` as its investigation
+owner. Register it as a primary agent in the V2 host if your installation
+does not already provide it. OpenCode's `default_agent` controls which agent
+a new session starts with. ALG's `ownerAgent` option controls which agent
+may operate the investigation in a top-level session. Child sessions retain
+their separate worker and checker permissions.
+
+Headless clients using `session.create` should pass the selected agent ID
+explicitly. On OpenCode 2.3.2, creating a session without an agent can leave
+its owner identity unset even with a configured `default_agent`. ALG requires
+the recorded session agent to match before accepting investigation writes.
+
+For a Build-led installation or to resume an existing Build-owned investigation
+after upgrading from preview.18, set `"ownerAgent": "build"` in the plugin
+options. An explicit owner always takes precedence. For an Orchestrator-led
+installation, remove any old explicit Build override or change it to
+`"orchestrator"`. Restart the host after updating the bundle or configuration.
 
 ## Investigate existing records
 
@@ -52,7 +70,6 @@ these plugin options select a source reader already registered in OpenCode.
 {
   "enabled": true,
   "investigationMode": "read-only",
-  "ownerAgent": "build",
   "readOnlyEvidenceTools": ["sources_discovery_read"]
 }
 ```

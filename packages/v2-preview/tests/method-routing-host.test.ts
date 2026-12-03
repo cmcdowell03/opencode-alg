@@ -55,7 +55,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   }
   const detach = await runtime.setup({
     app: { version: "2.3.2" },
-    options: { enabled: true, investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
+    options: { enabled: true, ownerAgent: "build", investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
       readOnlyEvidenceTools: [readTool], methodLearning: true, ...overrides },
     location: { directory, project: { id: projectID } },
     session: {
