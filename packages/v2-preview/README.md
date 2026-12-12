@@ -978,8 +978,9 @@ when the test applies, any correction for multiple comparisons and what
 conclusion the experiment supports. ALG supplies no ranking or verdict.
 The existing 4,096-character projection cap includes these statistics.
 
-With an approved `readOnlyScreen` and the graph loop off, preview.24 shows
-the current decision revision in the owner's tool schema. To save a research
+With an approved `readOnlyScreen` and the graph loop off, the default path shows
+the current decision revision in the owner's tool schema. Paired screens with
+`nativeChecker` use the evidence index described below. To save a research
 question, call `set_next_measurement` with that `expected_decision_revision`
 and a `next_action`. Revision zero allows the first question and investigation
 to be published together. A successful receipt includes the recorded action
@@ -1045,6 +1046,25 @@ evidence digest before restoring the data. It omits the original instruction
 on recovery. A missing child or a second, failed or inconsistent notice
 cannot supply a verified correction. This mode handles one checker per
 active evidence window. It does not merge competing investigations.
+
+### Keep the paired owner context stable
+
+Starting in preview.26, the paired native path keeps the revision out of
+the tool schema. Use zero before opening, then use `decision_revision`
+from the current ALG evidence index. The index is a request-local hint.
+The ledger checks the expected revision on every write. On a conflict or
+an uncertain acknowledgement, read `status` before deciding what to do.
+
+The first complete grouped counts follow the tool results when the
+investigation is still unopened. A verified correction stays attached to
+the native notice. ALG rechecks the procedure and source permissions on
+each request. It keeps the durable owner brief and the compaction journal.
+
+Open the investigation before calling `record_finding`. A finding can
+describe missing evidence. The tool adds source and finding selectors
+when it observes records to address. Page citations alone do not qualify
+as report receipts. `render_report` becomes available with a receipt-bound
+decision, subject to the usual evidence and approval checks.
 
 ### Isolated retention check
 
@@ -1117,6 +1137,8 @@ The grader reconstructs the handoff separately from the checker transcript
 and compares it to the evidence on the actual checkpoint requests. Check
 `handoff.handoffVerified` on the ALG arm alongside the answer, grouped
 counts, checker coverage and decision readback.
+The [preview.26 context comparison](evidence/context-preview26.md)
+separates repeated request content from provider-reported cached tokens.
 
 Preview.22 matches the digest of the exact count block on the answer-producing
 request against an independent calculation. Missing or duplicate blocks,
