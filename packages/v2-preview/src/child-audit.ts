@@ -51,6 +51,8 @@ export const childAuditConfigSchema = z.strictObject({
   // attest which owner selection they read, even for a newly created child.
   scope: z.enum(["selected-cohort", "whole-source"]).default("selected-cohort"),
   maxRows: z.number().int().min(1).max(maxRows).default(24),
+  // Opt in explicitly. Omitted must preserve v1 sourceProof bytes for existing readers.
+  response: z.literal("references").optional(),
   mapping: mappingSchema.prefault({}),
 })
 
@@ -87,7 +89,7 @@ function onlyKeys(value: Record<string, unknown>, keys: string[]) {
 }
 
 // Detect duplicate decoded names before JSON.parse and bound nesting before walking it.
-function parseObject(text: string) {
+export function parseEvidenceObject(text: string) {
   if (text.length > maxTextBytes || Buffer.byteLength(text) > maxTextBytes) invalid()
   const containers: (Set<string> | null)[] = []
   const enter = (keys: Set<string> | null) => {
@@ -107,6 +109,23 @@ function parseObject(text: string) {
     onError: invalid,
   }, { disallowComments: true, allowTrailingComma: false })
   return record(JSON.parse(text))
+}
+
+type EvidenceReference = { source: string; evidenceRef: string; totalRows: number }
+const handoffSchema = z.strictObject({ sources: z.array(z.strictObject({
+  source: token, evidenceRef: token, totalRows: z.number().int().min(0).max(maxRows),
+})).min(1).max(8) })
+
+/** Compare with complete tool reads from this child only. A reference never supplies the rows. */
+export function matchesEvidenceHandoff(text: string, observed: EvidenceReference[]): boolean {
+  try {
+    if (text.length > 8192 || observed.length < 1 || observed.length > 8) return false
+    const { sources } = handoffSchema.parse(parseEvidenceObject(text))
+    return sources.length === observed.length && distinct(sources.map(s => s.source)) &&
+      distinct(sources.map(s => s.evidenceRef)) && distinct(observed.map(s => s.source)) &&
+      sources.every(s => observed.some(o => s.source === o.source && s.evidenceRef === o.evidenceRef &&
+        Object.is(s.totalRows, o.totalRows)))
+  } catch { return false }
 }
 
 function digest(value: unknown) {
@@ -140,7 +159,7 @@ function readLookup(call: ToolCall, config: Config, expectedCoverage: z.output<t
 
   const output = call.state.content[0]
   if (call.state.content.length !== 1 || output?.type !== "text") invalid()
-  const result = parseObject(output.text)
+  const result = parseEvidenceObject(output.text)
   onlyKeys(result, ["status", "op", "queryId", m.pagesKey])
   const pages = result[m.pagesKey]
   if (result.status !== "ok" || result.op !== "lookup" || !Array.isArray(pages) || pages.length !== 1) invalid()
@@ -179,7 +198,9 @@ function finished(session: Session, through: number): session is Session & { tim
     typeof idle === "number" && Number.isSafeInteger(idle) && created <= busy && busy <= idle && idle <= through
 }
 
-function readTranscript(history: DeliveryHistory, child: Session & { time: { busy: number; idle: number } }, config: Config, through: number) {
+type AuditRole = Pick<Config, "agent" | "tool">
+
+function readTranscript(history: DeliveryHistory, child: Session & { time: { busy: number; idle: number } }, config: AuditRole, through: number) {
   if (history.length > 64) invalid()
   const prompt = history[0]
   const last = history.at(-1)
@@ -192,7 +213,7 @@ function readTranscript(history: DeliveryHistory, child: Session & { time: { bus
   const ids = new Set<string>()
   let previous = child.time.created
   let parts = 0
-  let lookup: { message: Assistant; call: ToolCall; completedAt: number } | undefined
+  const lookups: { message: Assistant; call: ToolCall; completedAt: number }[] = []
   for (const message of history) {
     if (!token.safeParse(message.id).success || ids.has(message.id) ||
         !timestamp.safeParse(message.time.created).success || message.time.created < previous ||
@@ -212,17 +233,49 @@ function readTranscript(history: DeliveryHistory, child: Session & { time: { bus
       if (message === answer || !token.safeParse(part.id).success || ids.has(part.id)) invalid()
       ids.add(part.id)
       if (part.name !== config.tool) continue
-      if (lookup) invalid()
       const created = timestamp.parse(part.time.created)
       const ran = timestamp.parse(part.time.ran)
       const completed = timestamp.parse(part.time.completed)
       if (created < message.time.created || ran < created || completed < ran || completed > completedAt) invalid()
-      lookup = { message, call: part, completedAt: completed }
+      lookups.push({ message, call: part, completedAt: completed })
     }
   }
   const text = answer.content.filter(part => part.type === "text")
-  if (!lookup || text.length !== 1 || !text[0]) invalid()
-  return { prompt, idle, answer, text: text[0].text, ...lookup }
+  if (!lookups.length || text.length !== 1 || !text[0]) invalid()
+  return { prompt, idle, answer, text: text[0].text, lookups }
+}
+
+/** A notice locates a finished child. Nothing in its text establishes evidence. */
+export async function verifiedChildTurn(ctx: Context, owner: Session, config: AuditRole, locator: Notice) {
+  const notice = noticeSchema.parse(locator)
+  if (!owner.agent || owner.agent === config.agent || notice.childId === owner.id) invalid()
+  const directory = await canonicalDirectory(ctx.location.directory)
+  const host = new InvestigationHost(ctx, directory, owner.agent, config.agent)
+  await host.owner({ sessionID: owner.id, agent: owner.agent })
+  async function getChild() {
+    const child = await ctx.session.get({ sessionID: notice.childId as Session["id"] })
+    if (child.id !== notice.childId || child.parentID !== owner.id || child.agent !== config.agent ||
+        !finished(child, notice.noticeTime) || !await host.matchesLocation(child)) invalid()
+    return child
+  }
+  const child = await getChild()
+  const history = await ctx.session.context({ sessionID: child.id })
+  const transcript = readTranscript(history, child, config, notice.noticeTime)
+  const agent = child.agent!
+  const role = await ctx.agent.get({ agentID: agent, location: { directory: ctx.location.directory } })
+  if (role.data.id !== agent || role.data.mode !== "subagent" || Reflect.get(role.location, "workspaceID") !== undefined ||
+      await canonicalDirectory(role.location.directory) !== directory) invalid()
+  for (const [action, resource] of [[config.tool, "*"], ["tool.use", config.tool]] as const) {
+    const roleRule = matchingRule(role.data.permissions, action, resource)
+    const override = matchingRule(child.permissions, action, resource)
+    if (!exactGrant(roleRule, action, resource) || (override && !exactGrant(override, action, resource))) invalid()
+    await ctx.permission.assert({ sessionID: child.id, agent, action, resources: [resource] })
+  }
+  const current = await getChild()
+  if (current.time.created !== child.time.created || current.time.busy !== child.time.busy ||
+      current.time.idle !== child.time.idle || JSON.stringify(current.permissions) !== JSON.stringify(child.permissions) ||
+      JSON.stringify(current.metadata) !== JSON.stringify(child.metadata)) invalid()
+  return { directory, child, history, ...transcript }
 }
 
 export type ChildAuditProof = {
@@ -260,42 +313,26 @@ export function createChildEvidenceReader(ctx: Context, input: ChildAuditConfig,
           page.evidence.agent !== ownerAgent || notice.childId === owner.id) return
       const { reference, rowsSha256, rowCount, messageId, callId } = page.evidence
       const coverage = coverageSchema.parse({ taskId: checkpoint.task.id, messageId, callId, reference, rowsSha256, rowCount })
-      const directory = await canonicalDirectory(ctx.location.directory)
-      const host = new InvestigationHost(ctx, directory, ownerAgent!, config.agent)
-      await host.owner({ sessionID: owner.id, agent: ownerAgent! })
-
-      async function getChild() {
-        const child = await ctx.session.get({ sessionID: notice.childId as Session["id"] })
-        if (child.id !== notice.childId || child.parentID !== owner.id || child.agent !== config.agent ||
-            !finished(child, notice.noticeTime) || !await host.matchesLocation(child)) invalid()
-        return child
-      }
-      const child = await getChild()
-      const transcript = readTranscript(await ctx.session.context({ sessionID: child.id }), child, config, notice.noticeTime)
+      const turn = await verifiedChildTurn(ctx, owner, config, notice)
+      if (turn.lookups.length !== 1) return
+      const { directory, child } = turn
+      const transcript = { ...turn, ...turn.lookups[0]! }
       const lookup = readLookup(transcript.call, config, coverage)
       if (lookup.reference === reference || (!lookup.coverage && config.scope === "selected-cohort") ||
           (!lookup.coverage && (page.completedAt === undefined || child.time.created <= page.completedAt)) ||
           (page.completedAt !== undefined && transcript.completedAt <= page.completedAt)) return
 
       const { answerRowsKey, answerReferenceKey } = config.mapping
-      const answer = parseObject(transcript.text)
-      onlyKeys(answer, [answerReferenceKey, answerRowsKey])
-      const report = normalizedRows(answer[answerRowsKey], lookup.limit)
-      if (answer[answerReferenceKey] !== lookup.reference || JSON.stringify(report.encoded) !== JSON.stringify(lookup.encoded)) return
-
-      const agent = child.agent!
-      const role = await ctx.agent.get({ agentID: agent, location: { directory: ctx.location.directory } })
-      if (role.data.id !== agent || role.data.mode !== "subagent" || Reflect.get(role.location, "workspaceID") !== undefined ||
-          await canonicalDirectory(role.location.directory) !== directory) return
-      for (const [action, resource] of [[config.tool, "*"], ["tool.use", config.tool]] as const) {
-        const roleRule = matchingRule(role.data.permissions, action, resource)
-        const override = matchingRule(child.permissions, action, resource)
-        if (!exactGrant(roleRule, action, resource) || (override && !exactGrant(override, action, resource))) return
-        await ctx.permission.assert({ sessionID: child.id, agent, action, resources: [resource] })
+      if (config.response === "references") {
+        if (!matchesEvidenceHandoff(transcript.text, [
+          { source: config.source, evidenceRef: lookup.reference, totalRows: lookup.rows.length },
+        ])) return
+      } else {
+        const answer = parseEvidenceObject(transcript.text)
+        onlyKeys(answer, [answerReferenceKey, answerRowsKey])
+        const report = normalizedRows(answer[answerRowsKey], lookup.limit)
+        if (answer[answerReferenceKey] !== lookup.reference || JSON.stringify(report.encoded) !== JSON.stringify(lookup.encoded)) return
       }
-      const current = await getChild()
-      if (current.time.created !== child.time.created || current.time.busy !== child.time.busy ||
-          current.time.idle !== child.time.idle || JSON.stringify(current.permissions) !== JSON.stringify(child.permissions)) return
 
       const proof: ChildAuditProof = {
         sourceMessageId: transcript.message.id,

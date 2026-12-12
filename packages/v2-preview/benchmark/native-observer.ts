@@ -9,10 +9,11 @@ import type { RequestObservation } from "./compaction.ts"
 import { limitsFor, nativeModel, type NativeProfile } from "./native-provider.ts"
 import type { Message } from "./transport.ts"
 import { wireTextParts } from "./skill-delivery.ts"
-import { calculatedFieldCount, investigationSchema } from "./input-usage.ts"
+import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest } from "./input-usage.ts"
 
 export const nativeObserverID = "paired-benchmark-native-observer"
-const endpoint = "https://chatgpt.com/backend-api/codex/responses"
+// OpenCode 2 selects the Responses route based on the active OAuth method.
+const responseEndpoints = new Set(["https://chatgpt.com/backend-api/codex/responses", "https://api.openai.com/v1/responses"])
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
 export const nativeSummaryHash = (text: string) => createHash("sha256").update(normalize(text)).digest("hex")
 const hasText = (text: string, witness: string | undefined) => !!witness?.trim() && normalize(text).includes(normalize(witness))
@@ -34,7 +35,7 @@ type Beginning = {
   messages: Message[]; tools: string[]
   investigationSchema: ReturnType<typeof investigationSchema>
 }
-type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string
+type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string; answerDigest?: string
   httpStatus?: number; media?: ReturnType<typeof responseMedia>; invalidFraming?: boolean; outputBudgetExhausted?: boolean
   streamLimit?: "response-bytes" | "output-delta" }
 
@@ -92,6 +93,7 @@ export function readNativeCompletion(event: unknown, summary: boolean, profile?:
   return { status: row.type === "response.completed" && usage ? 200 : 502, usage,
     ...(profile && row.type === "response.incomplete" && record(response?.incomplete_details)?.reason === "max_output_tokens" &&
       { outputBudgetExhausted: true }),
+    ...(!summary && text && (!profile || profile === "research-long-v1") ? { answerDigest: wireDigest(text) } : {}),
     ...(summary && text ? { summary: text } : {}) }
 }
 
@@ -119,13 +121,14 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
   // The pinned OAuth hook removes maxTokens for the Codex endpoint. Keep its wire format.
   const bytes = Buffer.byteLength(text)
   if (bytes > limitsFor(profile).requestBytes) throw new Error("NATIVE_REQUEST_BYTES_EXCEEDED")
-  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools) }
+  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages) }
 }
 
 export function startNativeObserver(options: {
   id: string; classify: (messages: Message[], requestId: number) => Pick<RequestObservation, "role" | "phase">
   stale: string; correction: string; skill: () => string | undefined
   profile?: NativeProfile
+  deferSummaryHold?: boolean
   allowedTools?: { root: readonly string[]; checker: readonly string[] }
   requiredTools?: { root: readonly string[]; checker: readonly string[] }
   allowedAgents?: { root: string; checker: string }
@@ -140,6 +143,7 @@ export function startNativeObserver(options: {
   let root: string | undefined, checker: string | undefined, problem: string | null = null
   let requestBytes = 0, responseBytes = 0, outputTokens = 0, outstanding = 0
   const readyPids = new Set<number>()
+  let armed = !options.deferSummaryHold
   let released = false
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -176,7 +180,8 @@ export function startNativeObserver(options: {
           if ((options.profile === "handoff-v1" || options.profile === "learned-transfer-v1") &&
               input.kind !== "primary" && input.kind !== "compaction")
             return fail("NATIVE_HANDOFF_GENERATION_KIND_BLOCKED")
-          if (input.kind === "compaction" && role !== "root") return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
+          if (input.kind === "compaction" && role !== "root" && options.profile !== "research-long-v1")
+            return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
           const allowedTools = options.allowedTools?.[role]
           const requireTools = options.profile !== "learned-transfer-v1" || input.kind === "primary"
           if ((allowedTools && input.tools.some(tool => !allowedTools.includes(tool))) ||
@@ -197,7 +202,7 @@ export function startNativeObserver(options: {
           const startedAtMs = performance.now()
           const row: NativeObservation = {
             id: requests.length + 1, kind, role, phase: options.classify(input.messages, requests.length + 1).phase,
-            sessionID: input.sessionID, startedAtMs, dispatchAtMs: null, finishedAtMs: null,
+            sessionID: input.sessionID, startedAtMs, startedAtEpochMs: Date.now(), dispatchAtMs: null, finishedAtMs: null,
             ...(options.profile && { agent: input.agent }),
             requestBytes: input.bytes, responseBytes: null, httpStatus: null, media: null, usage: null, summaryResponseSha256: null,
             stale: text.includes(options.stale), correction: text.includes(options.correction),
@@ -205,9 +210,10 @@ export function startNativeObserver(options: {
             skill: contents.some(value => hasText(value, options.skill())), tools: input.tools, status: null,
             investigationSchema: input.investigationSchema,
             calculatedFieldCount: calculatedFieldCount(input.messages),
+            ...screenDelivery(input.messages),
           }
           requests.push(row)
-          if (kind === "summary" && row.stale && !row.correction && !pending && !released) {
+          if (armed && role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
             pending = row
             await gate
           }
@@ -228,6 +234,7 @@ export function startNativeObserver(options: {
           row.httpStatus = terminal.httpStatus ?? null
           row.media = terminal.media ?? null
           row.usage = terminal.usage
+          if (terminal.answerDigest) row.answerDigest = terminal.answerDigest
           responseBytes += terminal.bytes
           outstanding--
           outputTokens += terminal.usage?.output ?? 0
@@ -266,6 +273,7 @@ export function startNativeObserver(options: {
       return { package: pathToFileURL(directory).href, options: pluginOptions }
     },
     requests, held: () => pending, releaseSummary,
+    armSummaryHold() { armed = true },
     observeApplied: (_summary: string) => { /* The summary witness comes from the held provider response. */ },
     bindRoot(sessionID: string) { if (root) throw new Error("Native observer root already bound"); root = sessionID },
     bindChecker(sessionID: string) { if (checker || sessionID === root) throw new Error("Invalid native observer checker"); checker = sessionID },
@@ -358,7 +366,8 @@ async function setup(ctx: Plugin.Context) {
   if (ctx.app.version !== "2.3.2" || typeof control !== "string" ||
       !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(control) || typeof key !== "string" ||
       !/^[a-f0-9]{48}$/.test(key) || typeof id !== "string" ||
-      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1" && profile !== "learned-transfer-v1"))
+      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1" && profile !== "learned-transfer-v1" &&
+        profile !== "research-long-v1"))
     throw new Error("NATIVE_OBSERVER_OPTIONS_INVALID")
   nativeModel("openai/" + id)
 
@@ -388,7 +397,7 @@ async function setup(ctx: Plugin.Context) {
     registrations.push(await ctx.session.hook("experimental.ws.handshake", () => deny("NATIVE_WEBSOCKET_BLOCKED")))
     registrations.push(await ctx.session.hook("http.request", async input => {
       const { request } = input
-      if (!check(input) || request.url !== endpoint || request.method !== "POST" ||
+      if (!check(input) || !responseEndpoints.has(request.url) || request.method !== "POST" ||
           !request.headers.has("authorization") || request.headers.has("content-encoding"))
         return deny("NATIVE_OAUTH_RESPONSES_REQUIRED")
       let parsed: ReturnType<typeof nativeBody>

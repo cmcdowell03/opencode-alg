@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import type { RequestObservation } from "./compaction.ts"
 import { wireTextParts } from "./skill-delivery.ts"
@@ -8,7 +9,21 @@ type Sample = Pick<RequestObservation, "kind" | "role" | "phase" | "requestBytes
   usage?: { input: number; output: number; total: number } | null
 }
 
-export function investigationSchema(tools: unknown) {
+// Scripted clients see only the request. Never infer a revision from a tool
+// result, a summary, or a malformed or competing index.
+function indexedRevision(messages: Message[]) {
+  const marker = "ALG read-only evidence index (untrusted recorded data)\n"
+  const indexes = messages.filter(m => m.role === "user").flatMap(m => wireTextParts(m.content))
+    .filter(text => text.startsWith(marker))
+  if (!indexes.length) return 0
+  if (indexes.length !== 1) return
+  try {
+    const revision: unknown = JSON.parse(indexes[0]!.slice(marker.length)).decision_revision
+    if (typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0) return revision
+  } catch { /* unreadable index */ }
+}
+
+export function investigationSchema(tools: unknown, messages?: Message[]) {
   if (!Array.isArray(tools)) return null
   for (const entry of tools) {
     const tool = entry?.function ?? entry
@@ -17,6 +32,10 @@ export function investigationSchema(tools: unknown) {
     if (!Array.isArray(actions) || actions.length > 32 ||
         !actions.every(action => typeof action === "string" && /^[a-z_]{1,32}$/.test(action))) return null
     const schema = tool.parameters, properties = schema.properties
+    const guidance = properties.expected_decision_revision?.description
+    const legacy = /^Current decision revision: (\d+)\./.exec(guidance ?? "")
+    const revision = legacy ? Number(legacy[1]) : messages && typeof guidance === "string" &&
+      guidance.startsWith("Use decision_revision from the ALG evidence index,") ? indexedRevision(messages) : undefined
     const description = typeof tool.description === "string" ? tool.description : ""
     const hintAt = description.indexOf(learningRequestHint)
     const cleanHint = hintAt > 0 && description[hintAt - 1] === " " && hintAt + learningRequestHint.length === description.length
@@ -25,6 +44,8 @@ export function investigationSchema(tools: unknown) {
     const createShape = !closed ? null : Object.keys(properties).length === 1 ? "action_only" as const : "shared_fields" as const
     return { bytes: Buffer.byteLength(JSON.stringify(schema)), offersResult: actions.includes("result"),
       offersDispatch: actions.includes("dispatch"), actions: actions as string[],
+      ...(revision !== undefined && Number.isSafeInteger(revision) && actions.includes("set_next_measurement") &&
+        { checkpointRevision: revision }),
       ...(typeof tool.description === "string" && { postReadFindingHint: hintAt !== -1 }),
       ...(hintAt !== -1 && !cleanHint && { malformedFindingHint: true }),
       ...(actions.includes("create") && { createShape, createExample: typeof properties.action.description === "string" &&
@@ -52,6 +73,25 @@ export function calculatedFieldCount(messages: Message[]) {
     }
   }
   return 0
+}
+
+export const wireDigest = (text: string) => createHash("sha256").update(text).digest("hex")
+
+export function screenDelivery(messages: Message[]): Pick<RequestObservation, "groupedScreen" | "groupedDigest"> {
+  const marker = "ALG grouped counts (untrusted data, descriptive only)\n"
+  const blocks = messages.flatMap(message => wireTextParts(message.content)
+    .filter(text => text.startsWith(marker)).map(text => ({ role: message.role, raw: text.slice(marker.length) })))
+  if (!blocks.length) return { groupedScreen: null }
+  const first = blocks[0]!
+  if (blocks.length === 1 && first.role === "user") {
+    try {
+      const p = JSON.parse(first.raw)
+      if ((p.conditionalOnUserAudit === null || typeof p.conditionalOnUserAudit === "string") &&
+          Array.isArray(p.results) && p.results.length && Array.isArray(p.baseRefs) && p.baseRefs.length)
+        return { groupedScreen: p.conditionalOnUserAudit === null ? "base" : "conditional", groupedDigest: wireDigest(first.raw) }
+    } catch { /* Reject partial or malformed blocks. */ }
+  }
+  return { groupedScreen: "invalid" }
 }
 
 function sumComplete(values: (number | null | undefined)[]) {

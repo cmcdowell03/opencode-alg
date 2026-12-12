@@ -74,6 +74,11 @@ type NextMeasurement = {
 
 const MAX_PROJECTION_BYTES = 3072
 const MAX_DECISION_BYTES = 1024
+
+export function assertNextMeasurement(action: string) {
+  if (typeof action !== "string" || !action.trim() || Buffer.byteLength(JSON.stringify(action)) > MAX_DECISION_BYTES)
+    throw new Error("next measurement exceeds the 1024-byte JSON budget or is empty")
+}
 const MAX_CHECKER_ROWS = 16
 const PRODUCER = "v2-owner"
 
@@ -92,6 +97,16 @@ const guidance: Record<InvestigationStatus, string> = {
 
 function identity(prefix: string, ...parts: string[]): string {
   return prefix + createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 48)
+}
+
+function investigationId(ctx: V2InvestigationSession, owner: string, readOnly: boolean) {
+  return identity(readOnly ? "alg-v2-ro-" : "alg-v2-inv-", ctx.projectID, owner)
+}
+
+/** An upgrade must never let the first caller claim a pre-binding investigation. */
+export function hasInvestigationHistory(ctx: V2InvestigationSession) {
+  return [false, true].some(readOnly => existsSync(runContainedPath(ctx.directory,
+    investigationId(ctx, ctx.sessionID, readOnly), "investigation", "head.json")))
 }
 
 function unresolved(status: InvestigationStatus | undefined): boolean {
@@ -212,7 +227,7 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
       owner_id: owner,
       // Keep the historical job-backed identity untouched. A configuration change
       // can never reinterpret its reservations, manifests, or checker grants.
-      run_id: identity(readOnly ? "alg-v2-ro-" : "alg-v2-inv-", ctx.projectID, owner),
+      run_id: investigationId(ctx, owner, readOnly),
     }
     if (jobContext && (!investigationPortIsQualified(jobContext.port, result) ||
         jobContext.port.capabilities.project_id !== ctx.projectID)) {
@@ -403,6 +418,19 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
       })
     },
 
+    /** Source-free only. No receipt, finding or grant can be imported into a new ledger. */
+    openQuestion(ctx: V2InvestigationSession, input: NextMeasurement, approval: ProcedurePin): V2InvestigationView {
+      if (!readOnly || input.refutation) throw new Error("READ_ONLY_ACTION_UNAVAILABLE")
+      if (input.expected_decision_revision !== 0) throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
+      assertNextMeasurement(input.next_action)
+      const ledger = InvestigationStore.createWithCheckpoint(scope(ctx), {
+        next_action: input.next_action,
+        scope: { v2_decision_revision: 1, v2_decision_procedure: procedurePinSchema.parse(approval) },
+      })
+      if (!ledger) throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
+      return view(ledger)
+    },
+
     setNextMeasurement(
       ctx: V2InvestigationSession,
       input: NextMeasurement,
@@ -416,9 +444,7 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
           throw new Error(readOnly ? "STALE_INVESTIGATION_DECISION_REVISION" : "stale investigation decision revision")
         }
         const action = input.next_action
-        if (typeof action !== "string" || !action.trim() || Buffer.byteLength(JSON.stringify(action)) > MAX_DECISION_BYTES) {
-          throw new Error("next measurement exceeds the 1024-byte JSON budget or is empty")
-        }
+        assertNextMeasurement(action)
         if (revision === Number.MAX_SAFE_INTEGER) throw new Error("investigation decision revision exhausted")
         const patch: Partial<typeof ledger.checkpoint> = {}
         if (input.refutation !== undefined) {

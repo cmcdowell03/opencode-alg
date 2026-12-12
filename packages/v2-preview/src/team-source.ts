@@ -47,15 +47,17 @@ export async function readCommittedSource(root: string, path: string, digest: st
   return { commit, blob, sha256: digest, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }
 }
 
+export const TEAM_TOOL = "alg_team_source"
+
 export function registerTeamSources(ctx: Plugin.Context, host: InvestigationHost, registryDigest: string) {
   return ctx.tool.transform(editor => {
-    if (editor.get("alg_team_source")) throw new Error("V2_PREVIEW_TOOL_COLLISION")
+    if (editor.get(TEAM_TOOL)) throw new Error("V2_PREVIEW_TOOL_COLLISION")
     editor.add({
-      name: "alg_team_source",
+      name: TEAM_TOOL,
       description: "List the operation's pinned team references, or read one exact committed document with its source citation.",
       input: { type: "object", properties: { operation: { type: "string" }, source: { type: "string" } },
         required: ["operation"], additionalProperties: false },
-      options: { permission: "alg_team_source", codemode: false },
+      options: { permission: TEAM_TOOL, codemode: false },
       async execute(raw, call) {
         try {
           const args = input.parse(raw)

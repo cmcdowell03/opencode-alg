@@ -73,6 +73,10 @@ test("request-level delivery must follow a verified owner read with matching byt
     return observeLearningDelivery(transcript, [requestRow], new Map([[requestRow.id, [message]]]), reads, "bundle", 98)
   }
   const measured = observe(output)
+  // A stale process time origin can place an actual post-read request before its source.
+  expect(observeLearningDelivery(sourceOnly, [{ ...next, startedAtEpochMs: 100 }],
+    new Map([[next.id, [output]]]), [support], "bundle", 20)).toEqual(measured)
+  expect(observe(output, { ...next, startedAtEpochMs: 97 }).wireRequests).toBe(0)
   expect(measured).toMatchObject({receipts: 0, wireRequests: 1, firstRequestId: 2, requestOffers: [{requestId: 2, readCallId: read.callId}]})
   expect(verifiedLearningDelivery(measured)).toBe(true)
   expect(verifiedLearningDelivery({...measured, requestOffers: [{requestId: 1, readCallId: null}, ...measured.requestOffers]})).toBe(false)

@@ -58,7 +58,7 @@ async function fixture() {
   const dispose = await runtime.setup({
     app: { version: HOST_VERSION },
     location: { directory, project: { id: session.projectID } },
-    options: { approvedProcedure: approvalPath, approvedProcedureSha256: sha256(approval) },
+    options: { ownerAgent: owner, approvedProcedure: approvalPath, approvedProcedureSha256: sha256(approval) },
     skill: { async list() {
       return { location: { directory }, data: [{ ...procedure, path: skillFile }] }
     } },

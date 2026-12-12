@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionHooks } from "@opencode/plugin/promise/session"
 import observerPlugin, { nativeSummaryHash, startNativeObserver } from "./native-observer.ts"
-import { accessOnlyCredential, nativeLimits, nativeModel, nativeProviderConfig } from "./native-provider.ts"
+import { accessOnlyCredential, nativeLimits, nativeModel, nativeProviderConfig, parseNativeAuthImport } from "./native-provider.ts"
 
 const model = nativeModel("openai/gpt-6-luna")
 const modelRef = model as SessionHooks["http.request"]["model"]
@@ -26,8 +26,26 @@ test("stages a fresh OpenAI access credential without carrying a refresh token o
   expect(nativeProviderConfig(16384, model.id).openai.settings).not.toHaveProperty("baseURL")
 })
 
-async function fixture() {
+test("stdin OAuth import keeps only the active OpenAI row and required fields", () => {
+  const row = { id: "cred_fixture", integrationID: "openai", active: true, label: "discard-label", extra: "discard",
+    value: { type: "oauth", methodID: "chatgpt", access: "fixture-access", expires: 1_000_000,
+      refresh: "discard-refresh", accountId: "discard-account",
+      metadata: { clientID: "fixture-client", scopes: ["openid", "profile"], extra: "discard-metadata" } } }
+  expect(parseNativeAuthImport(JSON.stringify([{ ...row, integrationID: "other" }, { ...row, active: false }, row]), 0))
+    .toEqual({ id: row.id, integrationID: "openai", active: true, label: "OpenAI",
+      value: { type: "oauth", methodID: "chatgpt", access: "fixture-access", expires: 1_000_000, refresh: "",
+        metadata: { clientID: "fixture-client", scopes: ["openid", "profile"] } } })
+  for (const input of ["malformed-json fixture-secret", JSON.stringify([row, row]),
+    JSON.stringify([{ ...row, active: false }]), JSON.stringify([{ ...row, value: { ...row.value, methodID: "" } }]),
+    JSON.stringify([{ ...row, value: { ...row.value, metadata: { clientID: "fixture-client" } } }])]) {
+    expect(() => parseNativeAuthImport(input, 0)).toThrow(/^Expected one active OpenAI OAuth credential with import metadata$/)
+  }
+  expect(() => parseNativeAuthImport(JSON.stringify([row]), 100_000)).toThrow("too close to expiry")
+})
+
+async function fixture(profile?: "research-long-v1", deferSummaryHold = false) {
   const observer = startNativeObserver({
+    profile, deferSummaryHold,
     id: model.id, classify: messages => ({
       phase: messages.some(message => String(message.content).includes("revise")) ? "revision" : null, role: "other",
     }), stale: "stale-evidence", correction: "corrected-evidence", skill: () => "skill payload",
@@ -42,10 +60,11 @@ async function fixture() {
   } as unknown as Plugin.Context)
   observer.bindRoot("root")
   observer.bindChecker("checker")
-  const request = (kind: "primary" | "compaction", text: string, sessionID = "root") => {
+  const request = (kind: "primary" | "compaction", text: string, sessionID = "root",
+    url = "https://chatgpt.com/backend-api/codex/responses") => {
     const input = {
       sessionID, model: modelRef, kind,
-      request: new Request("https://chatgpt.com/backend-api/codex/responses", {
+      request: new Request(url, {
         method: "POST", headers: { authorization: "Bearer test-only" },
         body: JSON.stringify({ model: model.id, stream: true, input: [{ role: "user", content: [{ type: "input_text", text }] }] }),
       }),
@@ -69,6 +88,51 @@ async function fixture() {
   }
   return { observer, hooks, request, response, async stop() { await cleanup?.(); observer.stop() } }
 }
+
+test("the alternate native Responses route requires an exact match", async () => {
+  const f = await fixture()
+  try {
+    const url = "https://api.openai.com/v1/responses"
+    const allowed = f.request("primary", "first", "root", url)
+    await allowed.admission
+    await f.response(allowed.input, "result")
+    expect(f.observer.requests[0]?.status).toBe(200)
+    await expect(f.request("primary", "second", "root", url + "?unexpected=yes").admission).rejects.toThrow()
+    expect(f.observer.failure()).toBe("NATIVE_OAUTH_RESPONSES_REQUIRED")
+    expect(f.observer.requests).toHaveLength(1)
+  } finally { await f.stop() }
+})
+
+test("long research counts the bound checker's own summary without using it as the root race", async () => {
+  const f = await fixture("research-long-v1")
+  try {
+    const child = f.request("compaction", "stale-evidence", "checker")
+    await child.admission
+    await f.response(child.input, "checker summary")
+    expect(f.observer.held()).toBeUndefined()
+    expect(f.observer.requests[0]).toMatchObject({ kind: "summary", role: "checker", status: 200 })
+    expect(f.observer.usage()).toBe(65)
+    await expect(f.request("compaction", "stale-evidence", "unknown").admission).rejects.toThrow()
+    expect(f.observer.failure()).toBe("NATIVE_UNBOUND_SESSION")
+  } finally { await f.stop() }
+})
+
+test("early root compaction cannot block the checkpoint before the pressure test starts", async () => {
+  const f = await fixture("research-long-v1", true)
+  try {
+    const early = f.request("compaction", "stale-evidence")
+    await early.admission
+    await f.response(early.input, "pre-checkpoint summary")
+    expect(f.observer.held()).toBeUndefined()
+    f.observer.armSummaryHold()
+    const pressure = f.request("compaction", "stale-evidence")
+    await admissionReady(() => f.observer.held())
+    expect(f.observer.held()?.id).toBe(2)
+    f.observer.releaseSummary()
+    await pressure.admission
+    await f.response(pressure.input, "pressure summary")
+  } finally { await f.stop() }
+})
 
 test("holds an old root summary, records real terminal receipts, and recognizes the archived text on first revision", async () => {
   const f = await fixture()

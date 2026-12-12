@@ -67,6 +67,7 @@ export class InvestigationHost {
     readonly directory: string,
     readonly ownerAgent: string,
     readonly checkerAgent: string,
+    private readonly verifyOwner?: (session: Session) => Promise<void>,
   ) {}
 
   async matchesLocation(session: Session): Promise<boolean> {
@@ -76,6 +77,13 @@ export class InvestigationHost {
   }
 
   async owner(caller: Caller): Promise<Session> {
+    const session = await this.liveOwner(caller)
+    await this.verifyOwner?.(session)
+    return session
+  }
+
+  /** Recheck the host identity at publication without recursively checking the pending pin. */
+  async liveOwner(caller: Caller): Promise<Session> {
     if (caller.agent !== this.ownerAgent) throw new Error("OWNER_REQUIRED")
     const session = await this.context.session.get({ sessionID: caller.sessionID })
     if (session.id !== caller.sessionID || session.agent !== caller.agent || session.parentID ||

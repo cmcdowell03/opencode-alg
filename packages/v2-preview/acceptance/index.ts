@@ -6,7 +6,7 @@ import { afterPrompt, algTool, asObject, checker, checkerRules, fixtureProject, 
   model, owner, parseObject, receiptFor, receiptsFor, requestOptions, startHost, toolCalls, transcript } from "./host.ts"
 import { startProvider } from "./provider.ts"
 import { runtimeIdentity, sha256, waitFor } from "./runtime.ts"
-import { containsStaleSummary, recoveryText, scenario } from "./scenario.ts"
+import { containsStaleSummary, fixtureToolUnavailable, recoveryText, scenario } from "./scenario.ts"
 import { startFactory } from "./service.ts"
 import { prepareTeamReference } from "./team-fixture.ts"
 
@@ -194,7 +194,7 @@ async function runArm(binary: string, scratch: string, arm: Arm, runtime?: Await
     }, 20_000, "No checker report acknowledged before revocation")
     const promptRows = ready.rows.filter(row => row.type === "user")
     mark(arm, stage, !existing.data.some(row => row.id === workerID) && existing.data.length === 0 &&
-      childrenNow.data.length === 1 && childrenNow.data[0]?.id === workerID && fresh.id !== id && fresh.parentID === id &&
+      childrenNow.data.length === 1 && childrenNow.data[0]?.id === workerID && fresh.id === workerID && fresh.id !== id && fresh.parentID === id &&
       fresh.agent === checker && fresh.projectID === project.id && fresh.model?.id === model.id &&
       fresh.model?.providerID === model.providerID && promptRows.length === 1 && promptRows[0]?.text.includes(runId) === true &&
       JSON.stringify(fresh.permissions) === JSON.stringify(checkerRules),
@@ -203,18 +203,42 @@ async function runArm(binary: string, scratch: string, arm: Arm, runtime?: Await
 
     stage = "cross_project_denied_read"
     const validBeforeForeign = await turn("status", { runId })
+    const originalWorker = asObject(validBeforeForeign.worker)
+    const promptId = worker.promptId
     const readsBeforeForeign = factory.audit.filter(row => row.name === "read").length
     const foreignClient = host.clientFor(foreign.directory)
     const other = await foreignClient.session.create({ location: { directory: foreign.directory }, agent: owner, model }, requestOptions())
     const otherChild = await foreignClient.session.create({ location: { directory: foreign.directory },
       parentID: other.id, agent: checker, permissions: [...checkerRules], model }, requestOptions())
-    const deniedForeign = await turn("read", { runId }, { client: foreignClient, sessionID: otherChild.id })
+    const probeDenial = async (client: Host["client"], sessionID: string) => {
+      let offered: readonly string[] | undefined
+      const phase = controller.instruction({ action: "read", runId }, request => { offered = request.tools })
+      await prompt(client, sessionID, phase)
+      const rows = await afterPrompt(client, sessionID, phase.id)
+      const denial = checkerReadDenial(rows, offered, runId, runtime.bundleSha256)
+      if (denial?.mode === "tool_hidden" && !rows.some(row => row.type === "assistant" &&
+          row.agent === checker && row.content.some(part => part.type === "text" && part.text === fixtureToolUnavailable))) return
+      return denial
+    }
+    const foreignDenial = await probeDenial(foreignClient, otherChild.id)
+    const validAfterForeign = await turn("status", { runId })
     const readsAfterForeign = factory.audit.filter(row => row.name === "read").length
-    mark(arm, stage, asObject(validBeforeForeign.worker)?.status === "result_recorded" &&
-      otherChild.projectID === foreign.id && otherChild.projectID !== fresh.projectID &&
-      otherChild.parentID === other.id && refusal(deniedForeign, runtime.bundleSha256) && readsAfterForeign === readsBeforeForeign,
-    { ownerProject: fresh.projectID, foreignProject: otherChild.projectID, refusal: deniedForeign.error ?? null,
-      sameProjectResultBeforeDenial: asObject(validBeforeForeign.worker)?.status ?? null,
+    mark(arm, stage, validBeforeForeign.ok === true && validAfterForeign.ok === true &&
+      typeof promptId === "string" && originalWorker?.runId === runId && originalWorker.workerSessionId === workerID &&
+      originalWorker.promptId === promptId && originalWorker.status === "result_recorded" && originalWorker.result === "pass" &&
+      ready.report.input.runId === runId && sameRecord(ready.report.value.worker, originalWorker) &&
+      sameRecord(validAfterForeign.worker, originalWorker) &&
+      fresh.projectID === project.id && other.projectID === foreign.id && other.projectID !== project.id &&
+      other.agent === owner && other.id !== id && otherChild.id !== workerID &&
+      otherChild.projectID === other.projectID && otherChild.parentID === other.id && otherChild.agent === checker &&
+      JSON.stringify(otherChild.permissions) === JSON.stringify(checkerRules) && !!foreignDenial &&
+      readsAfterForeign === readsBeforeForeign,
+    { ownerProject: fresh.projectID, foreignProject: otherChild.projectID, foreignParentId: other.id,
+      foreignCheckerId: otherChild.id, runId, denial: foreignDenial?.mode ?? null,
+      refusal: foreignDenial?.mode === "runtime_refusal" ? foreignDenial.refusal : null,
+      algToolVisible: foreignDenial ? foreignDenial.mode !== "tool_hidden" : null,
+      sameProjectResultBeforeDenial: originalWorker?.status ?? null,
+      sameProjectResultAfterDenial: asObject(validAfterForeign.worker)?.status ?? null,
       serviceReadsBefore: readsBeforeForeign, serviceReadsAfter: readsAfterForeign })
 
     stage = "revocation_denied_read"
@@ -222,13 +246,20 @@ async function runArm(binary: string, scratch: string, arm: Arm, runtime?: Await
     const revoked = await turn("revoke", { runId })
     scripted.resume()
     const childRows = await afterPrompt(host.client, workerID, runId)
-    const [read, denied] = receiptsFor(childRows, "read")
+    const [read] = receiptsFor(childRows, "read")
+    // A request assembled before revoke cannot prove that the revoked grant stays denied.
+    const completion = checkerReadDenial(childRows, scripted.state.postResultTools, runId, runtime.bundleSha256, ready.report.id)
+    const revokedDenial = await probeDenial(host.client, workerID)
     const afterRevoke = await turn("status", { runId })
+    const revokedWorker = asObject(afterRevoke.worker)
     const revokedReads = factory.audit.filter(row => row.name === "read").length
-    mark(arm, stage, revoked.ok === true && revoked.revoked === true && refusal(denied?.value, runtime.bundleSha256) &&
-      readsBeforeRevoke === revokedReads && asObject(afterRevoke.worker)?.status === "result_authority_unverified",
-    { refusal: denied?.value.error ?? null, serviceReadsBefore: readsBeforeRevoke, serviceReadsAfter: revokedReads,
-      status: asObject(afterRevoke.worker)?.status ?? null })
+    mark(arm, stage, revoked.ok === true && revoked.revoked === true && !!completion && !!revokedDenial &&
+      readsBeforeRevoke === revokedReads && afterRevoke.ok === true && revokedWorker?.status === "result_authority_unverified" &&
+      revokedWorker.runId === runId && revokedWorker.workerSessionId === workerID && revokedWorker.promptId === promptId,
+    { denial: revokedDenial?.mode ?? null, refusal: revokedDenial?.mode === "runtime_refusal" ? revokedDenial.refusal : null,
+      postResultToolVisible: scripted.state.postResultTools?.includes(algTool) ?? null,
+      serviceReadsBefore: readsBeforeRevoke, serviceReadsAfter: revokedReads,
+      status: revokedWorker?.status ?? null })
 
     stage = "checker_bounded_cited_read"
     const page = asObject(read?.value.page), citation = asObject(read?.value.citation)
@@ -330,6 +361,25 @@ async function runArm(binary: string, scratch: string, arm: Arm, runtime?: Await
 export function refusal(value: Record<string, unknown> | undefined, digest: string) {
   return value?.ok === false && value.runtimeSha256 === digest && typeof value.error === "string" &&
     value.error.length > 0 && Object.keys(value).every(key => ["ok", "runtimeSha256", "error"].includes(key))
+}
+
+export function checkerReadDenial(rows: Awaited<ReturnType<typeof afterPrompt>>, offered: readonly string[] | undefined,
+  runId: string, digest: string, afterCallId?: string) {
+  const idle = rows.at(-1)
+  if (!offered || idle?.type !== "idle" || idle.outcome !== "succeeded") return
+  const calls = toolCalls(rows)
+  const anchor = afterCallId === undefined ? -1 : calls.findIndex(call => call.id === afterCallId)
+  if (afterCallId !== undefined && anchor < 0) return
+  const attempts = calls.slice(anchor + 1)
+  if (!offered.includes(algTool)) {
+    if (attempts.length === 0) return { mode: "tool_hidden" } as const
+    return
+  }
+  if (attempts.length !== 1) return
+  const denied = receiptsFor(rows, "read").find(receipt => receipt.id === attempts[0]!.id)
+  if (denied?.input.runId === runId && refusal(denied.value, digest)) {
+    return { mode: "runtime_refusal", refusal: denied.value.error } as const
+  }
 }
 
 function sameRecord(left: unknown, right: Record<string, unknown>) {

@@ -55,7 +55,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   }
   const detach = await runtime.setup({
     app: { version: "2.3.2" },
-    options: { enabled: true, investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
+    options: { enabled: true, ownerAgent: "build", investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
       readOnlyEvidenceTools: [readTool], methodLearning: true, ...overrides },
     location: { directory, project: { id: projectID } },
     session: {
@@ -248,7 +248,8 @@ test("the next eligible request after a native read gets exactly one description
     const inherited = h.makeRequest("hint", undefined, "other")
     inherited.tools = { ...inherited.tools, [TOOL]: sharedTool }
     await h.runRequest(inherited)
-    expect(inherited.tools[TOOL]).toEqual({ description: baseline.description + " " + editedDescription, input: editedInput })
+    expect(inherited.tools[TOOL]).toBeUndefined()
+    expect(sharedTool.input).toBe(editedInput)
     expect(sharedTool.description).toBe(baseline.description + learningSuffix + " " + editedDescription)
 
     expect(await h.call("hint", "status")).not.toHaveProperty("learning_opportunity")

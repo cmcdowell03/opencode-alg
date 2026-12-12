@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { basename, delimiter, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { algTool, asObject, fixtureProject, hostVersion, owner, parseObject, receiptFor, requestOptions,
+import { algTool, asObject, fixtureProject, hostVersion, parseObject, receiptFor, requestOptions,
   startHost, toolCalls, transcript } from "../acceptance/host.ts"
 import { fileDigest, isolate, runtimeIdentity, sha256, waitFor } from "../acceptance/runtime.ts"
 import { model, startActiveQuestionProvider, summary, type ResponseStep, type Wire } from "./active-question-provider.ts"
@@ -12,6 +12,7 @@ import { paths, sourcePlugin, sourceTool } from "./active-question-source.ts"
 import { observeTurn, pluginId, submitTurn, type Host, type Turn } from "./host.ts"
 import { textOf } from "./transport.ts"
 
+const owner = "orchestrator"
 const prefix = "alg-active-question-"
 const mode = "installed-active-question-acceptance"
 const approvalPath = ".opencode/bench-procedure.json"
@@ -164,7 +165,7 @@ async function run(binary: string, bundle: string, scratch: string) {
     const approval = JSON.stringify({ id: approved.id, path: skillRelative, sha256: approved.sha256, sourceSha256: approved.sourceSha256 })
     await writeFile(join(directory, approvalPath), approval, { flag: "wx" })
     config.plugins.push({ package: pathToFileURL(bundle).href, options: {
-      enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true, readOnlyEvidenceTools: [sourceTool],
+      enabled: true, investigationMode: "read-only", graphLoop: true, readOnlyEvidenceTools: [sourceTool],
       approvedProcedure: approvalPath, approvedProcedureSha256: sha256(approval),
     } })
     await writeFile(configPath, JSON.stringify(config))
@@ -407,7 +408,7 @@ async function run(binary: string, bundle: string, scratch: string) {
       const path = `active-question-${name}.ts`
       return { path, sha256: await fileDigest(fileURLToPath(new URL(path, import.meta.url))) }
     }))
-    return { passed: true, mode, runtime, elapsedMs: Math.round(performance.now() - started),
+    return { passed: true, mode, runtime, ownerAgent: resumed.agent, elapsedMs: Math.round(performance.now() - started),
       harness,
       localProvider: { requests: wire.length, bytes: wire.reduce((sum, row) => sum + row.bytes, 0), externalAttempts: attemptedIO.length, mode: "payload-driven scripted loopback" },
       restart: { fromPid, toPid: running.info.pid, projectId: project.id, sessionId: session.id, compactionId: cut.id, reason: cut.reason },

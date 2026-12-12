@@ -32,10 +32,12 @@ export function hasScopedEvidenceTools(
   return matches(root, evidence, audit) && matches(checker, audit, evidence)
 }
 
-export async function prepareHost(root: string, options: {
+export async function prepareHost<Agent extends typeof owner | "orchestrator" = typeof owner>(root: string, options: {
   model: { providerID: string; id: string }; providerUrl?: string; providers?: Record<string, unknown>; evidenceUrl: string; checkerUrl: string
   skill: { name: string; content: string }; bundle?: string; context?: number
+  rootAgent?: Agent; disableAutoCompaction?: boolean
 }) {
+  const rootAgent = options.rootAgent ?? owner
   const directory = join(root, "project")
   const skillRelative = `.opencode/skills/${options.skill.name}/SKILL.md`
   if (!/^[a-z][a-z0-9-]*$/.test(options.skill.name)) throw new Error("Invalid project skill name")
@@ -56,10 +58,12 @@ export async function prepareHost(root: string, options: {
     }),
     allow("skill.use"), allow("tool.use", "skill"), allow("skill"), ...(installed ? [allow("alg_investigation"), allow("tool.use", "alg_investigation")] : []),
   ]
+  const primaryAgent = { mode: "primary", permissions: rules("evidence", !!options.bundle) }
+  const primaryAgents = { [rootAgent]: primaryAgent } as Agent extends string ? Record<Agent, typeof primaryAgent> : never
   const config = {
-    model: `${options.model.providerID}/${options.model.id}`, default_agent: owner,
+    model: `${options.model.providerID}/${options.model.id}`, default_agent: rootAgent,
     update: "disable", share: "disabled", snapshots: false, warming: false,
-    compaction: { auto: true, background: true, buffer: "20%", keep: { tokens: 0 } },
+    compaction: { auto: !options.disableAutoCompaction, background: true, buffer: "20%", keep: { tokens: 0 } },
     providers: options.providers ?? {
       [options.model.providerID]: {
         package: "@opencode/ai/providers/openai-compatible", name: "Paired benchmark provider",
@@ -71,7 +75,7 @@ export async function prepareHost(root: string, options: {
     skills: [join(directory, ".opencode", "skills")], mcp: { servers: { evidence: remote(options.evidenceUrl), audit: remote(options.checkerUrl) } },
     permissions: [deny],
     agents: {
-      [owner]: { mode: "primary", permissions: rules("evidence", !!options.bundle) },
+      ...primaryAgents,
       [checkerName]: { mode: "subagent", permissions: rules("audit") },
     },
     plugins: [] as object[],
@@ -109,6 +113,23 @@ export async function submitTurn(host: Host, sessionID: string, text: string) {
 export async function observeTurn(host: Host, sessionID: string, id: string): Promise<Turn | undefined> {
   const rows = await transcript(host.client, sessionID)
   const start = rows.findIndex(row => row.type === "user" && row.id === id)
+  return completedTurn(rows, start)
+}
+
+export function checkerWake(rows: SessionMessageInfo[], childId: string) {
+  const notices = rows.filter(row => row.type === "synthetic" && row.metadata?.source === "subagent" &&
+    row.metadata.childID === childId && row.metadata.agent === checkerName)
+  if (!notices.length) return
+  const notice = notices[0]!
+  if (notices.length !== 1 || notice.type !== "synthetic" || notice.metadata?.state !== "completed")
+    throw new Error("Unexpected checker completion")
+  const start = rows.indexOf(notice)
+  if (rows.slice(start + 1).some(r => r.type === "user" || r.type === "synthetic"))
+    throw new Error("Unexpected checker wake input")
+  return notice
+}
+
+export function completedTurn(rows: SessionMessageInfo[], start: number): Turn | undefined {
   if (start < 0) return
   const end = rows.findIndex((row, i) => i > start && (row.type === "idle" || row.type === "user"))
   if (end < 0) return
@@ -123,13 +144,17 @@ export async function observeTurn(host: Host, sessionID: string, id: string): Pr
 }
 
 export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>>, bundle: string,
-  skill: Awaited<ReturnType<typeof registerSkill>>, factory: ReturnType<typeof startFactory>,
-  childAudit?: import("../src/child-audit.ts").ChildAuditConfig) {
+  skill: Awaited<ReturnType<typeof registerSkill>>, factory: ReturnType<typeof startFactory> | undefined,
+  childAudit?: import("../src/child-audit.ts").ChildAuditConfig,
+  screen?: import("zod").input<typeof import("../src/evidence-screen.ts").evidenceScreenSchema>) {
   const body = JSON.stringify({ id: skill.id, path: project.skillRelative, sha256: skill.sha256, sourceSha256: skill.sourceSha256 })
   await writeFile(join(project.directory, approval), body, { flag: "wx" })
   project.config.plugins.push({
     package: pathToFileURL(bundle).href,
-    options: { enabled: true, ownerAgent: owner, adapter: factory.adapter, approvedJob,
+    options: { enabled: true, ...(project.config.default_agent === owner && { ownerAgent: owner }),
+        ...(factory ? { adapter: factory.adapter, approvedJob } : {
+          investigationMode: "read-only", readOnlyScreen: screen, readOnlyEvidenceTools: screen ? [screen.tool] : [],
+        }),
         checkerAgent: "alg-investigation-checker", approvedProcedure: approval, approvedProcedureSha256: sha256(body),
         ...(childAudit && { childAudit }) },
   })
@@ -142,9 +167,10 @@ export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>
 
 
 
-export function observeAlgDecision(factory: ReturnType<typeof startFactory>, directory: string, projectID: string, sessionID: string) {
-  const port = new InvestigationHttpPort(factory.adapter, projectID)
-  const view = createV2InvestigationBridge({ port, approvedJob }).primary({ directory, projectID, sessionID })
+export function observeAlgDecision(factory: ReturnType<typeof startFactory> | undefined, directory: string, projectID: string, sessionID: string) {
+  const bridge = factory ? createV2InvestigationBridge({ port: new InvestigationHttpPort(factory.adapter, projectID), approvedJob })
+    : createV2InvestigationBridge({ investigationMode: "read-only" })
+  const view = bridge.primary({ directory, projectID, sessionID })
   if (!view?.decision.next_action) return null
   return {
     revision: view.decision_revision, actionSha: sha256(view.decision.next_action),

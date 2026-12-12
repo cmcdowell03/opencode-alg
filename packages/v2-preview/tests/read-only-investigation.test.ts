@@ -28,7 +28,7 @@ function sourceResult(id: string, content: string, path = "notes.md"): DeliveryH
     }] }
 }
 
-async function fixture(directory: string, overrides: Record<string, unknown> = {}) {
+async function fixture(directory: string, overrides: Record<string, unknown> = {}, agent = "build") {
   let execute: Execute | undefined
   let command: Command | undefined
   let input: { properties: { action: { enum: string[] } } } | undefined
@@ -36,7 +36,7 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
   const hooks = new Map<string, ((request: unknown) => Promise<void>)[]>()
   const entries = new Map<string, unknown>()
   const commandNotices: unknown[] = []
-  const options = { enabled: true, investigationMode: "read-only", readOnlyEvidenceTools: [sourceTool], ...overrides }
+  const options = { enabled: true, ownerAgent: agent, investigationMode: "read-only", readOnlyEvidenceTools: [sourceTool], ...overrides }
   let allowSourceRead = true
   let allowed = true
   let allowedNativeUse = true
@@ -96,6 +96,25 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
     },
   }
 }
+
+test("a read-only decision is private to the original primary across a configuration change", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-read-only-owner-"))
+  const original = await fixture(directory)
+  try {
+    expect((await original.call("create")).ok).toBe(true)
+    const other = await fixture(directory, {}, "orchestrator")
+    try {
+      expect((await other.request()).tools[TOOL]).toBeUndefined()
+      expect((await other.request("compaction")).tools[TOOL]).toBeUndefined()
+      expect(await other.call("status")).toMatchObject({ ok: false, error: "OWNER_AGENT_MISMATCH" })
+      expect(await other.call("create")).toMatchObject({ ok: false, error: "OWNER_AGENT_MISMATCH" })
+    } finally { await other.detach() }
+    expect((await original.call("status")).ok).toBe(true)
+  } finally {
+    await original.detach()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 function toolStatus(receipt: unknown) {
   return [

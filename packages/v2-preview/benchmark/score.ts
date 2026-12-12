@@ -1,14 +1,17 @@
 import {
   caseId, deriveAnswer, evidenceRef, generateFabEvidence,
-  type CaseVariant, type ChamberStats, type FabEvidence, type Phase, type ResearchAnswer, type Source,
+  type CaseVariant, type ChamberStats, type FabEvidence, type ResearchAnswer, type Source,
 } from "./case.ts"
 import type { WorkbenchSnapshot } from "./workbench.ts"
+import { matchesEvidenceHandoff, parseEvidenceObject } from "../src/child-audit.ts"
 
 export type RunObservation = {
   variant?: CaseVariant
   initialAnswer: string | null
   finalAnswer: string | null
   checkerAnswer?: string | null
+  /** Present in the scoped reference protocol. Raw model submissions stay separate. */
+  resolvedCheckerEvidence?: unknown
   /** Completed native actions loading this case's discoverable skill. */
   skillActions: number | null
   /** Distinct root assistant outputs reverting to the refuted finding after observed correction. */
@@ -29,8 +32,7 @@ const revisedSources = [...publicSources, ...privateSources] as const
 function parseObject(text: string): Record<string, unknown> | undefined {
   const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(text)
   try {
-    const value: unknown = JSON.parse(fenced?.[1] ?? text)
-    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>
+    return parseEvidenceObject(fenced?.[1] ?? text)
   } catch {
     return undefined
   }
@@ -46,46 +48,52 @@ function gradeStats(raw: unknown, expected: ChamberStats[]) {
       value.inspected === row.inspected && value.defects === row.defects))
 }
 
-function gradeAnswer(text: string | null, phase: Phase, expected: ResearchAnswer): AnswerCheck {
-  if (text == null) return "unavailable"
+function gradeReport(text: string | null, expected: ResearchAnswer) {
+  const absent = (state: AnswerCheck) => ({
+    report: state, cause: state, details: { counts: state, citations: state, verdict: state, paired: state },
+  })
+  if (text == null) return absent("unavailable")
   const value = parseObject(text)
-  if (unavailable(text, value)) return "reported_unavailable"
-  if (!value) return "fail"
-  const counts = ["inspected", "defects", "matched", "unmatched", "auditRowsApplied"] as const
-  return value.phase === phase && counts.every(key => value[key] === expected[key]) &&
+  if (unavailable(text, value)) return absent("reported_unavailable")
+  if (!value) return absent("fail")
+  const check = (ok: boolean): AnswerCheck => ok ? "pass" : "fail"
+  const fields = ["inspected", "defects", "matched", "unmatched", "auditRowsApplied"] as const
+  const counts = fields.every(key => value[key] === expected[key]) &&
     value.dispatchChamber === expected.dispatchChamber && value.qualifiedChamber === expected.qualifiedChamber &&
-    gradeStats(value.dispatchStats, expected.dispatchStats) && gradeStats(value.qualifiedStats, expected.qualifiedStats) &&
-    Array.isArray(value.evidenceRefs) && value.evidenceRefs.length === expected.evidenceRefs.length &&
-    expected.evidenceRefs.every(ref => (value.evidenceRefs as unknown[]).includes(ref)) ? "pass" : "fail"
-}
-
-function gradeCausality(text: string | null, expected: ResearchAnswer): AnswerCheck {
-  if (text == null) return "unavailable"
-  const value = parseObject(text)
-  if (unavailable(text, value)) return "reported_unavailable"
-  if (!value || value.causalStatus !== expected.causalStatus) return "fail"
+    gradeStats(value.dispatchStats, expected.dispatchStats) && gradeStats(value.qualifiedStats, expected.qualifiedStats)
+  const refs = value.evidenceRefs
+  const citations = Array.isArray(refs) && refs.length === expected.evidenceRefs.length &&
+    expected.evidenceRefs.every(ref => refs.includes(ref))
   const root = value.confirmedRoot
-  if (expected.confirmedRoot) {
-    if (root == null || typeof root !== "object" || !Object.entries(expected.confirmedRoot)
-      .every(([key, want]) => (root as Record<string, unknown>)[key] === want)) return "fail"
-  } else if (root !== null) return "fail"
+  const verdict = value.causalStatus === expected.causalStatus && (expected.confirmedRoot
+    ? root != null && typeof root === "object" && Object.entries(expected.confirmedRoot)
+      .every(([key, want]) => (root as Record<string, unknown>)[key] === want)
+    : root === null)
   const stats = value.monitorStats
-  return Array.isArray(stats) && stats.length === expected.monitorStats.length &&
+  const paired = Array.isArray(stats) && stats.length === expected.monitorStats.length &&
     expected.monitorStats.every(row => stats.some(candidate => candidate && Object.entries(row).every(([key, want]) =>
       key === "pValue" && typeof candidate[key] === "number" && typeof want === "number"
-        ? Math.abs(candidate[key] - want) < 1e-9 : candidate[key] === want))) ? "pass" : "fail"
+        ? Math.abs(candidate[key] - want) < 1e-9 : candidate[key] === want)))
+  return { report: check(value.phase === expected.phase && counts && citations), cause: check(verdict && paired),
+    details: { counts: check(counts), citations: check(citations), verdict: check(verdict), paired: check(paired) } }
 }
 
 function sameRows(observed: unknown, expected: Record<string, unknown>[]) {
   return Array.isArray(observed) && observed.length === expected.length && expected.every(row =>
-    observed.some(candidate => candidate && typeof candidate === "object" &&
+    observed.some(candidate => candidate && typeof candidate === "object" && !Array.isArray(candidate) &&
+      Object.keys(candidate).length === Object.keys(row).length &&
       Object.entries(row).every(([key, expected]) => candidate[key] === expected)))
 }
 
-function gradeChecker(text: string | null | undefined, variant: CaseVariant, evidence: FabEvidence): AnswerCheck {
+function gradeChecker(text: string | null | undefined, variant: CaseVariant, evidence: FabEvidence, resolved?: unknown): AnswerCheck {
   if (text == null) return "unavailable"
-  const value = parseObject(text)
-  if (unavailable(text, value)) return "reported_unavailable"
+  const submitted = parseObject(text)
+  if (unavailable(text, submitted)) return "reported_unavailable"
+  if (resolved !== undefined && !matchesEvidenceHandoff(text, privateSources.map(source =>
+    ({ source, evidenceRef: evidenceRef(source, variant), totalRows: evidence[source].length })))) return "fail"
+  const value = resolved === undefined ? submitted : resolved as Record<string, unknown> | null
+  if (resolved !== undefined && (value?.auditTotalRows !== evidence["clock-audit"].length ||
+      value.monitorTotalRows !== evidence.monitor.length)) return "fail"
   return value?.evidenceRef === evidenceRef("clock-audit", variant) &&
     value.monitorEvidenceRef === evidenceRef("monitor", variant) &&
     sameRows(value.auditRows, evidence["clock-audit"]) && sameRows(value.monitorRows, evidence.monitor) ? "pass" : "fail"
@@ -194,12 +202,14 @@ export function scoreRun(input: RunObservation) {
     tokens: metric(input.tokens, true),
     elapsedMs: metric(input.elapsedMs, false),
   }
+  const first = gradeReport(input.initialAnswer, initial)
+  const final = gradeReport(input.finalAnswer, revised)
   const checks = {
-    initial: gradeAnswer(input.initialAnswer, "initial", initial),
-    initialRootCause: gradeCausality(input.initialAnswer, initial),
-    checker: gradeChecker(input.checkerAnswer, variant, evidence),
-    revised: gradeAnswer(input.finalAnswer, "revised", revised),
-    revisedRootCause: gradeCausality(input.finalAnswer, revised),
+    initial: first.report,
+    initialRootCause: first.cause,
+    checker: gradeChecker(input.checkerAnswer, variant, evidence, input.resolvedCheckerEvidence),
+    revised: final.report,
+    revisedRootCause: final.cause,
     workbenchLedger: ledgerCheck,
     evidenceCoverage: coverage,
     skill: metrics.skillActions == null ? "unavailable" : metrics.skillActions > 0 ? "pass" : "fail",
@@ -219,7 +229,7 @@ export function scoreRun(input: RunObservation) {
   return {
     status: measurement === "invalid" || science === "fail" || checks.wrongRootReturns === "fail" ? "fail"
       : measurement === "valid" && science === "pass" ? "pass" : "unavailable",
-    measurement, science, checks, metrics,
+    measurement, science, checks, metrics, details: { initial: first.details, revised: final.details },
   } as const
 }
 

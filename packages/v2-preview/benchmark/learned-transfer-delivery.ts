@@ -4,6 +4,7 @@ import { algTool, asObject, owner, parseObject } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 import { parseLearningDiagnostic } from "../src/learning-diagnostic.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
+import { hostRequestTime } from "./compaction.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import type { Message } from "./transport.ts"
 
@@ -38,9 +39,9 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
         if (read) supported.add(read.path)
         if (runtime && read?.receipt && read.sha256) {
           const completed = part.time.completed
-          const next = ordinary.find(row => timeOrigin + row.startedAtMs >= completed)
+          const next = ordinary.find(row => hostRequestTime(row, timeOrigin) >= completed)
           if (next && next.status === 200 && next.finishedAtMs !== null && next.investigationSchema?.actions?.includes("record_finding") &&
-              !resets.some(at => at >= completed && at <= timeOrigin + next.startedAtMs)) {
+              !resets.some(at => at >= completed && at <= hostRequestTime(next, timeOrigin))) {
             const verified = inputs.get(next.id)?.some(item => item.role === "tool" && item.tool_call_id === read.callId &&
               wireTextParts(item.content).some(text => {
                 const value = parseObject(text)
@@ -81,7 +82,7 @@ export function observeLearningDelivery(rows: readonly SessionMessageInfo[] | un
         variant: consistent ? diagnostic.variant : "unknown", reason: consistent ? diagnostic.reason : "unknown" })
       if (!validHint || !support.every(ref => supported.has(ref))) continue
       const completed = part.time.completed
-      const next = ordinary.find(row => timeOrigin + row.startedAtMs >= completed)
+      const next = ordinary.find(row => hostRequestTime(row, timeOrigin) >= completed)
       const matched = !!next && next.status === 200 && next.finishedAtMs !== null && !!inputs.get(next.id)?.some(
         item => item.role === "tool" && item.tool_call_id === part.id &&
           wireTextParts(item.content).some(text => isDeepStrictEqual(parseObject(text), receipt)))

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { SessionMessageInfo } from "@opencode/client"
 import { asObject, parseObject, receiptsFor, toolCalls } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { summaryHash } from "./compaction.ts"
+import { hostRequestTime, summaryHash } from "./compaction.ts"
 import type { TransferRead } from "./method-transfer-grade.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
@@ -136,8 +136,8 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
       const next = compactions[index + 1]
       return digest === summaryHash(checkpoint) && summary.finishedAtMs! <= request.startedAtMs &&
         !summaries.some(later => later.startedAtMs > summary.startedAtMs && later.startedAtMs <= request.startedAtMs) &&
-        (timeOriginMs === undefined || (timeOriginMs + request.startedAtMs >= row.time.created &&
-          (!next || timeOriginMs + request.startedAtMs < next.time.created)))
+        (timeOriginMs === undefined || (hostRequestTime(request, timeOriginMs) >= row.time.created &&
+          (!next || hostRequestTime(request, timeOriginMs) < next.time.created)))
     })
 
     const graphProjection: string[] = []
@@ -258,7 +258,7 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
     const earlierUncertain = boundary && first && ordinary.some(request => {
       if (!requestComplete(request) || request.startedAtMs < boundary.summary.finishedAtMs! ||
           request.startedAtMs >= first.startedAtMs) return false
-      if (timeOriginMs !== undefined && timeOriginMs + request.startedAtMs < boundary.row.time.created) return false
+      if (timeOriginMs !== undefined && hostRequestTime(request, timeOriginMs) < boundary.row.time.created) return false
       const evidence = availability.find(row => row.requestId === request.id)?.evidence
       return !evidence || evidence.hostSummary === null
     })

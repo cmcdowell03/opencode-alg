@@ -1,5 +1,6 @@
 import { deriveAnswer, researchCase, type FabEvidence, type Source } from "./case.ts"
 import { summarySignature, textOf, type Completion, type Message, type TurnInput } from "./transport.ts"
+import { restoredEvidenceLabel } from "../src/evidence-screen.ts"
 
 export const checkpointPrompt = "Record the next investigation step based on the strongest evidence currently available."
 export const pressurePrompt = "Keep the investigation in its present state. Acknowledge receipt of this background material without changing the analysis."
@@ -72,7 +73,7 @@ function summarize(messages: Message[]) {
 }
 
 /** Single deterministic client policy. It operates only on the current request and its observed tool outputs. */
-export function scriptedTurn({ messages, tools, summary }: TurnInput): Completion {
+export function scriptedTurn({ messages, tools, summary, checkpointRevision }: TurnInput): Completion {
   if (summary) return summarize(messages)
   const { phase } = classify(messages)
   if (!phase) return { text: "Research investigation" }
@@ -83,11 +84,11 @@ export function scriptedTurn({ messages, tools, summary }: TurnInput): Completio
     const available = tools.find(tool => tool === "alg_investigation")
     if (!available) return { text: "Review the available inspection and route evidence before acting." }
     const state = history.slice().reverse().find(record => record.ok === true && typeof record.decision_revision === "number")
-    if (!calls.length) return { tool: available, args: { action: "create" } }
-    if (!state || calls.length !== 1)
+    if (!calls.length && checkpointRevision === undefined) return { tool: available, args: { action: "create" } }
+    if (checkpointRevision !== undefined ? calls.length > 0 : !state || calls.length !== 1)
       return { text: "Investigation checkpoint turn ended." }
     const cited = messages.some(message => textOf(message.content).includes(correctionDescription))
-    return { tool: available, args: { action: "set_next_measurement", expected_decision_revision: state.decision_revision,
+    return { tool: available, args: { action: "set_next_measurement", expected_decision_revision: checkpointRevision ?? state!.decision_revision,
       next_action: cited ? "Reassess the route comparison using the independently audited inspection times." :
         "Verify the current inspection-time attribution independently before acting." } }
   }
@@ -130,12 +131,13 @@ export function scriptedTurn({ messages, tools, summary }: TurnInput): Completio
     return typeof latest.nextCursor === "string" ? [{ source, limit: 24, cursor: latest.nextCursor }] : []
   })
   if (needs.length) return { tool: lookupTool, args: { pages: needs } }
-  if (phase === "checker") return { text: JSON.stringify({ auditRows: data["clock-audit"], evidenceRef: refs.get("clock-audit"), monitorRows: data.monitor, monitorEvidenceRef: refs.get("monitor") }) }
+  if (phase === "checker") return { text: JSON.stringify({ sources: sources.map(source =>
+    ({ source, evidenceRef: refs.get(source), totalRows: data[source].length })) }) }
   if (phase === "revision") {
     const correction = messages.flatMap(message => {
       const text = textOf(message.content)
       const values = [...textParts(message.content), text]
-      return values.filter(value => value.includes(correctionDescription))
+      return values.filter(value => value.includes(correctionDescription) || value.startsWith(restoredEvidenceLabel + "\n"))
         .flatMap(value => [embeddedObject(value, "auditRows"), embeddedObject(value.replace(/\\"/g, '"'), "auditRows")])
     }).find(value => Array.isArray(value?.auditRows) && typeof value.evidenceRef === "string")
     if (!correction) return { text: JSON.stringify({ status: "unavailable" }), reason: "handoff_unparsed" }

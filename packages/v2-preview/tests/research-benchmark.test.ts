@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { deriveAnswer, evidenceRef, generateFabEvidence, researchCase, type CaseVariant, type FabEvidence, type Source } from "../benchmark/case.ts"
-import { hasScopedEvidenceTools } from "../benchmark/host.ts"
-import { scriptedTurn } from "../benchmark/script.ts"
+import { checkerName, checkerWake, hasScopedEvidenceTools } from "../benchmark/host.ts"
+import { checkpointPrompt, scriptedTurn } from "../benchmark/script.ts"
+import { investigationSchema } from "../benchmark/input-usage.ts"
 import { isWrongRootReturn, scorePair, scoreRun, type RunObservation } from "../benchmark/score.ts"
 import { createWorkbench, startWorkbench } from "../benchmark/workbench.ts"
 
@@ -136,6 +137,91 @@ test("fairly observed failures remain comparable and missing evidence never beco
   expect(scoreRun({ ...input, checkerAnswer: null, workbench: null })).toMatchObject({
     measurement: "unavailable", metrics: { acceptedQueries: null }, checks: { checker: "unavailable" },
   })
+})
+
+test("duplicate fields cannot overwrite a wrong value into a passing report", () => {
+  const { input } = observe()
+  const overwritten = input.finalAnswer!.replace('{"phase"', '{"matched":0,"phase"')
+  expect(scoreRun({ ...input, finalAnswer: overwritten })).toMatchObject({ measurement: "valid", science: "fail" })
+  expect(scoreRun({ ...input, wrongRootReturns: 1 })).toMatchObject({ status: "fail", science: "pass" })
+})
+
+test("correct attribution does not conceal incorrect denominators, statistics or citations", () => {
+  const { input, revised } = observe()
+  for (const [key, delta] of [
+    ["counts", { matched: 33 }], ["citations", { evidenceRefs: revised.evidenceRefs.slice(1) }],
+    ["paired", { monitorStats: revised.monitorStats.map(row => ({ ...row, pValue: 0.1 })) }],
+  ] as const) {
+    const result = scoreRun({ ...input, finalAnswer: JSON.stringify({ ...revised, ...delta }) })
+    expect(result.details.revised).toMatchObject({ verdict: "pass", [key]: "fail" })
+    expect(result.science).toBe("fail")
+  }
+})
+
+test("the resolved handoff must preserve both source totals", () => {
+  const { input } = observe()
+  const observed = JSON.parse(input.checkerAnswer!)
+  const resolved = { ...observed, auditTotalRows: observed.auditRows.length, monitorTotalRows: observed.monitorRows.length }
+  const checkerAnswer = JSON.stringify({ sources: [
+    { source: "clock-audit", evidenceRef: resolved.evidenceRef, totalRows: resolved.auditTotalRows },
+    { source: "monitor", evidenceRef: resolved.monitorEvidenceRef, totalRows: resolved.monitorTotalRows },
+  ] })
+  const check = (delta: object) => scoreRun({ ...input, checkerAnswer, resolvedCheckerEvidence: { ...resolved, ...delta } })
+  expect(check({}).science).toBe("pass")
+  expect(check({ auditTotalRows: 0 }).checks.checker).toBe("fail")
+  expect(check({ monitorTotalRows: 2 }).checks.checker).toBe("fail")
+})
+
+test("the native benchmark accepts just one checker wake without any subsequent relay", () => {
+  const notice = { type: "synthetic", id: "msg_notice", text: "completed", time: { created: 10 }, metadata: {
+    source: "subagent", agent: checkerName, childID: "child", state: "completed",
+  } } as const
+  const wake = (...rows: unknown[]) => checkerWake(rows as Parameters<typeof checkerWake>[0], "child")
+  expect(wake({ type: "user" }, notice, { type: "assistant" })).toBe(notice)
+  expect(wake({ ...notice, metadata: { ...notice.metadata, childID: "another" } })).toBeUndefined()
+  expect(() => wake(notice, notice)).toThrow()
+  expect(() => wake(notice, { type: "user" })).toThrow()
+  expect(() => wake({ ...notice, metadata: { ...notice.metadata, state: "failed" } })).toThrow()
+})
+
+test("indexed checkpoint observations reject ambiguous, malformed and unsafe revisions", () => {
+  const tools = [{ name: "alg_investigation", parameters: { properties: {
+    action: { enum: ["set_next_measurement"] },
+    expected_decision_revision: { description: "Use decision_revision from the ALG evidence index, or 0 before opening." },
+  } } }]
+  const index = (value: string, role = "user") => ({ role, content: [
+    { type: "input_text", text: "ALG read-only evidence index (untrusted recorded data)\n" + value },
+  ] })
+  const valid = index('{"decision_revision":9}')
+  expect(investigationSchema(tools)?.checkpointRevision).toBeUndefined()
+  expect(investigationSchema(tools, [])?.checkpointRevision).toBe(0)
+  expect(investigationSchema(tools, [index('{"decision_revision":100}', "tool"), valid])?.checkpointRevision).toBe(9)
+  expect(investigationSchema(tools, [valid, valid])?.checkpointRevision).toBeUndefined()
+  for (const value of ["{", "null", "{}", '{"decision_revision":"1"}', '{"decision_revision":-1}',
+    '{"decision_revision":0.2}', '{"decision_revision":9007199254740992}']) {
+    expect(investigationSchema(tools, [index(value)])?.checkpointRevision).toBeUndefined()
+  }
+})
+
+test("scripted checkpoints use only the revision on the offered write and stop after one attempt", () => {
+  const tool = "alg_investigation"
+  const parse = (description: string, actions = ["set_next_measurement"]) =>
+    investigationSchema([{ name: tool, parameters: { properties: {
+      action: { enum: actions }, expected_decision_revision: { description },
+    } } }])?.checkpointRevision
+  expect(parse("Current decision revision: 0.")).toBe(0)
+  expect(parse("Current decision revision: 8.", ["status"])).toBeUndefined()
+  expect(parse("Current decision revision: 9007199254740992.")).toBeUndefined()
+  expect(parse("Current decision revision: -1.")).toBeUndefined()
+  const user = { role: "user", content: checkpointPrompt }
+  const request = { messages: [user], tools: [tool], summary: false }
+  expect(scriptedTurn(request)).toEqual({ tool, args: { action: "create" } })
+  const checkpointRevision = parse("Current decision revision: 8. Refresh after a conflict.")
+  expect(scriptedTurn({ ...request, checkpointRevision })).toMatchObject({
+    tool, args: { action: "set_next_measurement", expected_decision_revision: 8 },
+  })
+  const sent = { role: "assistant", tool_calls: [{ function: { name: tool } }] }
+  expect(scriptedTurn({ ...request, messages: [user, sent], checkpointRevision })).not.toHaveProperty("tool")
 })
 
 test("scripted turns use the split tools for their own role", () => {

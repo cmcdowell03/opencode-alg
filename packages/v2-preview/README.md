@@ -33,7 +33,7 @@ generated `package.json`. This configuration enables diagnostics:
 }
 ```
 
-Open a session in that location and call `alg_investigation` with
+Open a top-level session as `orchestrator` in that location and call `alg_investigation` with
 `{"action":"diagnostics"}`. Compare its `runtimeSha256` with the build receipt.
 The default job-backed mode additionally requires `enabled: true`, one
 configured `approvedJob`, a matching qualified loopback MCP `adapter` and a
@@ -41,6 +41,50 @@ restricted checker agent. The [fixture configuration](acceptance/host.ts) and
 [synthetic service](acceptance/service.ts) provide a working local example.
 The connector profile limits authority to the configured operation, budget,
 project and principal.
+
+ALG defaults to the OpenCode agent ID `orchestrator` as its investigation
+owner. Register it as a primary agent in the V2 host if your installation
+does not already provide it. OpenCode's `default_agent` controls which agent
+a new session starts with. ALG's `ownerAgent` option controls which agent
+may operate the investigation in a top-level session. Child sessions retain
+their separate worker and checker permissions.
+
+Headless clients using `session.create` should pass the selected agent ID
+explicitly. On OpenCode 2.3.2, creating a session without an agent can leave
+its owner identity unset even with a configured `default_agent`. ALG requires
+the recorded session agent to match before accepting investigation writes.
+
+For a Build-led installation, set `"ownerAgent": "build"` in the plugin options.
+For an Orchestrator-led installation, remove any old explicit Build override
+or change it to `"orchestrator"`. Restart the host after changing configuration.
+The selected primary sees the owner tools. A verified checker sees only its
+currently granted actions. Direct calls are checked independently.
+
+### Resuming an investigation after an upgrade
+
+Starting with preview.20, the first investigation creation or verified
+pre-query activation records the agent against the project and root session.
+Changing both the plugin configuration and the session agent cannot transfer
+that investigation. If you receive `OWNER_AGENT_MISMATCH`, restore the original
+agent in both places or start a fresh session. Never delete the owner receipt
+to force a transfer. It protects both investigation modes.
+
+Older ledgers without a binding return `LEGACY_OWNER_CONFIRMATION_REQUIRED`.
+After verifying the original agent against session history, set these plugin
+options for that one session, substituting its exact ID and original agent.
+
+```json
+{
+  "ownerAgent": "build",
+  "legacyOwner": { "sessionID": "ses_REPLACE_WITH_VERIFIED_ID", "agent": "build" }
+}
+```
+
+Restart, open the original session with that agent, and verify `status`.
+Remove `legacyOwner` and keep the correct `ownerAgent` setting. An existing
+binding always wins. Legacy skill activations require a fresh native load.
+This is application-level isolation. Anyone able to edit the process or its
+local storage can alter those records.
 
 ## Investigate existing records
 
@@ -52,7 +96,6 @@ these plugin options select a source reader already registered in OpenCode.
 {
   "enabled": true,
   "investigationMode": "read-only",
-  "ownerAgent": "build",
   "readOnlyEvidenceTools": ["sources_discovery_read"]
 }
 ```
@@ -498,7 +541,9 @@ The harness starts the host, provider and synthetic factory service locally.
 It exercises a native control and the installed preview and writes separate
 observations for each. The checker must cite a page returned for the granted
 manifest. The owner can revoke it while the child is still alive. A denied read
-must leave the service's read count unchanged.
+must leave the service's read count unchanged. The fixture issues separate
+requests from a foreign project and after revocation. Each must finish with
+an observed hidden tool or a runtime refusal. Missing observations fail.
 
 The owner creates and admits one job, then dispatches it. After a lost
 acknowledgment, `reconcile` looks up the original submission. Once the result
@@ -881,6 +926,161 @@ Native runs also record provider input and output tokens and matched host cache
 reads. Cache reads are included in input tokens. Scripted runs can compare request
 size and workflow correctness. Their token fields are null.
 
+### Evidence counts and compact handoffs
+
+For an approved, read-only investigation, `readOnlyScreen` can attach grouped
+counts to the owner's context. It is off by default. Add its tool to
+`readOnlyEvidenceTools` and configure the approved procedure and its digest.
+The [example policy](benchmark/verified-research.ts) names the cohort, its
+unique identity, the Boolean outcome, and two independent event joins.
+
+Each join selects the latest eligible event for a composite key. With a
+`before` column, the event must precede the cohort timestamp strictly. An
+optional correction must match the full cohort identity and original time.
+Counts include unmatched cases. Duplicate IDs, tied event times, ambiguous
+corrections, missing pages, changing references and inconsistent replays
+suppress the calculation. Only the authorized owner's completed page lookups
+supply the cohort and events. The lookup contract is shown in
+[the workbench](benchmark/workbench.ts). It supports up to 1,024 rows per
+source, 512 KiB of combined lookup text and four configured joins.
+
+The calculation describes an association. Ranking, causal interpretation
+and the final answer still belong to the agent. A user relay under the
+configured header must include `baseRefs`, `evidenceRef` and `auditRows`.
+Its result is conditional on that input. No relay grants authority to write
+a decision or certify evidence. When the owner records a decision, ALG can
+save bounded conditional counts and source digests under its existing journal.
+After compaction it checks the current session, owner, procedure approval,
+runtime, policy, decision revision and any newer reads before reuse.
+A different correction retires the prior snapshot even when the decision
+revision is unchanged. A cut that predates the saved correction cannot restore it.
+
+Preview.23 adds optional `readOnlyScreen.paired` for matched intervention
+studies. The [research policy](benchmark/verified-research.ts) shows the
+column mapping. The relay must also supply `auditTotalRows`, `monitorRows`,
+`monitorTotalRows` and a distinct `monitorEvidenceRef`. The host should
+derive both totals from complete reads. A user can supply consistent numbers
+for an incomplete extract, so these checks alone cannot certify provenance.
+
+The calculation groups observations by the configured group and factor.
+Each block requires exactly one baseline and one intervention on distinct
+units. Controls must match, all required flags must be true, and the measured
+offset must move from positive to zero. Counts must be nonnegative integers.
+A block is the independent experimental unit. Sample labels are local to
+that block. Before enabling this policy, establish from the study design
+that two block IDs cannot represent repeated measurements of the same
+physical pair. Reassigning IDs does not create independent observations.
+A bad block suppresses the entire projection. The aggregate reports reductions,
+increases and ties for at most 16 comparisons and 1,024 rows. Its one-sided
+sign test sums the fair-coin probabilities of at least the observed number of
+reductions among non-ties. All ties give p = 1. The procedure must specify
+when the test applies, any correction for multiple comparisons and what
+conclusion the experiment supports. ALG supplies no ranking or verdict.
+The existing 4,096-character projection cap includes these statistics.
+
+With an approved `readOnlyScreen` and the graph loop off, the default path shows
+the current decision revision in the owner's tool schema. Paired screens with
+`nativeChecker` use the evidence index described below. To save a research
+question, call `set_next_measurement` with that `expected_decision_revision`
+and a `next_action`. Revision zero allows the first question and investigation
+to be published together. A successful receipt includes the recorded action
+and its revision. It confirms persistence only. The question remains unverified.
+If the call conflicts or its acknowledgement is lost, read `status` before
+deciding whether another write is needed.
+
+The first direct write cannot cite sources or assert a report decision.
+Use `create` and `status` for a new investigation that needs source receipts.
+Existing evidence checks, graph-loop and job workflows still apply.
+
+An existing native `childAudit` can opt into `"response": "references"`.
+The checker returns a single source citation of this form.
+
+```json
+{"sources":[{"source":"audit","evidenceRef":"observed-reference","totalRows":8}]}
+```
+
+The configured child must still read the complete source. ALG checks its
+native lookup, exact citation, coverage, child identity and live permissions.
+The default row-returning contract is unchanged. The paired research harness
+uses the same citation validation for two independent sources and reconstructs
+their rows from the checker's own completed calls. Both arms receive those
+rows only after validation. A bare reference in prose cannot satisfy the gate.
+
+### Deliver a paired check on the native wake
+
+Preview.25 can use the notification that OpenCode already sends to a parent
+when a checker finishes. For an approved paired screen with the graph loop
+off, add a `nativeChecker` object inside `readOnlyScreen` like this one.
+
+```json
+{
+  "agent": "research-checker",
+  "tool": "audit_lookup_pages",
+  "audit": "clock-audit",
+  "monitor": "monitor"
+}
+```
+
+Enable this only for two complete sources whose **rows may be shared with
+the owner**. Keep the native lookup tool exclusive to the checker. Its
+subagent role needs explicit grants for that action and `tool.use`. The
+owner still needs the configured read-only screen tool. The sources use
+the page contract above and the checker returns both citations in one
+`sources` array. The notification text supplies no evidence.
+
+After completing the owner reads and recording a next step, create one
+child of that owner. Set `metadata.algScreen` on the child to an object
+with `checkpoint` (the successful write's tool call ID), `revision` (its
+`decision_revision`) and `baseRefs` (the owner's complete source references).
+The [research driver](benchmark/driver.ts) shows the call. Allow the host
+to wake the parent and wait for that turn to finish. Do not submit a
+second correction prompt. Without this option the explicit relay remains
+available.
+
+ALG checks parent, project, role, timing, grants, prior checkpoint, pages
+and citations. It attaches the configured correction header and evidence
+to the request at the notice. Only the owner can record a revised decision.
+The screen journal keeps counts, digests and a child locator. After a cut
+it reopens the original child under current permissions and matches the
+evidence digest before restoring the data. It omits the original instruction
+on recovery. A missing child or a second, failed or inconsistent notice
+cannot supply a verified correction. This mode handles one checker per
+active evidence window. It does not merge competing investigations.
+
+### Keep the paired owner context stable
+
+Starting in preview.26, the paired native path keeps the revision out of
+the tool schema. Use zero before opening, then use `decision_revision`
+from the current ALG evidence index. The index is a request-local hint.
+The ledger checks the expected revision on every write. On a conflict or
+an uncertain acknowledgement, read `status` before deciding what to do.
+
+The first complete grouped counts follow the tool results when the
+investigation is still unopened. A verified correction stays attached to
+the native notice. ALG rechecks the procedure and source permissions on
+each request. It keeps the durable owner brief and the compaction journal.
+
+Open the investigation before calling `record_finding`. A finding can
+describe missing evidence. The tool adds source and finding selectors
+when it observes records to address. Page citations alone do not qualify
+as report receipts. `render_report` becomes available with a receipt-bound
+decision, subject to the usual evidence and approval checks.
+
+### Isolated retention check
+
+```sh
+bun packages/v2-preview/benchmark/verified-retention.ts --host /path/to/opencode --package /path/to/bundle --out /path/to/new-retention.json
+```
+
+This scripted local test records a provisional measurement and a corrected
+decision against two checked sources. It verifies both readbacks before a
+manual compaction and host restart. The first resumed request must contain
+only the corrected measurement in ALG's own user-role projection. A copy in
+the prompt, summary, history or a tool result disqualifies the observation.
+A separate status call rechecks durable storage and the original citations.
+A missing baseline leaves retention unmeasured. This test uses no paid model
+calls and cannot establish that a live model will act on the correction.
+
 ### Background compaction and independent research
 
 Run the same installed OpenCode 2.3.2 binary and the same synthetic investigation
@@ -890,6 +1090,67 @@ for each arm, with a fresh output filename:
 bun packages/v2-preview/benchmark/run.ts --host /path/to/opencode --package /path/to/bundle --out /path/to/pair.json
 ```
 
+The research CLI registers a clean Build control and an Orchestrator with ALG.
+It verifies each root's agent, project, model and parent before prompting and
+checks the Build project for plugin absence. ALG uses its default owner.
+The scoped-reference-v3 protocol uses read-only evidence access for both
+agents. No job adapter is configured. Both receive the same skill, tools and
+checker contract. ALG computes grouped screens from the owner's reads
+and paired statistics conditional on the relayed measurements. Both agents
+receive the complete report contract again with the revision prompt.
+The grader derives expected results independently from the raw fixture and
+checks both the submitted citations and resolved rows. Inspect `measured`,
+`correctness`, `groupedCounts`, `overlap` and `qualified` separately.
+The `details` in each score separate counts, citations, verdict and paired
+statistics. A correct verdict with incorrect denominators still fails.
+Both root answers in each arm must match the observed provider response.
+A measured comparison can include incorrect answers. Qualification also
+requires both agents to solve the case, exact decision recovery, the
+specified background ordering and correctly isolated count delivery.
+
+Use `--reasoning-only` for a separate baseline (`scoped-reasoning-v1`).
+It omits pressure and disables automatic compaction while retaining the
+same checkpoint turns, evidence, checker, prompts and grading. A summary,
+missing session trace or recorded compaction in either session invalidates
+the comparison. Inspect `measured` for an observable pair and `correctness`
+for each arm. `reasoningQualified` additionally requires both science
+checks, exact count delivery and a durable corrected ALG decision.
+The race fields `qualified` and `raceQualified` stay false in this mode.
+It uses the same native limits as `--long-session`. Choose one switch.
+For a matched pressure comparison use `--long-session` with the same
+context, case and model. The default pressure budgets differ. The CLI
+exits successfully only when the selected protocol qualifies, including
+zero observed returns to a superseded root. A failure still writes the
+comparison when both arms were measurable.
+Compare correctness before interpreting a failure after compaction as loss.
+See the [preview.23 Linux comparison](evidence/paired-reasoning-preview23.md)
+for the measured Terra and Sol results, the near miss and checkpoint overhead.
+The [preview.24 checkpoint comparison](evidence/checkpoint-preview24.md)
+uses the same research workloads. In the new receipts, `decision.checkpointRequests`
+groups root request IDs by first checkpoint, intervening work and visible
+correction. The intervening requests count toward the total.
+`checkpointToolOutcomes` and `correctedToolOutcomes` track calls on the
+two requested turns. The independent readback still checks what persisted.
+The [preview.25 handoff comparison](evidence/native-handoff-preview25.md)
+uses the native wake for ALG and the explicit relay for stock Build.
+The grader reconstructs the handoff separately from the checker transcript
+and compares it to the evidence on the actual checkpoint requests. Check
+`handoff.handoffVerified` on the ALG arm alongside the answer, grouped
+counts, checker coverage and decision readback.
+The [preview.26 context comparison](evidence/context-preview26.md)
+separates repeated request content from provider-reported cached tokens.
+
+Preview.22 matches the digest of the exact count block on the answer-producing
+request against an independent calculation. Missing or duplicate blocks,
+a stale screen, an empty investigation action list or an answer digest
+mismatch cannot qualify. Earlier receipts lack these digests. A provider
+limit can interrupt a turn, so check the host's root and checker compaction
+statuses separately from the final answer and timing witness.
+The native observer arms its hold at the pressure turn. Earlier summaries
+pass through. If no concurrent answer is observed, the harness releases the
+summary immediately after that probe. A 30-second ceiling also releases a
+held native summary. Late corrections are checked against their own turn
+before queuing another prompt and receive no credit for the held interval.
 The default transport is scripted. Its purpose is to qualify the apparatus:
 the actual host, tool calls, correctly joined data, independent evidence,
 compaction ordering and retained decisions. Only an actual-model comparison
@@ -907,11 +1168,37 @@ the operating system's temporary directory and removes it after the trial.
 The default login source is the OpenCode data directory's `auth.json`;
 `--auth-file` can select an existing OpenCode OAuth file.
 
-The observer permits at most 24 requests per arm and records provider-reported
+For an OpenCode 2 login stored by the native host, use a private pipe in Bash.
+Use trusted local binaries. The left side emits credentials and must never
+be run by itself, redirected into a file, or logged. The research runner
+selects one active OpenAI account and imports only its access credential
+and required method metadata into each temporary profile.
+
+```bash
+set -o pipefail
+opencode auth export openai --standalone | \
+  bun packages/v2-preview/benchmark/run.ts --host "$(command -v opencode)" \
+    --package /path/to/bundle --out /path/to/new-pair.json \
+    --native-model openai/gpt-6-luna --allow-model-calls --auth-stdin
+```
+
+On WSL, confirm `command -v opencode` selects the native 2.3.2 binary before
+running the pair. The Windows npm launcher can appear on Bash's inherited PATH.
+
+By default the observer permits at most 24 requests per arm and records provider-reported
 usage. It reserves 1,024 output tokens per outstanding request against a
 12,000-output-token per-arm threshold. OpenCode's OAuth transport reports
 usage after generation, so an in-flight response can exceed its reservation.
 The receipt records incomplete usage and missing race evidence explicitly.
+
+For a separate live follow-up, `--long-session` uses a 32,768-token context
+by default. Both arms receive the same limits of 40 requests, 3 MiB of
+aggregate request data and 2,048 output tokens per reservation. The five-minute
+and 12,000-output-token limits per arm remain in effect. The observer counts
+compactions of the bound checker against these limits. Only a root summary
+can satisfy the background-compaction test. The case, answer key, evidence
+parity checks and scoring rules are unchanged. Compare arms within a profile
+and retain incomplete trials separately.
 Compare observed correctness independently of native skill activation, ledger
 readback, and the automatic-compaction checks.
 

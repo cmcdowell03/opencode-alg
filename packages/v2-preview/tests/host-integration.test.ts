@@ -9,6 +9,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { hashObject } from "../../../src/session-memory/store.ts"
 import runtime from "../src/index.ts"
 import { TOOL } from "../src/host.ts"
+import { WorkerJournal } from "../src/journal.ts"
+import { researchScreen } from "../benchmark/verified-research.ts"
+import { investigationSchema } from "../benchmark/input-usage.ts"
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -67,6 +70,7 @@ async function fixture() {
   const tool = (name: string) => ({ name, schemaHash })
   const options = {
     enabled: true,
+    ownerAgent: "build",
     adapter: {
       endpoint: `http://127.0.0.1:${service.port}/mcp`,
       serverId: "fixture", serverRevision: "1", principalId: "fixture",
@@ -104,8 +108,10 @@ async function fixture() {
   const entries = new Map<string, Map<string, unknown>>()
   const state = {
     uncertainPrompt: false, checkerDenied: false, effectiveDeny: false,
+    denySample: false, beforeSample: undefined as undefined | (() => Promise<void>),
     afterWorkerCreate: undefined as undefined | (() => Promise<void>),
     afterReload: undefined as undefined | (() => Promise<void>),
+    beforeSessionGet: undefined as undefined | (() => void),
   }
   const histories = new Map<string, unknown[]>()
   const catalog = {
@@ -134,6 +140,12 @@ async function fixture() {
     const detach = await runtime.setup({
       app: { version: "2.3.2" }, options, ...overrides,
       location: { directory, project: { id: "fixture-project" } },
+      command: {
+        async transform(edit: (editor: unknown) => void) {
+          edit({ add() {} })
+          return { dispose: async () => {} }
+        },
+      },
       agent: {
         async get() {
           const permissions = state.checkerDenied ? [...rules, { action: TOOL, resource: "*", effect: "deny" }] : rules
@@ -158,6 +170,7 @@ async function fixture() {
           async remove({ sessionID, key }: { sessionID: string; key: string }) { entries.get(sessionID)?.delete(key) },
         } },
         async get({ sessionID }: { sessionID: string }) {
+          state.beforeSessionGet?.()
           const session = sessions.get(sessionID)
           if (!session) throw new Error("unknown")
           return session
@@ -177,7 +190,11 @@ async function fixture() {
         },
         async context({ sessionID }: { sessionID: string }) { return histories.get(sessionID) ?? [] },
       },
-      permission: { hook, async assert() {
+      permission: { hook, async assert({ action }: { action: string }) {
+        if (action === "sample_read") {
+          await state.beforeSample?.()
+          if (state.denySample) throw new Error("sample read denied")
+        }
         if (state.effectiveDeny) throw new Error("effective deny")
       } },
       tool: {
@@ -200,8 +217,114 @@ async function fixture() {
     return { call, detach, hooks, get toolInput() { return advertisedInput } }
   }
 
-  return { directory, sessions, histories, attach, counters, serviceCalls, state, catalog, installProcedure, outcomes }
+  return { directory, sessions, histories, options, attach, counters, serviceCalls, state, catalog, installProcedure, outcomes }
 }
+
+test("the orchestrator owns new investigations by default and an explicit Build owner remains exclusive", async () => {
+  const f = await fixture()
+  const root = f.sessions.get(owner)!
+  f.sessions.set("orch-root", { ...root, id: "orch-root", agent: "orchestrator" })
+  f.sessions.set("orch-child", { ...root, id: "orch-child", agent: "orchestrator", parentID: owner })
+  const { ownerAgent: _pinnedOwner, ...unconfigured } = f.options
+  const automatic = await f.attach({ options: unconfigured })
+  expect(await presented(automatic)).toBeUndefined()
+  expect(await presented(automatic, "orch-child", "orchestrator")).toBeUndefined()
+  expect((await presented(automatic, "orch-root", "orchestrator"))?.properties.action.enum).toContain("create")
+  expect(await automatic.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ ok: true })
+  expect(await automatic.call("create", {}, "orch-child", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
+  expect(await automatic.call("create")).toMatchObject({ error: "OWNER_REQUIRED" })
+  const pinned = await f.attach()
+  expect(await pinned.call("create")).toMatchObject({ ok: true })
+  expect(await pinned.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
+})
+
+test("a different primary cannot inherit the same session, even after restart or explicit legacy configuration", async () => {
+  const f = await fixture()
+  const original = await ready(f)
+  const before = await original.call("status")
+  await original.detach()
+  const root = f.sessions.get(owner)!
+  root.agent = "orchestrator"
+  const calls = f.serviceCalls.length
+  const options = { ...f.options, ownerAgent: root.agent, legacyOwner: { sessionID: owner, agent: root.agent } }
+  const changed = await f.attach({ options })
+  expect(await presented(changed, owner, root.agent)).toBeUndefined()
+  for (const action of ["create", "status", "dispatch", "reconcile", "start"]) {
+    expect(await changed.call(action, {}, owner, root.agent)).toMatchObject({ ok: false, error: "OWNER_AGENT_MISMATCH" })
+  }
+  expect(f.serviceCalls.length).toBe(calls)
+  await changed.detach()
+  root.agent = "build"
+  const resumed = await f.attach()
+  expect((await resumed.call("status")).work).toEqual(before.work)
+  expect(f.serviceCalls.filter(name => name === "submit")).toHaveLength(1)
+})
+
+test("an agent switch before publishing the first owner receipt leaves no claim", async () => {
+  const f = await fixture()
+  const first = await f.attach()
+  let reads = 0
+  f.state.beforeSessionGet = () => {
+    if (++reads === 2) f.sessions.get(owner)!.agent = "orchestrator"
+  }
+  expect(await first.call("create")).toMatchObject({ ok: false, error: "OWNER_REQUIRED" })
+  expect(await new WorkerJournal(f.directory, "fixture-project", owner).read("owner")).toBeUndefined()
+  const second = await f.attach({ options: { ...f.options, ownerAgent: "orchestrator" } })
+  expect((await second.call("create", {}, owner, "orchestrator")).ok).toBe(true)
+})
+
+test("a checker stays restricted after its parent changes agent", async () => {
+  const f = await fixture()
+  const active = await ready(f)
+  const { worker: { workerSessionId: sessionID, runId } } = await active.call("start")
+  f.sessions.get(owner)!.agent = "plan"
+  const retry = { sessionID, agent: checkerAgent, decision: { retry: true } }
+  await active.hooks.get("retry")!(retry)
+  expect(retry.decision.retry).toBe(false)
+  for (const action of ["shell", TOOL]) {
+    const event = { sessionID, agent: checkerAgent, action, effect: "allow" }
+    await active.hooks.get("evaluate")!(event)
+    expect(event.effect).toBe("deny")
+  }
+  expect(await presented(active, sessionID, checkerAgent)).toBeUndefined()
+  const calls = f.serviceCalls.length
+  expect(await active.call("read", { runId }, sessionID, checkerAgent)).toMatchObject({ error: "OWNER_REQUIRED" })
+  expect(f.serviceCalls.length).toBe(calls)
+})
+
+test("legacy history requires an exact session and agent confirmation and persists that binding", async () => {
+  const f = await fixture()
+  const original = await ready(f)
+  await original.detach()
+  const store = new WorkerJournal(f.directory, "fixture-project", owner)
+  const path = join(f.directory, ".opencode", "runs", store.runId, "owner.json")
+  await rm(path)
+  for (const legacyOwner of [undefined, { sessionID: "other", agent: "build" }, { sessionID: owner, agent: "other" }]) {
+    const blocked = await f.attach({ options: { ...f.options, legacyOwner } })
+    expect(await blocked.call("create")).toMatchObject({ ok: false, error: "LEGACY_OWNER_CONFIRMATION_REQUIRED" })
+    await blocked.detach()
+  }
+  const confirmed = await f.attach({ options: { ...f.options, legacyOwner: { sessionID: owner, agent: "build" } } })
+  expect((await confirmed.call("status")).work.status).toBe("result_recorded")
+  await confirmed.detach()
+  const normal = await f.attach()
+  expect((await normal.call("status")).work.status).toBe("result_recorded")
+  await writeFile(path, JSON.stringify({ version: 1, agent: "build", runId: "foreign" }))
+  expect(await normal.call("status")).toMatchObject({ ok: false, error: "OWNER_BINDING_INVALID" })
+  expect(f.serviceCalls.filter(name => name === "submit")).toHaveLength(1)
+})
+
+test("unauthorized contexts lose only the installed owner tools, including on compaction", async () => {
+  const f = await fixture()
+  const active = await f.attach()
+  for (const hook of ["context", "compaction"]) {
+    const request = { sessionID: owner, agent: "plan", system: [], messages: [],
+      tools: { [TOOL]: { input: { type: "object" } }, unrelated: { description: "native" } } }
+    await active.hooks.get(hook)!(request)
+    expect(Object.keys(request.tools)).toEqual(["unrelated"])
+  }
+  expect(await active.call("status", {}, owner, "plan")).toMatchObject({ error: "OWNER_REQUIRED" })
+})
 
 async function ready(f: Awaited<ReturnType<typeof fixture>>, options?: unknown) {
   const host = await f.attach(options ? { options } : {})
@@ -225,6 +348,172 @@ async function presented(
   expect(request.tools.skill).toBe(skill)
   return request.tools[TOOL]?.input
 }
+
+async function screened(f: Awaited<ReturnType<typeof fixture>>) {
+  const { ownerAgent, approvedProcedure, approvedProcedureSha256 } = await f.installProcedure()
+  return { enabled: true, ownerAgent, approvedProcedure, approvedProcedureSha256, investigationMode: "read-only",
+    readOnlyEvidenceTools: ["sample_read"], readOnlyScreen: {
+      tool: "sample_read", cohort: "samples", cohortId: ["id"], outcome: "positive",
+      screens: { latest: { events: "log", join: ["id"], order: "time", group: "station" } },
+    } }
+}
+
+test("a screened owner can checkpoint directly and recover the exact acknowledged question across restart", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const first = await f.attach({ options })
+  const wire = await presented(first)
+  expect(wire?.properties.action.enum).toContain("set_next_measurement")
+  expect(wire?.properties.expected_decision_revision).toMatchObject({ description: expect.stringContaining("revision: 0.") })
+  expect(wire?.properties).not.toHaveProperty("evidence_refs")
+  const question = { expected_decision_revision: 0, next_action: "Which sample changed?" }
+  expect(await first.call("set_next_measurement", question)).toEqual({
+    runtimeSha256: expect.stringMatching(/^[a-f0-9]{64}$/), investigationMode: "read-only", work: null, revision: 1,
+    ok: true, outcome: "recorded", decision_revision: 1, decision: { next_action: question.next_action },
+    decision_authority: "unverified_question",
+  })
+  await first.detach()
+  const again = await f.attach({ options })
+  expect((await presented(again))?.properties.expected_decision_revision)
+    .toMatchObject({ description: expect.stringContaining("revision: 1.") })
+  expect(await again.call("set_next_measurement", question)).toMatchObject({ error: "STALE_INVESTIGATION_DECISION_REVISION" })
+  expect(await again.call("status")).toMatchObject({ decision_revision: 1, decision: { next_action: question.next_action } })
+  f.state.denySample = true
+  expect(await again.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Check source times." }))
+    .toMatchObject({ ok: true, decision_revision: 2, screen: "unavailable" })
+  expect(f.serviceCalls).toEqual([])
+})
+
+async function pairedScreen(f: Awaited<ReturnType<typeof fixture>>) {
+  return { ...await screened(f), readOnlyScreen: { ...researchScreen, tool: "sample_read",
+    nativeChecker: { agent: "auditor", tool: "audit_read", audit: "clock-audit", monitor: "monitor" } } }
+}
+
+test("new grouped counts preserve the question and completed exchange and disappear on denial", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await pairedScreen(f) })
+  const row = { lot: "L", wafer: "W", defect: true, recordedMinute: 30, dispatchedMinute: 1,
+    completedMinute: 10, chamber: "A", state: "completed", step: "ETCH_MAIN" }
+  const pages = ["inspection", "dispatch", "route"].map(source => ({
+    source, evidenceRef: "ref-" + source, offset: 0, nextCursor: null, totalRows: 1, rows: [row],
+  }))
+  const content = [{ type: "text", text: JSON.stringify({ status: "ok", op: "lookup", pages }) }]
+  f.histories.set(owner, [{ type: "assistant", agent: "build", content: [
+    { type: "tool", name: "sample_read", state: { status: "completed", content,
+      input: { pages: pages.map(({ source }) => ({ source })) } } },
+  ] }])
+  const original = [{ role: "user", content: [{ type: "text", text: "Compare." }] },
+    { role: "assistant", content: [] }, { role: "tool", content }]
+  const request = { sessionID: owner, agent: "build", system: [], messages: structuredClone(original),
+    tools: { sample_read: {}, [TOOL]: { description: "ALG", input: host.toolInput } } }
+  await host.hooks.get("context")!(request)
+  expect(request.messages.slice(0, -1)).toEqual(original)
+  expect(request.messages.at(-1)?.content[0]?.text).toStartWith("ALG grouped counts (untrusted data")
+  f.state.denySample = true
+  await host.hooks.get("context")!(request)
+  expect(request.messages).toEqual(original)
+})
+
+test("paired checkpoints change the current index without rewriting the tool or losing receipt-based actions", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await pairedScreen(f) })
+  const assemble = async () => {
+    const request = { sessionID: owner, agent: "build", system: [], messages: [
+      { role: "user", content: [{ type: "text", text: "Continue." }] },
+    ], tools: { [TOOL]: { description: "ALG", input: host.toolInput } } }
+    await host.hooks.get("context")!(request)
+    const parameters = request.tools[TOOL]!.input
+    const revision = investigationSchema([{ name: TOOL, parameters }], request.messages)?.checkpointRevision
+    return { parameters, revision, system: request.system, body: JSON.stringify(request.messages) }
+  }
+  const before = await assemble()
+  expect(before.revision).toBe(0)
+  expect(before.parameters.properties).not.toHaveProperty("report_decision")
+  for (const revision of [1, 2]) {
+    expect(await host.call("set_next_measurement", {
+      expected_decision_revision: revision - 1, next_action: "Question " + revision,
+    })).toMatchObject({ ok: true, decision_revision: revision })
+    const current = await assemble()
+    expect(current.parameters).toEqual(before.parameters)
+    expect(current.system).toEqual(before.system)
+    expect(current.revision).toBe(revision)
+    expect(current.body).toContain("Question " + revision)
+    expect(current.body).not.toContain("Question " + (revision - 1))
+    expect(current.body.match(/ALG read-only evidence index/g)).toHaveLength(1)
+  }
+  expect(await host.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Old." }))
+    .toMatchObject({ ok: false, error: "STALE_INVESTIGATION_DECISION_REVISION" })
+  expect(before.parameters.properties.action.enum).toContain("record_finding")
+  expect(before.parameters.properties.action.enum).not.toContain("render_report")
+  const path = "sample.md"
+  f.histories.set(owner, [{ type: "assistant", id: "msg_read", content: [
+    { type: "tool", name: "sample_read", id: "call_read", time: { created: 1, completed: 2 },
+      state: { status: "completed", input: { path }, content: [{ type: "text",
+        text: JSON.stringify({ path, content: "Sample evidence.", receipt: "receipt-sample" }) }] } },
+  ] }])
+  const expanded = await assemble()
+  expect(expanded.parameters.properties).toHaveProperty("evidence_refs")
+  expect(expanded.parameters.properties).toHaveProperty("report_decision")
+  expect(expanded.parameters.properties).toHaveProperty("source_path")
+  expect(await host.call("set_next_measurement", { expected_decision_revision: 2,
+    evidence_refs: [path], next_action: "Verify the sample." })).toMatchObject({ ok: true, decision_revision: 3 })
+  expect((await assemble()).parameters.properties.action.enum).toContain("render_report")
+  f.state.denySample = true
+  const denied = await assemble()
+  expect(denied.body).not.toContain(path)
+  expect(denied.revision).toBeUndefined()
+})
+
+test("implicit open rejects malformed, stale, unauthorized or evidence-bound first writes", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const host = await f.attach({ options })
+  const fields = { expected_decision_revision: 0, next_action: "Check another source." }
+  for (const delta of [{ next_action: " " }, { next_action: "µ".repeat(600) }, { expected_decision_revision: 1 },
+    { evidence_refs: ["unverified"] }, { evidence_refs: [] }]) {
+    expect(await host.call("set_next_measurement", { ...fields, ...delta })).toMatchObject({ ok: false })
+  }
+  f.sessions.set("child", { ...f.sessions.get(owner)!, id: "child", parentID: owner })
+  expect(await host.call("set_next_measurement", fields, "child")).toMatchObject({ error: "OWNER_REQUIRED" })
+  f.state.effectiveDeny = true
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ ok: false })
+  f.state.effectiveDeny = false
+  await f.installProcedure("Replacement")
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ error: "RESEARCH_PROCEDURE_UNVERIFIED" })
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+  expect(f.serviceCalls).toEqual([])
+})
+
+test("late permission or procedure withdrawal leaves no revision-zero ledger", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await screened(f) })
+  const fields = { expected_decision_revision: 0, next_action: "Inspect the drift." }
+  f.state.afterReload = async () => { f.state.effectiveDeny = true }
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ ok: false })
+  f.state.afterReload = undefined
+  f.state.effectiveDeny = false
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+  f.state.beforeSample = async () => { await f.installProcedure("Withdrawn") }
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ error: "RESEARCH_PROCEDURE_UNVERIFIED" })
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+})
+
+test("concurrent first checkpoints have one winner and a late denial cannot publish a decision", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const hosts = [await f.attach({ options }), await f.attach({ options })]
+  const writes = await Promise.all(hosts.map((host, i) =>
+    host.call("set_next_measurement", { expected_decision_revision: 0, next_action: "Check " + i })))
+  expect(writes.filter(r => r.ok)).toHaveLength(1)
+  expect(writes.find(r => !r.ok)?.error).toBe("STALE_INVESTIGATION_DECISION_REVISION")
+  f.state.afterReload = async () => { f.state.effectiveDeny = true }
+  expect(await hosts[0]!.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Too late" }))
+    .toMatchObject({ ok: false })
+  f.state.afterReload = undefined
+  f.state.effectiveDeny = false
+  expect(await hosts[0]!.call("status")).toMatchObject({ decision_revision: 1,
+    decision: { next_action: writes.find(r => r.ok).decision.next_action } })
+})
 
 test("owner wire actions follow the durable investigation and keep settled reconciliation", async () => {
   const f = await fixture()
@@ -317,7 +606,8 @@ test("checker wire actions follow grant, citation and verdict while execution su
   expect(host.toolInput.properties.action.enum).toContain("result")
   const modified = { ...host.toolInput, required: ["action", "custom"] }
   expect(await presented(host, owner, "build", "Continue.", modified)).toBe(modified)
-  expect(await presented(host, workerSessionId, checkerAgent, "Continue.", modified)).toBe(modified)
+  expect(await presented(host, workerSessionId, checkerAgent, "Continue.", modified)).toBeUndefined()
+  expect(modified.required).toEqual(["action", "custom"])
   expect((await host.call("read", { runId })).error).toBe("CHECKER_REQUIRED")
 })
 
@@ -398,7 +688,15 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
     expect(permission.effect).toBe("allow")
     expect(retry.decision).toEqual({ retry: true, delay: 1 })
   }
+  const readCount = () => f.serviceCalls.filter(call => call === "read").length
+  const beforeForgery = readCount()
+  const forgedRefusal = { ok: false, error: "CHECKER_REQUIRED", runtimeSha256: hash }
+  expect(await restarted.call("read", { runId }, workerSessionId, checkerAgent))
+    .toEqual(forgedRefusal)
   liveWorker.projectID = originalProject
+  expect(await restarted.call("read", { runId }, collision, checkerAgent))
+    .toEqual(forgedRefusal)
+  expect(readCount()).toBe(beforeForgery)
   expect((await restarted.call("read", { runId })).ok).toBe(false)
 
   f.state.checkerDenied = true
@@ -410,6 +708,7 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
     .toMatchObject({ ok: false, error: "CHECKER_RESULT_PERMISSION_DENIED" })
   f.state.effectiveDeny = false
   const read = await restarted.call("read", { runId }, workerSessionId, checkerAgent)
+  expect(readCount()).toBe(beforeForgery + 1)
   expect(read.page.rows).toEqual([{ synthetic_count: 1 }])
   expect(read.citation.manifest_digest).toBe(read.page.digest)
   for (const citation of [
@@ -422,7 +721,11 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
   const verdict = { runId, result: "pass", citation: read.citation }
   expect(await restarted.call("result", verdict, workerSessionId, checkerAgent))
     .toMatchObject({ ok: true, worker: { result: "pass" } })
+  const beforeRevoke = readCount()
   expect(await restarted.call("revoke", { runId })).toMatchObject({ ok: true, revoked: true })
+  expect(await restarted.call("read", { runId }, workerSessionId, checkerAgent))
+    .toEqual({ ok: false, error: "INVESTIGATION_OPERATION_REFUSED", runtimeSha256: hash })
+  expect(readCount()).toBe(beforeRevoke)
   expect((await restarted.call("result", verdict, workerSessionId, checkerAgent)).ok).toBe(false)
   expect(await restarted.call("status", { runId }))
     .toMatchObject({ ok: true, worker: { status: "result_authority_unverified" } })
@@ -454,7 +757,7 @@ test("procedure-only install checks the exact native winner and both digests", a
   const f = await fixture()
   const options = await f.installProcedure()
   const host = await f.attach({ options: {
-    approvedProcedure: options.approvedProcedure, approvedProcedureSha256: options.approvedProcedureSha256,
+    ownerAgent: options.ownerAgent, approvedProcedure: options.approvedProcedure, approvedProcedureSha256: options.approvedProcedureSha256,
   } })
   expect(await host.call("procedure")).toMatchObject({ ok: true, procedure: { id: skillId, name: "Research Fixture", content: skillBody } })
   const current = f.catalog.skills[0]!

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
-import { createV2InvestigationBridge, refutationSchema, reportDecisionSchema, type V2InvestigationSession, type V2InvestigationView } from "../core/investigation.ts"
+import { assertNextMeasurement, createV2InvestigationBridge, hasInvestigationHistory, refutationSchema, reportDecisionSchema, type V2InvestigationSession, type V2InvestigationView } from "../core/investigation.ts"
 import { procedureDigestSchema, type ProcedurePin } from "../core/procedure-pin.ts"
 import type { PreQueryGate } from "../core/pre-query.ts"
 import { createPreQueryGate, preQueryPolicySchema, PreQueryBlockedError } from "./pre-query.ts"
@@ -17,11 +17,12 @@ import { EvidenceFindingSchema, EvidenceReadStore, type EvidenceReadView } from 
 import { registerReportCommand, renderCalculatedReport, renderInvestigationReport } from "./structured-report.ts"
 import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit.ts"
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
+import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenceLabel } from "./evidence-screen.ts"
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson } from "../../../src/persistence.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
-import { registerTeamSources } from "./team-source.ts"
-import { registerResearchWorkers, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
+import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
+import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
 import { InvestigationWorkInputSchema } from "../../../src/investigation/index.ts"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
 import { InvestigationAdapterSchema } from "../../../src/operational-options.ts"
@@ -49,10 +50,12 @@ const configSchema = z.object({
   turnRouting: turnRoutingSchema,
   ...methodConfig,
   readOnlyCacheSourceBytes: z.boolean().default(false),
+  readOnlyScreen: evidenceScreenSchema.optional(),
   readOnlyEvidenceTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
   readOnlyReviewResidualTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16).default([]),
-  ownerAgent: agentId.default("build"),
+  ownerAgent: agentId.default("orchestrator"),
+  legacyOwner: z.object({ sessionID: z.string().min(1).max(256), agent: agentId }).strict().optional(),
   checkerAgent: agentId.default("alg-investigation-checker"),
   adapter: InvestigationAdapterSchema.optional(),
   approvedJob: InvestigationWorkInputSchema.optional(),
@@ -160,7 +163,7 @@ function explicitlyRequests(request: SessionContext, action: "diagnostics" | "pr
   return /\b(?:read|show|display|fetch|retrieve|inspect|verify|review|quote|print|view|what is) (?:me )?(?:the )?(?:(?:current|approved|research) )*procedure\b|^\s*procedure\s*$/i.test(text ?? "")
 }
 
-function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false, hasInvestigation = true) {
+function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false, hasInvestigation = true, checkpointRevision?: number | "index") {
   const tool = request.tools?.[TOOL]
   // Host permissions and the registered execution contract still apply to every call.
   if (!tool || !isDeepStrictEqual(tool.input, input)) return
@@ -173,7 +176,7 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
       return isMethodAction(action) ? [...required, ...optional] : required
     }))
     if (refutation && fields.has("next_action")) fields.add("refutation")
-    if (readOnly && fields.has("next_action")) {
+    if (readOnly && hasInvestigation && fields.has("next_action")) {
       fields.add("evidence_refs")
       fields.add("report_decision")
     }
@@ -184,6 +187,12 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
       if ("synthesis" in input.properties && !checker) fields.add("synthesis")
     }
     const properties = Object.fromEntries(Object.entries(input.properties).filter(([name]) => fields.has(name)))
+    if (checkpointRevision !== undefined && fields.has("expected_decision_revision")) {
+      properties.expected_decision_revision = { ...input.properties.expected_decision_revision,
+        description: checkpointRevision === "index"
+          ? "Use decision_revision from the ALG evidence index, or 0 before opening. Required for set_next_measurement and record_finding. Refresh with status after a conflict."
+          : `Current decision revision: ${checkpointRevision}. Required for set_next_measurement and record_finding. Refresh after a conflict.` }
+    }
     const guidance = methodDescription(available)
     tools[TOOL] = { ...tool, ...(guidance && { description: tool.description + " " + guidance }), input: structuredClone({
       ...input, required: checker ? ["action", "runId"] : ["action"],
@@ -308,13 +317,16 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const config = parsed.data
   const readOnly = config.investigationMode === "read-only"
   const graphLoop = config.graphLoop
+  const directCheckpoint = !!config.readOnlyScreen && !graphLoop
   const turnRouting = config.turnRouting
   if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
       (config.methodRecipes.length && !config.methodLearning)) throw new Error("METHOD_LEARNING_REQUIRES_READ_ONLY_GRAPH")
   const investigationInput = registeredInput(readOnly, graphLoop, !!turnRouting, config.methodLearning)
   const investigationDescription = turnRouting
     ? "Use status to recall earlier project findings when needed. Use create to begin an investigation. Answer self-contained requests directly."
-    : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report."
+    : directCheckpoint ? "To record a next step, call set_next_measurement directly with expected_decision_revision and next_action. No create, status or procedure lookup needed. Omit evidence_refs for a question. Page evidenceRef values are report citations only. A successful write confirms persistence. Use status for conflicts or exact receipt IDs."
+    : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report." +
+        (config.readOnlyScreen ? " For set_next_measurement, use evidence_refs only with exact references or receipt IDs returned by status. Page evidenceRef values are report citations. Omit evidence_refs for an unverified next step." : "")
     : "Manage the investigation. Use the projected procedure and the native skill tool for required activation."
   if (turnRouting && (!graphLoop || !readOnly || !config.enabled)) throw new Error("TURN_ROUTING_REQUIRES_READ_ONLY_GRAPH")
   if (graphLoop && !readOnly) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
@@ -327,21 +339,28 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   }
   if (!readOnly && (config.readOnlyEvidenceTools.length || config.readOnlyCacheSourceBytes)) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
+  if (config.readOnlyScreen && (!config.enabled || !readOnly || !config.approvedProcedure ||
+      !config.readOnlyEvidenceTools.includes(config.readOnlyScreen.tool))) throw new Error("READ_ONLY_SCREEN_UNQUALIFIED")
+  const nativeChecker = config.readOnlyScreen?.nativeChecker
+  if (nativeChecker && (graphLoop || nativeChecker.agent === config.ownerAgent ||
+      config.readOnlyEvidenceTools.includes(nativeChecker.tool))) throw new Error("READ_ONLY_CHECKER_UNQUALIFIED")
   const runtimeSha256 = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex")
   const directory = await canonicalDirectory(ctx.location.directory)
-  const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent)
+  const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent,
+    session => checkOwner(session))
   const procedures = new ResearchProcedure(ctx, directory, config.approvedProcedure, config.approvedProcedureSha256)
   if (config.preQueryPolicy && (!config.enabled || !config.approvedProcedure)) throw new Error("PRE_QUERY_REQUIRES_APPROVED_PROCEDURE")
   if (config.continueOnEvidence && !config.enabled) throw new Error("CONTINUATION_REQUIRES_ENABLED_INVESTIGATION")
   if (config.childAudit && (!config.enabled || !config.approvedProcedure || config.childAudit.agent === config.ownerAgent))
     throw new Error("CHILD_AUDIT_REQUIRES_APPROVED_INVESTIGATION_AND_DISTINCT_AGENT")
-  const activationSchema = z.object({ source: procedureDigestSchema, body: procedureDigestSchema }).strict()
+  const activationSchema = z.object({ agent: agentId, source: procedureDigestSchema, body: procedureDigestSchema }).strict()
   function activationPath(ownerId: string) {
-    return runContainedPath(directory, journal(ownerId).runId, "activated-" + config.preQueryPolicy!.procedure.sourceSha256 + ".json")
+    // Legacy activation-only receipts have no verified agent. Require a fresh native activation.
+    return runContainedPath(directory, journal(ownerId).runId, "activated-v2-" + config.preQueryPolicy!.procedure.sourceSha256 + ".json")
   }
   async function activationRecorded(id: string, pin: ProcedurePin) {
     const seen = await readReceipt(activationPath(id), activationSchema)
-    return seen?.source === pin.sourceSha256 && seen.body === pin.sha256
+    return seen?.agent === config.ownerAgent && seen.source === pin.sourceSha256 && seen.body === pin.sha256
   }
   const gate = createPreQueryGate(config.preQueryPolicy, procedures, activationRecorded)
   const bridge = trustedBridge(config, ctx.location.project.id, gate)
@@ -359,6 +378,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   }
   const learningProjections = new WeakMap<SessionContext, LearningProjection>()
   const learningToolProjections = new WeakMap<RequestTool, LearningProjection>()
+  const projectedScreens = new WeakSet<SessionContext["messages"][number]>()
   let observedEvidenceTool: string | undefined
   const brief = bridge ? new OwnerBrief(host, async owner => {
     if (graphLoop) return null
@@ -400,6 +420,32 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
 
   function journal(ownerSessionId: string): WorkerJournal {
     return new WorkerJournal(directory, ctx.location.project.id, ownerSessionId)
+  }
+
+  function counts(owner: Session, view?: V2InvestigationView | null) {
+    return screenJournal(journal(owner.id), config.readOnlyScreen!, config.ownerAgent,
+      [owner.projectID, runtimeSha256, config.approvedProcedureSha256!], view)
+  }
+
+  // A session can change primary agents. Keep one immutable owner across both investigation
+  // modes and the associated checker, evidence and continuation journals.
+  async function checkOwner(session: Session, claim = false) {
+    const store = journal(session.id)
+    const pinned = await store.read("owner")
+    const recheck = async () => {
+      await host.liveOwner({ sessionID: session.id, agent: config.ownerAgent as NonNullable<Session["agent"]> })
+    }
+    if (pinned) {
+      if (pinned.agent !== config.ownerAgent) throw new Error("OWNER_AGENT_MISMATCH")
+      if (claim) await recheck()
+      return
+    }
+    if (hasInvestigationHistory(scope(session))) {
+      if (config.legacyOwner?.sessionID !== session.id || config.legacyOwner.agent !== config.ownerAgent)
+        throw new Error("LEGACY_OWNER_CONFIRMATION_REQUIRED")
+    } else if (!claim) return
+    // Exclusive publication fences racing plugin instances. Never replace an existing owner.
+    await store.pinOwner(config.ownerAgent, recheck)
   }
 
   function selectedProcedure(view: V2InvestigationView | null | undefined, reload = true) {
@@ -837,6 +883,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     switch (action) {
       case "read": case "result": throw new Error("CHECKER_REQUIRED")
       case "create": {
+        await checkOwner(owner, true)
         const view = bridge.create(scope(owner))
         return withLearningOpportunity(owner, view, call.signal, await verifiedInvestigation(view) ?? {}, "create", record)
       }
@@ -883,17 +930,33 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }
       case "set_next_measurement": {
         if (readOnly) {
+          const measurement = { expected_decision_revision: input.expected_decision_revision!, next_action: input.next_action! }
+          const opening = directCheckpoint && !bridge.hasPrimary(scope(owner))
+          if (opening) {
+            if (measurement.expected_decision_revision !== 0) throw new Error("STALE_INVESTIGATION_DECISION_REVISION")
+            if (input.evidence_refs !== undefined || input.report_decision) throw new Error("INVESTIGATION_REQUIRED")
+            assertNextMeasurement(measurement.next_action)
+          }
           let proofPin: ProcedurePin | undefined
           let decisionSources: V2InvestigationView["decisionSources"]
           const observe = (sources: NonNullable<typeof decisionSources>) => {
             decisionSources = sources
             return sources
           }
-          const view = await bridge.setNextMeasurement(scope(owner), {
-            expected_decision_revision: input.expected_decision_revision!, next_action: input.next_action!,
-          }, async () => {
+          const verify = async () => {
             const current = await procedures.current()
             const pin = current && pinOfProcedure(current)
+            if (directCheckpoint) {
+              const fresh = await host.owner(call)
+              await assertReadOnlyTool(fresh, TOOL)
+              if (opening) {
+                await assertReadOnlyTool(fresh, config.readOnlyScreen!.tool)
+                if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
+                await checkOwner(fresh, true)
+              }
+              await procedures.require(pin, false)
+              if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
+            }
             if (proofPin && !isDeepStrictEqual(proofPin, pin)) throw new Error("EVIDENCE_APPROVAL_CHANGED")
             const existing = graphLoop && bridge.primary(scope(owner))
             if (existing && existing.decision_revision && isDeepStrictEqual(existing.procedurePin, pin)) {
@@ -907,7 +970,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
               }
             }
             return pin
-          }, async () => {
+          }
+          const observeDecision = async () => {
             const requested = input.evidence_refs ?? []
             const reads = requested.length || input.report_decision ? await observeReads(owner) : undefined
             const refs = await reads?.store.checkReferences(requested) ?? []
@@ -929,13 +993,32 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             await calculation?.authorize()
             if (proof) proofPin = calculation?.pin
             return observe({ sources, ...(proof ? { calculationProof: proof } : {}) })
-          }).catch(error => {
-            if (error instanceof ReusedDecision) return error
-            throw error
-          })
+          }
+          const view = opening ? bridge.openQuestion(scope(owner), measurement, (await verify())!)
+            : await bridge.setNextMeasurement(scope(owner), measurement, verify, observeDecision).catch(error => {
+              if (error instanceof ReusedDecision) return error
+              throw error
+            })
           if (view instanceof ReusedDecision) return { investigationMode: "read-only", work: null,
             decision_revision: view.view.decision_revision, outcome: "reused", reason: view.reason }
-          return { ...investigation(view), ...(graphLoop && { outcome: "recorded" }) }
+          const receipt = directCheckpoint && !view.decisionSources
+            ? { investigationMode: "read-only", work: null, revision: view.revision, decision_revision: view.decision_revision,
+                decision: { next_action: view.decision.next_action }, decision_authority: "unverified_question", outcome: "recorded" }
+            : { ...investigation(view), ...(graphLoop && { outcome: "recorded" }) }
+          if (config.readOnlyScreen && view.procedurePin) {
+            // A failed optional snapshot cannot turn a committed decision into a failed write.
+            try {
+              const recent = await ctx.session.context({ sessionID: owner.id })
+              const fresh = await host.owner(call)
+              await assertReadOnlyTool(fresh, TOOL)
+              await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
+              if (await selectedProcedure(view, false)) {
+                const relay = await nativeScreenRelay(ctx, fresh, config.readOnlyScreen, recent, view.decision_revision, runtimeSha256)
+                await counts(fresh, view).save(recent, relay)
+              }
+            } catch { return { ...receipt, screen: "unavailable" } }
+          }
+          return receipt
         }
         // Link to facts that were available *before* this write. A later audit
         // cannot retrospectively certify an earlier recommendation.
@@ -1062,7 +1145,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const store = journal(candidate.parentID)
       const binding = await store.read("binding")
       if (!binding || !await host.verifyWorker(candidate, binding)) return undefined
-      await host.owner({ sessionID: candidate.parentID, agent: config.ownerAgent as NonNullable<Session["agent"]> })
+      // A parent losing authority must not release the child's permission or retry restrictions.
       return { session: candidate, binding, store }
     } catch {
       return undefined
@@ -1073,6 +1156,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     clearLearningHint(request)
     if (disposed) return
     delivery.clear(request)
+    if (config.readOnlyScreen) request.messages = request.messages.filter(m => !projectedScreens.has(m))
     graph?.clear(request)
     methods?.clear(request)
     // The native host assembles keyed entries before either hook. Scrub inherited
@@ -1086,8 +1170,18 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (graph) graph.instruction(request, text)
       else request.system.push({ type: "text", text })
     }
+    function hideOwnerTools(keepChecker = false) {
+      if (!request.tools) return
+      const tools = { ...request.tools }
+      if (!keepChecker) delete tools[TOOL]
+      if (config.teamSourcesRegistrySha256) delete tools[TEAM_TOOL]
+      if (config.researchRoles) delete tools[RESEARCH_TOOL]
+      request.tools = tools
+    }
     if (request.agent === config.checkerAgent) {
+      hideOwnerTools(!compacting)
       const presentChecker = (available: Action[]) => {
+        if (!available.length) return hideOwnerTools()
         if (!compacting && config.checkerAgent !== config.ownerAgent) presentTool(request, investigationInput, available, true, false, readOnly, graphLoop)
       }
       if (readOnly || !bridge || (!config.approvedProcedure && (compacting || !request.tools?.[TOOL]))) return presentChecker([])
@@ -1095,6 +1189,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (!worker) return presentChecker([])
       const { binding, session, store } = worker
       try {
+        await host.owner({ sessionID: session.parentID!, agent: config.ownerAgent as NonNullable<Session["agent"]> })
         const grant = await store.read("grant")
         if (!grant || grant.work_key !== binding.work_key || grant.manifest_digest !== binding.manifest_digest ||
             (await store.read("prompt"))?.promptId !== binding.promptId) return presentChecker([])
@@ -1127,15 +1222,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }
       return
     }
-    const withoutMethods = () => {
-      if (methods) presentTool(request, investigationInput, [...readOnlyActions], false, false, readOnly, graphLoop)
-    }
-    if (request.agent !== config.ownerAgent) return withoutMethods()
+    if (request.agent !== config.ownerAgent) return hideOwnerTools()
     let owner: Session
     try {
       owner = await host.owner(request)
     } catch {
-      return withoutMethods()
+      return hideOwnerTools()
     }
     if (!compacting && config.checkerAgent !== config.ownerAgent) {
       if (hasBrief) request.messages = projectPreQueryReceipts(request.messages, runtimeSha256)
@@ -1149,7 +1241,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
         ? await methods.prepare(request, methodCall(owner, view, historyForTurn), compacting).catch((): Action[] => [])
         : []
-      if (methods && compacting && !route) withoutMethods()
+      if (methods && compacting && !route) presentTool(request, investigationInput, [...readOnlyActions], false, false, readOnly, graphLoop)
       if (route?.mode === "passive" && !compacting) {
         if (!request.tools?.[TOOL]) return
         const hasInvestigation = view === undefined ? !!bridge?.hasPrimary(scope(owner)) : view !== null
@@ -1173,19 +1265,36 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const genuineTool = methods && graph && readOnly && !compacting && !route?.compactionId &&
         nativeTool?.description === investigationDescription && isDeepStrictEqual(nativeTool.input, investigationInput)
         ? nativeTool : undefined
+      // Use the same authorized observation for the tool presentation and the
+      // index. Screen pages alone are not source receipts for a report.
+      const screenEvidence = nativeChecker && !compacting && view && hasBrief
+        ? (await observeReads(owner, historyForTurn)).evidence : undefined
       if (!compacting && config.checkerAgent !== config.ownerAgent) {
         const settled = view?.work?.status === "result_recorded" || view?.work?.status === "reusable"
         const binding = settled ? await store.read("binding") : undefined
-        const available: Action[] = !bridge ? ["diagnostics"] : readOnly
-          ? view ? ["status", "set_next_measurement", "record_finding", "render_report"] : ["create", "status"]
-          : ownerActions(view ?? null, !!binding, !!binding && !!await store.read("grant"))
+        // A finding may describe a gap even without support. Only expand the
+        // receipt and report fields when there is data to address.
+        const details = nativeChecker
+          ? !!(view?.decisionSources || screenEvidence?.sources.length || screenEvidence?.findings.length)
+          : view !== null
+        let available: Action[]
+        if (!bridge) available = ["diagnostics"]
+        else if (!readOnly) available = ownerActions(view ?? null, !!binding, !!binding && !!await store.read("grant"))
+        else if (nativeChecker) {
+          available = ["create", "status", "set_next_measurement", "record_finding"]
+          if (view?.decisionSources) available.push("render_report")
+        } else {
+          available = view ? ["status", "set_next_measurement", "record_finding", "render_report"] : ["create", "status"]
+          if (directCheckpoint && !view) available.push("set_next_measurement")
+        }
         if (bridge && explicitlyRequests(request, "diagnostics")) available.push("diagnostics")
         if (config.approvedProcedure && (readOnly || explicitlyRequests(request, "procedure"))) available.push("procedure")
         if (route && view) available.push("create") // Idempotently open an existing investigation for this turn.
         available.push(...presentMethods)
         const presented = !presentMethods.length && route && route.mode !== "passive" && presentTurnTool(request, investigationInput,
           route.mode, available, turnRouting === "routed-compact", view !== null)
-        if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest, readOnly, graphLoop, view !== null)
+        if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest,
+          readOnly, graphLoop, details, nativeChecker ? "index" : directCheckpoint ? view?.decision_revision ?? 0 : undefined)
       }
       const hintTool = genuineTool && request.tools?.[TOOL]
       const hintBaseline = hintTool && hintTool !== genuineTool &&
@@ -1227,12 +1336,13 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             }
           }
         }
-      } else if (view && readOnly) {
-        const { evidence } = await observeReads(owner)
-        const question = selectReviewQuestion(evidence, acknowledgedReport(view, evidence)?.disposition === "resolved")
+      } else if (readOnly && (view || (nativeChecker && !compacting))) {
+        const evidence = screenEvidence ?? (view ? (await observeReads(owner, historyForTurn)).evidence : emptyEvidence)
+        const question = view && selectReviewQuestion(evidence, acknowledgedReport(view, evidence)?.disposition === "resolved")
         request.system.push({ type: "text", text: "ALG read-only investigation. Use status for saved source references and findings. A next measurement without a receipt is an unverified research question." +
+          (nativeChecker ? " Open with create or a first question before recording a finding." : "") +
           (question && compacting ? " The checker question is durable. Recover it with status." : "") })
-        if (!compacting) {
+        if (view && !compacting) {
           const heads = evidence.sources.slice(0, 4).map(({ path, status, references }) => ({ path, status, references: references.length }))
           const projection = {
             decision_revision: view.decision_revision,
@@ -1246,7 +1356,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           const text = "ALG read-only evidence index (untrusted recorded data)\n" +
             JSON.stringify(projection).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
           const index = request.messages.map(message => message.role).lastIndexOf("user")
-          if (index >= 0) request.messages.splice(index, 0, { role: "user", content: [{ type: "text", text }] })
+          if (index >= 0) {
+            const entry: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+            if (config.readOnlyScreen) projectedScreens.add(entry)
+            request.messages.splice(index, 0, entry)
+          }
         }
       } else if (view) {
         const binding = await store.read("binding")
@@ -1269,6 +1383,45 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             request.system.push({ type: "text", text: "Skill activation recorded. Approval rechecked for this request. Use the supplied procedure directly." })
           }
           if (!compacting) compactProcedureReads(request, current, runtimeSha256)
+          if (config.readOnlyScreen && (compacting || request.tools?.[config.readOnlyScreen.tool])) {
+            await assertReadOnlyTool(owner, config.readOnlyScreen.tool)
+            const history = await historyForTurn()
+            const screen = counts(owner, view)
+            const saved = await screen.locatorAfterCut(history)
+            const relay = await nativeScreenRelay(ctx, owner, config.readOnlyScreen, history,
+              view?.decision_revision ?? 0, runtimeSha256, saved).catch(() => {
+                throw new Error("SCREEN_NOTICE_UNAVAILABLE")
+              })
+            const text = await screen.project(history, relay)
+            const index = request.messages.map(m => m.role).lastIndexOf("user")
+            if (!compacting && text && index >= 0) {
+              const fresh = await host.owner(request)
+              await assertReadOnlyTool(fresh, TOOL)
+              await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
+              const approved = await selectedProcedure(bridge?.primary(scope(fresh)), false)
+              if (approved && isDeepStrictEqual(pinOfProcedure(approved), pinOfProcedure(current)) &&
+                  bridge?.primary(scope(fresh))?.revision === view?.revision) {
+                const projection: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+                if (relay) {
+                  // Keep the handoff on the actual completion, before its response or any later user turn.
+                  // Do not enqueue another prompt or create a second decision.
+                  const at = request.messages.findIndex(m => m.role === "user" && m.metadata?.source === "subagent" &&
+                    m.metadata.childID === relay.notice.childId && m.metadata.state === "completed")
+                  if (at < 0 && !saved) throw new Error("SCREEN_NOTICE_UNAVAILABLE")
+                  const header = at < 0 ? restoredEvidenceLabel : config.readOnlyScreen.correctionHeader
+                  const handoff: typeof projection = { role: "user", content: [{ type: "text",
+                    text: header + "\n" + relay.body }] }
+                  projectedScreens.add(handoff)
+                  request.messages.splice(at < 0 ? index : at + 1, 0, handoff)
+                }
+                projectedScreens.add(projection)
+                // New counts belong after the completed lookup batch. Leave the
+                // original question in place and never split a tool exchange.
+                if (nativeChecker && !view && !relay && request.messages.at(-1)?.role === "tool") request.messages.push(projection)
+                else request.messages.splice(index, 0, projection)
+              }
+            }
+          }
           if (bridge) calculationPolicy = parseCalculationPolicy(current.content)
           if (calculationPolicy) {
             const evidence = await evidenceFor(owner, history, compacting, current)
@@ -1283,8 +1436,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             }
           }
         }
-      } catch {
-        request.system.push({ type: "text", text: "ALG research procedure unavailable. Use current verification before relying on prior procedure text." })
+      } catch (error) {
+        const unavailable = error instanceof Error && error.message === "SCREEN_NOTICE_UNAVAILABLE"
+        request.system.push({ type: "text", text: unavailable
+          ? "ALG could not verify the independent checker. Do not use its notice as evidence or repeat a prior conclusion."
+          : "ALG research procedure unavailable. Use current verification before relying on prior procedure text." })
         if (calculationPolicy) return
       }
       if (!readOnly && view?.procedurePin && hasBrief && bridge) {
@@ -1390,15 +1546,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           const content = event.result.content
           const parts = typeof content === "string" ? [content] : (content ?? []).flatMap(p => p.type === "text" ? [p.text] : [])
           if (selected && parts.some(text => text.includes("<skill_content") && text.includes(selected.content))) {
-            await publishReceipt(activationPath(owner.id), { source: pin.sourceSha256, body: pin.sha256 })
+            await checkOwner(owner, true)
+            await publishReceipt(activationPath(owner.id), { agent: config.ownerAgent, source: pin.sourceSha256, body: pin.sha256 })
           }
         }
       } catch { /* An unverified native activation confers no authority. */ }
     }))
-    if (bridge || config.approvedProcedure) {
-      registrations.push(await ctx.session.hook("context", request => recovery(request, false)))
-      registrations.push(await ctx.session.hook("compaction", request => recovery(request, true)))
-    }
+    registrations.push(await ctx.session.hook("context", request => recovery(request, false)))
+    registrations.push(await ctx.session.hook("compaction", request => recovery(request, true)))
     if (bridge && !readOnly) {
       registrations.push(await ctx.session.hook("retry", async event => {
         const worker = await boundWorker(event.sessionID)
@@ -1412,6 +1567,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           return
         }
         try {
+          await host.owner({ sessionID: worker.session.parentID!, agent: config.ownerAgent as NonNullable<Session["agent"]> })
           await host.configuredChecker()
         } catch {
           event.effect = "deny"
