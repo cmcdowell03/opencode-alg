@@ -55,7 +55,7 @@ export function startTransport(options: {
         }
         if (body.model !== options.id || !Array.isArray(body.messages)) return respond(new Response(null, { status: 400 }))
         receipt.tools = (body.tools ?? []).flatMap(tool => tool.function?.name ?? tool.name ?? [])
-        receipt.investigationSchema = investigationSchema(body.tools)
+        receipt.investigationSchema = investigationSchema(body.tools, body.messages)
         receipt.calculatedFieldCount = calculatedFieldCount(body.messages)
         Object.assign(receipt, screenDelivery(body.messages))
         const content = body.messages.map(message => textOf(message.content))

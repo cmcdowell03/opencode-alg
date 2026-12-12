@@ -163,7 +163,7 @@ function explicitlyRequests(request: SessionContext, action: "diagnostics" | "pr
   return /\b(?:read|show|display|fetch|retrieve|inspect|verify|review|quote|print|view|what is) (?:me )?(?:the )?(?:(?:current|approved|research) )*procedure\b|^\s*procedure\s*$/i.test(text ?? "")
 }
 
-function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false, hasInvestigation = true, checkpointRevision?: number) {
+function presentTool(request: SessionContext, input: ReturnType<typeof registeredInput>, available: Action[], checker = false, refutation = false, readOnly = false, graphLoop = false, hasInvestigation = true, checkpointRevision?: number | "index") {
   const tool = request.tools?.[TOOL]
   // Host permissions and the registered execution contract still apply to every call.
   if (!tool || !isDeepStrictEqual(tool.input, input)) return
@@ -189,7 +189,9 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
     const properties = Object.fromEntries(Object.entries(input.properties).filter(([name]) => fields.has(name)))
     if (checkpointRevision !== undefined && fields.has("expected_decision_revision")) {
       properties.expected_decision_revision = { ...input.properties.expected_decision_revision,
-        description: `Current decision revision: ${checkpointRevision}. Required for set_next_measurement and record_finding. Refresh after a conflict.` }
+        description: checkpointRevision === "index"
+          ? "Use decision_revision from the ALG evidence index, or 0 before opening. Required for set_next_measurement and record_finding. Refresh with status after a conflict."
+          : `Current decision revision: ${checkpointRevision}. Required for set_next_measurement and record_finding. Refresh after a conflict.` }
     }
     const guidance = methodDescription(available)
     tools[TOOL] = { ...tool, ...(guidance && { description: tool.description + " " + guidance }), input: structuredClone({
@@ -1263,13 +1265,28 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const genuineTool = methods && graph && readOnly && !compacting && !route?.compactionId &&
         nativeTool?.description === investigationDescription && isDeepStrictEqual(nativeTool.input, investigationInput)
         ? nativeTool : undefined
+      // Use the same authorized observation for the tool presentation and the
+      // index. Screen pages alone are not source receipts for a report.
+      const screenEvidence = nativeChecker && !compacting && view && hasBrief
+        ? (await observeReads(owner, historyForTurn)).evidence : undefined
       if (!compacting && config.checkerAgent !== config.ownerAgent) {
         const settled = view?.work?.status === "result_recorded" || view?.work?.status === "reusable"
         const binding = settled ? await store.read("binding") : undefined
-        const available: Action[] = !bridge ? ["diagnostics"] : readOnly
-          ? view ? ["status", "set_next_measurement", "record_finding", "render_report"] : ["create", "status"]
-          : ownerActions(view ?? null, !!binding, !!binding && !!await store.read("grant"))
-        if (directCheckpoint && !view) available.push("set_next_measurement")
+        // A finding may describe a gap even without support. Only expand the
+        // receipt and report fields when there is data to address.
+        const details = nativeChecker
+          ? !!(view?.decisionSources || screenEvidence?.sources.length || screenEvidence?.findings.length)
+          : view !== null
+        let available: Action[]
+        if (!bridge) available = ["diagnostics"]
+        else if (!readOnly) available = ownerActions(view ?? null, !!binding, !!binding && !!await store.read("grant"))
+        else if (nativeChecker) {
+          available = ["create", "status", "set_next_measurement", "record_finding"]
+          if (view?.decisionSources) available.push("render_report")
+        } else {
+          available = view ? ["status", "set_next_measurement", "record_finding", "render_report"] : ["create", "status"]
+          if (directCheckpoint && !view) available.push("set_next_measurement")
+        }
         if (bridge && explicitlyRequests(request, "diagnostics")) available.push("diagnostics")
         if (config.approvedProcedure && (readOnly || explicitlyRequests(request, "procedure"))) available.push("procedure")
         if (route && view) available.push("create") // Idempotently open an existing investigation for this turn.
@@ -1277,7 +1294,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         const presented = !presentMethods.length && route && route.mode !== "passive" && presentTurnTool(request, investigationInput,
           route.mode, available, turnRouting === "routed-compact", view !== null)
         if (!presented) presentTool(request, investigationInput, available, false, settled && !!view?.work?.manifest_digest,
-          readOnly, graphLoop, view !== null, directCheckpoint ? view?.decision_revision ?? 0 : undefined)
+          readOnly, graphLoop, details, nativeChecker ? "index" : directCheckpoint ? view?.decision_revision ?? 0 : undefined)
       }
       const hintTool = genuineTool && request.tools?.[TOOL]
       const hintBaseline = hintTool && hintTool !== genuineTool &&
@@ -1319,12 +1336,13 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             }
           }
         }
-      } else if (view && readOnly) {
-        const { evidence } = await observeReads(owner, historyForTurn)
-        const question = selectReviewQuestion(evidence, acknowledgedReport(view, evidence)?.disposition === "resolved")
+      } else if (readOnly && (view || (nativeChecker && !compacting))) {
+        const evidence = screenEvidence ?? (view ? (await observeReads(owner, historyForTurn)).evidence : emptyEvidence)
+        const question = view && selectReviewQuestion(evidence, acknowledgedReport(view, evidence)?.disposition === "resolved")
         request.system.push({ type: "text", text: "ALG read-only investigation. Use status for saved source references and findings. A next measurement without a receipt is an unverified research question." +
+          (nativeChecker ? " Open with create or a first question before recording a finding." : "") +
           (question && compacting ? " The checker question is durable. Recover it with status." : "") })
-        if (!compacting) {
+        if (view && !compacting) {
           const heads = evidence.sources.slice(0, 4).map(({ path, status, references }) => ({ path, status, references: references.length }))
           const projection = {
             decision_revision: view.decision_revision,
@@ -1338,7 +1356,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           const text = "ALG read-only evidence index (untrusted recorded data)\n" +
             JSON.stringify(projection).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
           const index = request.messages.map(message => message.role).lastIndexOf("user")
-          if (index >= 0) request.messages.splice(index, 0, { role: "user", content: [{ type: "text", text }] })
+          if (index >= 0) {
+            const entry: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+            if (config.readOnlyScreen) projectedScreens.add(entry)
+            request.messages.splice(index, 0, entry)
+          }
         }
       } else if (view) {
         const binding = await store.read("binding")
@@ -1393,7 +1415,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
                   request.messages.splice(at < 0 ? index : at + 1, 0, handoff)
                 }
                 projectedScreens.add(projection)
-                request.messages.splice(index, 0, projection)
+                // New counts belong after the completed lookup batch. Leave the
+                // original question in place and never split a tool exchange.
+                if (nativeChecker && !view && !relay && request.messages.at(-1)?.role === "tool") request.messages.push(projection)
+                else request.messages.splice(index, 0, projection)
               }
             }
           }

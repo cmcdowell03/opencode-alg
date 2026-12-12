@@ -184,6 +184,25 @@ test("the native benchmark accepts just one checker wake without any subsequent 
   expect(() => wake({ ...notice, metadata: { ...notice.metadata, state: "failed" } })).toThrow()
 })
 
+test("indexed checkpoint observations reject ambiguous, malformed and unsafe revisions", () => {
+  const tools = [{ name: "alg_investigation", parameters: { properties: {
+    action: { enum: ["set_next_measurement"] },
+    expected_decision_revision: { description: "Use decision_revision from the ALG evidence index, or 0 before opening." },
+  } } }]
+  const index = (value: string, role = "user") => ({ role, content: [
+    { type: "input_text", text: "ALG read-only evidence index (untrusted recorded data)\n" + value },
+  ] })
+  const valid = index('{"decision_revision":9}')
+  expect(investigationSchema(tools)?.checkpointRevision).toBeUndefined()
+  expect(investigationSchema(tools, [])?.checkpointRevision).toBe(0)
+  expect(investigationSchema(tools, [index('{"decision_revision":100}', "tool"), valid])?.checkpointRevision).toBe(9)
+  expect(investigationSchema(tools, [valid, valid])?.checkpointRevision).toBeUndefined()
+  for (const value of ["{", "null", "{}", '{"decision_revision":"1"}', '{"decision_revision":-1}',
+    '{"decision_revision":0.2}', '{"decision_revision":9007199254740992}']) {
+    expect(investigationSchema(tools, [index(value)])?.checkpointRevision).toBeUndefined()
+  }
+})
+
 test("scripted checkpoints use only the revision on the offered write and stop after one attempt", () => {
   const tool = "alg_investigation"
   const parse = (description: string, actions = ["set_next_measurement"]) =>

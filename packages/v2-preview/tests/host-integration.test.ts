@@ -10,6 +10,8 @@ import { hashObject } from "../../../src/session-memory/store.ts"
 import runtime from "../src/index.ts"
 import { TOOL } from "../src/host.ts"
 import { WorkerJournal } from "../src/journal.ts"
+import { researchScreen } from "../benchmark/verified-research.ts"
+import { investigationSchema } from "../benchmark/input-usage.ts"
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -380,6 +382,86 @@ test("a screened owner can checkpoint directly and recover the exact acknowledge
   expect(await again.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Check source times." }))
     .toMatchObject({ ok: true, decision_revision: 2, screen: "unavailable" })
   expect(f.serviceCalls).toEqual([])
+})
+
+async function pairedScreen(f: Awaited<ReturnType<typeof fixture>>) {
+  return { ...await screened(f), readOnlyScreen: { ...researchScreen, tool: "sample_read",
+    nativeChecker: { agent: "auditor", tool: "audit_read", audit: "clock-audit", monitor: "monitor" } } }
+}
+
+test("new grouped counts preserve the question and completed exchange and disappear on denial", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await pairedScreen(f) })
+  const row = { lot: "L", wafer: "W", defect: true, recordedMinute: 30, dispatchedMinute: 1,
+    completedMinute: 10, chamber: "A", state: "completed", step: "ETCH_MAIN" }
+  const pages = ["inspection", "dispatch", "route"].map(source => ({
+    source, evidenceRef: "ref-" + source, offset: 0, nextCursor: null, totalRows: 1, rows: [row],
+  }))
+  const content = [{ type: "text", text: JSON.stringify({ status: "ok", op: "lookup", pages }) }]
+  f.histories.set(owner, [{ type: "assistant", agent: "build", content: [
+    { type: "tool", name: "sample_read", state: { status: "completed", content,
+      input: { pages: pages.map(({ source }) => ({ source })) } } },
+  ] }])
+  const original = [{ role: "user", content: [{ type: "text", text: "Compare." }] },
+    { role: "assistant", content: [] }, { role: "tool", content }]
+  const request = { sessionID: owner, agent: "build", system: [], messages: structuredClone(original),
+    tools: { sample_read: {}, [TOOL]: { description: "ALG", input: host.toolInput } } }
+  await host.hooks.get("context")!(request)
+  expect(request.messages.slice(0, -1)).toEqual(original)
+  expect(request.messages.at(-1)?.content[0]?.text).toStartWith("ALG grouped counts (untrusted data")
+  f.state.denySample = true
+  await host.hooks.get("context")!(request)
+  expect(request.messages).toEqual(original)
+})
+
+test("paired checkpoints change the current index without rewriting the tool or losing receipt-based actions", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await pairedScreen(f) })
+  const assemble = async () => {
+    const request = { sessionID: owner, agent: "build", system: [], messages: [
+      { role: "user", content: [{ type: "text", text: "Continue." }] },
+    ], tools: { [TOOL]: { description: "ALG", input: host.toolInput } } }
+    await host.hooks.get("context")!(request)
+    const parameters = request.tools[TOOL]!.input
+    const revision = investigationSchema([{ name: TOOL, parameters }], request.messages)?.checkpointRevision
+    return { parameters, revision, system: request.system, body: JSON.stringify(request.messages) }
+  }
+  const before = await assemble()
+  expect(before.revision).toBe(0)
+  expect(before.parameters.properties).not.toHaveProperty("report_decision")
+  for (const revision of [1, 2]) {
+    expect(await host.call("set_next_measurement", {
+      expected_decision_revision: revision - 1, next_action: "Question " + revision,
+    })).toMatchObject({ ok: true, decision_revision: revision })
+    const current = await assemble()
+    expect(current.parameters).toEqual(before.parameters)
+    expect(current.system).toEqual(before.system)
+    expect(current.revision).toBe(revision)
+    expect(current.body).toContain("Question " + revision)
+    expect(current.body).not.toContain("Question " + (revision - 1))
+    expect(current.body.match(/ALG read-only evidence index/g)).toHaveLength(1)
+  }
+  expect(await host.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Old." }))
+    .toMatchObject({ ok: false, error: "STALE_INVESTIGATION_DECISION_REVISION" })
+  expect(before.parameters.properties.action.enum).toContain("record_finding")
+  expect(before.parameters.properties.action.enum).not.toContain("render_report")
+  const path = "sample.md"
+  f.histories.set(owner, [{ type: "assistant", id: "msg_read", content: [
+    { type: "tool", name: "sample_read", id: "call_read", time: { created: 1, completed: 2 },
+      state: { status: "completed", input: { path }, content: [{ type: "text",
+        text: JSON.stringify({ path, content: "Sample evidence.", receipt: "receipt-sample" }) }] } },
+  ] }])
+  const expanded = await assemble()
+  expect(expanded.parameters.properties).toHaveProperty("evidence_refs")
+  expect(expanded.parameters.properties).toHaveProperty("report_decision")
+  expect(expanded.parameters.properties).toHaveProperty("source_path")
+  expect(await host.call("set_next_measurement", { expected_decision_revision: 2,
+    evidence_refs: [path], next_action: "Verify the sample." })).toMatchObject({ ok: true, decision_revision: 3 })
+  expect((await assemble()).parameters.properties.action.enum).toContain("render_report")
+  f.state.denySample = true
+  const denied = await assemble()
+  expect(denied.body).not.toContain(path)
+  expect(denied.revision).toBeUndefined()
 })
 
 test("implicit open rejects malformed, stale, unauthorized or evidence-bound first writes", async () => {

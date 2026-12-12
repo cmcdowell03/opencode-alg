@@ -121,7 +121,7 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
   // The pinned OAuth hook removes maxTokens for the Codex endpoint. Keep its wire format.
   const bytes = Buffer.byteLength(text)
   if (bytes > limitsFor(profile).requestBytes) throw new Error("NATIVE_REQUEST_BYTES_EXCEEDED")
-  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools) }
+  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages) }
 }
 
 export function startNativeObserver(options: {
