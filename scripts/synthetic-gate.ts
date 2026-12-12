@@ -33,7 +33,7 @@ export async function runSyntheticGate(args: string[]) {
     await step("excel-manifest", "excel_manifest", process.execPath, ["run", "check:excel-manifest"])
     await step("optional-manifests", "excel_manifest", process.execPath, ["run", "check:optional-manifests"])
     await step("duckdb-runtime", "python_tests", duckdbPython, ["-I", "-B", "-c", "import duckdb,sqlglot; assert duckdb.__version__=='1.4.0'; assert sqlglot.__version__=='27.14.0'; print('pinned-runtime-ok')"])
-    await step("datascience-runtime", "python_tests", dataSciencePython, ["-I", "-B", "-c", "import duckdb,pyarrow; assert duckdb.__version__=='1.4.0'; assert pyarrow.__version__=='21.0.0'; print('pinned-runtime-ok')"])
+    await step("datascience-runtime", "python_tests", dataSciencePython, ["-I", "-B", "-c", "import duckdb,pyarrow; assert duckdb.__version__=='1.4.0'; assert pyarrow.__version__=='23.0.1'; print('pinned-runtime-ok')"])
     await step("excel-policy-tests", "python_tests", duckdbPython, ["-B", "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_excel_capability.py", "-v"])
     await step("duckdb-tests", "duckdb_python_tests", duckdbPython, ["-B", "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_duckdb*.py", "-v"])
     await step("datascience-tests", "python_tests", dataSciencePython, ["-B", "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_datascience.py", "-v"])

@@ -9,7 +9,7 @@ const Hashes = z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/))
 const DataScienceManifest = z.object({
   schema_version: z.literal(1), id: z.literal("alg-datascience"), version: z.literal("0.1.0"),
   runtime: z.object({ python: z.literal(">=3.11,<3.14"), prepared_interpreter_only: z.literal(true), network_access: z.literal(false) }).strict(),
-  dependencies: z.object({ duckdb: z.literal("1.4.0"), pyarrow: z.literal("21.0.0"), lock: z.literal("uv.lock") }).strict(),
+  dependencies: z.object({ duckdb: z.literal("1.4.0"), pyarrow: z.literal("23.0.1"), lock: z.literal("uv.lock") }).strict(),
   files_sha256: Hashes,
 }).strict()
 const ConnectorManifest = z.object({
@@ -24,7 +24,7 @@ export function verifyOptionalManifests(root: string) {
   const manifest = DataScienceManifest.parse(JSON.parse(raw.toString("utf8")))
   if (manifest.schema_version !== 1 || manifest.id !== "alg-datascience" || manifest.version !== "0.1.0" ||
       manifest.runtime?.python !== ">=3.11,<3.14" || manifest.runtime?.prepared_interpreter_only !== true || manifest.runtime?.network_access !== false ||
-      JSON.stringify(manifest.dependencies) !== JSON.stringify({ duckdb: "1.4.0", pyarrow: "21.0.0", lock: "uv.lock" }) ||
+      JSON.stringify(manifest.dependencies) !== JSON.stringify({ duckdb: "1.4.0", pyarrow: "23.0.1", lock: "uv.lock" }) ||
       JSON.stringify(Object.keys(manifest.files_sha256).sort()) !== JSON.stringify([...files].sort())) throw new Error("optional capability manifest identity/inventory mismatch")
   for (const name of files) {
     const hash = createHash("sha256").update(readFileSync(resolve(root, "capabilities/datascience", name))).digest("hex")
