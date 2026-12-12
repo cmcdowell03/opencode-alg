@@ -94,6 +94,16 @@ function identity(prefix: string, ...parts: string[]): string {
   return prefix + createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 48)
 }
 
+function investigationId(ctx: V2InvestigationSession, owner: string, readOnly: boolean) {
+  return identity(readOnly ? "alg-v2-ro-" : "alg-v2-inv-", ctx.projectID, owner)
+}
+
+/** An upgrade must never let the first caller claim a pre-binding investigation. */
+export function hasInvestigationHistory(ctx: V2InvestigationSession) {
+  return [false, true].some(readOnly => existsSync(runContainedPath(ctx.directory,
+    investigationId(ctx, ctx.sessionID, readOnly), "investigation", "head.json")))
+}
+
 function unresolved(status: InvestigationStatus | undefined): boolean {
   return status === "submitting" || status === "outcome_unknown" || status === "cancel_requested"
 }
@@ -212,7 +222,7 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
       owner_id: owner,
       // Keep the historical job-backed identity untouched. A configuration change
       // can never reinterpret its reservations, manifests, or checker grants.
-      run_id: identity(readOnly ? "alg-v2-ro-" : "alg-v2-inv-", ctx.projectID, owner),
+      run_id: investigationId(ctx, owner, readOnly),
     }
     if (jobContext && (!investigationPortIsQualified(jobContext.port, result) ||
         jobContext.port.capabilities.project_id !== ctx.projectID)) {

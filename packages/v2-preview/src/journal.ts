@@ -47,6 +47,7 @@ export type Binding = z.infer<typeof bindingSchema>
 export type Grant = z.infer<typeof grantSchema>
 
 const receipts = {
+  owner: z.object({ version: z.literal(1), runId: z.string(), agent }).strict(),
   binding: bindingSchema,
   grant: grantSchema,
   prompt: markerSchema,
@@ -130,6 +131,8 @@ export class WorkerJournal {
   async read<K extends keyof typeof receipts>(kind: K): Promise<z.output<(typeof receipts)[K]> | undefined> {
     const value = await readReceipt(this.path(kind), receipts[kind], 4096)
     if (value === undefined) return undefined
+    if (kind === "owner" && (value as z.output<typeof receipts.owner>).runId !== this.runId)
+      throw new Error("OWNER_BINDING_INVALID")
     if (kind === "binding") {
       const binding = value as Binding
       if (binding.runId !== this.runId || binding.ownerSessionId !== this.ownerSessionId) {
@@ -147,6 +150,14 @@ export class WorkerJournal {
     kind: K, value: z.input<(typeof receipts)[K]>,
   ): Promise<boolean> {
     return publishReceipt(this.path(kind), receipts[kind].parse(value))
+  }
+
+  async pinOwner(agent: string, recheck: () => Promise<void>) {
+    const value = receipts.owner.parse({ version: 1, runId: this.runId, agent })
+    await withPreparedReceipt(this.path("owner"), value, async commit => {
+      await recheck()
+      if (!commit() && (await this.read("owner"))?.agent !== agent) throw new Error("OWNER_AGENT_MISMATCH")
+    })
   }
 
   async reserve(checkerAgent: string, selection: {

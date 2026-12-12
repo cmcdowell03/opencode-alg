@@ -9,6 +9,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { hashObject } from "../../../src/session-memory/store.ts"
 import runtime from "../src/index.ts"
 import { TOOL } from "../src/host.ts"
+import { WorkerJournal } from "../src/journal.ts"
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -107,6 +108,7 @@ async function fixture() {
     uncertainPrompt: false, checkerDenied: false, effectiveDeny: false,
     afterWorkerCreate: undefined as undefined | (() => Promise<void>),
     afterReload: undefined as undefined | (() => Promise<void>),
+    beforeSessionGet: undefined as undefined | (() => void),
   }
   const histories = new Map<string, unknown[]>()
   const catalog = {
@@ -159,6 +161,7 @@ async function fixture() {
           async remove({ sessionID, key }: { sessionID: string; key: string }) { entries.get(sessionID)?.delete(key) },
         } },
         async get({ sessionID }: { sessionID: string }) {
+          state.beforeSessionGet?.()
           const session = sessions.get(sessionID)
           if (!session) throw new Error("unknown")
           return session
@@ -211,12 +214,103 @@ test("the orchestrator owns new investigations by default and an explicit Build 
   f.sessions.set("orch-child", { ...root, id: "orch-child", agent: "orchestrator", parentID: owner })
   const { ownerAgent: _pinnedOwner, ...unconfigured } = f.options
   const automatic = await f.attach({ options: unconfigured })
+  expect(await presented(automatic)).toBeUndefined()
+  expect(await presented(automatic, "orch-child", "orchestrator")).toBeUndefined()
+  expect((await presented(automatic, "orch-root", "orchestrator"))?.properties.action.enum).toContain("create")
   expect(await automatic.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ ok: true })
   expect(await automatic.call("create", {}, "orch-child", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
   expect(await automatic.call("create")).toMatchObject({ error: "OWNER_REQUIRED" })
   const pinned = await f.attach()
   expect(await pinned.call("create")).toMatchObject({ ok: true })
   expect(await pinned.call("create", {}, "orch-root", "orchestrator")).toMatchObject({ error: "OWNER_REQUIRED" })
+})
+
+test("a different primary cannot inherit the same session, even after restart or explicit legacy configuration", async () => {
+  const f = await fixture()
+  const original = await ready(f)
+  const before = await original.call("status")
+  await original.detach()
+  const root = f.sessions.get(owner)!
+  root.agent = "orchestrator"
+  const calls = f.serviceCalls.length
+  const options = { ...f.options, ownerAgent: root.agent, legacyOwner: { sessionID: owner, agent: root.agent } }
+  const changed = await f.attach({ options })
+  expect(await presented(changed, owner, root.agent)).toBeUndefined()
+  for (const action of ["create", "status", "dispatch", "reconcile", "start"]) {
+    expect(await changed.call(action, {}, owner, root.agent)).toMatchObject({ ok: false, error: "OWNER_AGENT_MISMATCH" })
+  }
+  expect(f.serviceCalls.length).toBe(calls)
+  await changed.detach()
+  root.agent = "build"
+  const resumed = await f.attach()
+  expect((await resumed.call("status")).work).toEqual(before.work)
+  expect(f.serviceCalls.filter(name => name === "submit")).toHaveLength(1)
+})
+
+test("an agent switch before publishing the first owner receipt leaves no claim", async () => {
+  const f = await fixture()
+  const first = await f.attach()
+  let reads = 0
+  f.state.beforeSessionGet = () => {
+    if (++reads === 2) f.sessions.get(owner)!.agent = "orchestrator"
+  }
+  expect(await first.call("create")).toMatchObject({ ok: false, error: "OWNER_REQUIRED" })
+  expect(await new WorkerJournal(f.directory, "fixture-project", owner).read("owner")).toBeUndefined()
+  const second = await f.attach({ options: { ...f.options, ownerAgent: "orchestrator" } })
+  expect((await second.call("create", {}, owner, "orchestrator")).ok).toBe(true)
+})
+
+test("a checker stays restricted after its parent changes agent", async () => {
+  const f = await fixture()
+  const active = await ready(f)
+  const { worker: { workerSessionId: sessionID, runId } } = await active.call("start")
+  f.sessions.get(owner)!.agent = "plan"
+  const retry = { sessionID, agent: checkerAgent, decision: { retry: true } }
+  await active.hooks.get("retry")!(retry)
+  expect(retry.decision.retry).toBe(false)
+  for (const action of ["shell", TOOL]) {
+    const event = { sessionID, agent: checkerAgent, action, effect: "allow" }
+    await active.hooks.get("evaluate")!(event)
+    expect(event.effect).toBe("deny")
+  }
+  expect(await presented(active, sessionID, checkerAgent)).toBeUndefined()
+  const calls = f.serviceCalls.length
+  expect(await active.call("read", { runId }, sessionID, checkerAgent)).toMatchObject({ error: "OWNER_REQUIRED" })
+  expect(f.serviceCalls.length).toBe(calls)
+})
+
+test("legacy history requires an exact session and agent confirmation and persists that binding", async () => {
+  const f = await fixture()
+  const original = await ready(f)
+  await original.detach()
+  const store = new WorkerJournal(f.directory, "fixture-project", owner)
+  const path = join(f.directory, ".opencode", "runs", store.runId, "owner.json")
+  await rm(path)
+  for (const legacyOwner of [undefined, { sessionID: "other", agent: "build" }, { sessionID: owner, agent: "other" }]) {
+    const blocked = await f.attach({ options: { ...f.options, legacyOwner } })
+    expect(await blocked.call("create")).toMatchObject({ ok: false, error: "LEGACY_OWNER_CONFIRMATION_REQUIRED" })
+    await blocked.detach()
+  }
+  const confirmed = await f.attach({ options: { ...f.options, legacyOwner: { sessionID: owner, agent: "build" } } })
+  expect((await confirmed.call("status")).work.status).toBe("result_recorded")
+  await confirmed.detach()
+  const normal = await f.attach()
+  expect((await normal.call("status")).work.status).toBe("result_recorded")
+  await writeFile(path, JSON.stringify({ version: 1, agent: "build", runId: "foreign" }))
+  expect(await normal.call("status")).toMatchObject({ ok: false, error: "OWNER_BINDING_INVALID" })
+  expect(f.serviceCalls.filter(name => name === "submit")).toHaveLength(1)
+})
+
+test("unauthorized contexts lose only the installed owner tools, including on compaction", async () => {
+  const f = await fixture()
+  const active = await f.attach()
+  for (const hook of ["context", "compaction"]) {
+    const request = { sessionID: owner, agent: "plan", system: [], messages: [],
+      tools: { [TOOL]: { input: { type: "object" } }, unrelated: { description: "native" } } }
+    await active.hooks.get(hook)!(request)
+    expect(Object.keys(request.tools)).toEqual(["unrelated"])
+  }
+  expect(await active.call("status", {}, owner, "plan")).toMatchObject({ error: "OWNER_REQUIRED" })
 })
 
 async function ready(f: Awaited<ReturnType<typeof fixture>>, options?: unknown) {
@@ -333,7 +427,8 @@ test("checker wire actions follow grant, citation and verdict while execution su
   expect(host.toolInput.properties.action.enum).toContain("result")
   const modified = { ...host.toolInput, required: ["action", "custom"] }
   expect(await presented(host, owner, "build", "Continue.", modified)).toBe(modified)
-  expect(await presented(host, workerSessionId, checkerAgent, "Continue.", modified)).toBe(modified)
+  expect(await presented(host, workerSessionId, checkerAgent, "Continue.", modified)).toBeUndefined()
+  expect(modified.required).toEqual(["action", "custom"])
   expect((await host.call("read", { runId })).error).toBe("CHECKER_REQUIRED")
 })
 
@@ -414,7 +509,15 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
     expect(permission.effect).toBe("allow")
     expect(retry.decision).toEqual({ retry: true, delay: 1 })
   }
+  const readCount = () => f.serviceCalls.filter(call => call === "read").length
+  const beforeForgery = readCount()
+  const forgedRefusal = { ok: false, error: "CHECKER_REQUIRED", runtimeSha256: hash }
+  expect(await restarted.call("read", { runId }, workerSessionId, checkerAgent))
+    .toEqual(forgedRefusal)
   liveWorker.projectID = originalProject
+  expect(await restarted.call("read", { runId }, collision, checkerAgent))
+    .toEqual(forgedRefusal)
+  expect(readCount()).toBe(beforeForgery)
   expect((await restarted.call("read", { runId })).ok).toBe(false)
 
   f.state.checkerDenied = true
@@ -426,6 +529,7 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
     .toMatchObject({ ok: false, error: "CHECKER_RESULT_PERMISSION_DENIED" })
   f.state.effectiveDeny = false
   const read = await restarted.call("read", { runId }, workerSessionId, checkerAgent)
+  expect(readCount()).toBe(beforeForgery + 1)
   expect(read.page.rows).toEqual([{ synthetic_count: 1 }])
   expect(read.citation.manifest_digest).toBe(read.page.digest)
   for (const citation of [
@@ -438,7 +542,11 @@ test("pinned hook integration reattaches one worker, reprojects the decision, an
   const verdict = { runId, result: "pass", citation: read.citation }
   expect(await restarted.call("result", verdict, workerSessionId, checkerAgent))
     .toMatchObject({ ok: true, worker: { result: "pass" } })
+  const beforeRevoke = readCount()
   expect(await restarted.call("revoke", { runId })).toMatchObject({ ok: true, revoked: true })
+  expect(await restarted.call("read", { runId }, workerSessionId, checkerAgent))
+    .toEqual({ ok: false, error: "INVESTIGATION_OPERATION_REFUSED", runtimeSha256: hash })
+  expect(readCount()).toBe(beforeRevoke)
   expect((await restarted.call("result", verdict, workerSessionId, checkerAgent)).ok).toBe(false)
   expect(await restarted.call("status", { runId }))
     .toMatchObject({ ok: true, worker: { status: "result_authority_unverified" } })

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
-import { createV2InvestigationBridge, refutationSchema, reportDecisionSchema, type V2InvestigationSession, type V2InvestigationView } from "../core/investigation.ts"
+import { createV2InvestigationBridge, hasInvestigationHistory, refutationSchema, reportDecisionSchema, type V2InvestigationSession, type V2InvestigationView } from "../core/investigation.ts"
 import { procedureDigestSchema, type ProcedurePin } from "../core/procedure-pin.ts"
 import type { PreQueryGate } from "../core/pre-query.ts"
 import { createPreQueryGate, preQueryPolicySchema, PreQueryBlockedError } from "./pre-query.ts"
@@ -20,8 +20,8 @@ import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson } from "../../../src/persistence.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
-import { registerTeamSources } from "./team-source.ts"
-import { registerResearchWorkers, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
+import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
+import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
 import { InvestigationWorkInputSchema } from "../../../src/investigation/index.ts"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
 import { InvestigationAdapterSchema } from "../../../src/operational-options.ts"
@@ -53,6 +53,7 @@ const configSchema = z.object({
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
   readOnlyReviewResidualTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16).default([]),
   ownerAgent: agentId.default("orchestrator"),
+  legacyOwner: z.object({ sessionID: z.string().min(1).max(256), agent: agentId }).strict().optional(),
   checkerAgent: agentId.default("alg-investigation-checker"),
   adapter: InvestigationAdapterSchema.optional(),
   approvedJob: InvestigationWorkInputSchema.optional(),
@@ -329,19 +330,21 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   if (!readOnly && (config.readOnlyEvidenceTools.length || config.readOnlyCacheSourceBytes)) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   const runtimeSha256 = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex")
   const directory = await canonicalDirectory(ctx.location.directory)
-  const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent)
+  const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent,
+    session => checkOwner(session))
   const procedures = new ResearchProcedure(ctx, directory, config.approvedProcedure, config.approvedProcedureSha256)
   if (config.preQueryPolicy && (!config.enabled || !config.approvedProcedure)) throw new Error("PRE_QUERY_REQUIRES_APPROVED_PROCEDURE")
   if (config.continueOnEvidence && !config.enabled) throw new Error("CONTINUATION_REQUIRES_ENABLED_INVESTIGATION")
   if (config.childAudit && (!config.enabled || !config.approvedProcedure || config.childAudit.agent === config.ownerAgent))
     throw new Error("CHILD_AUDIT_REQUIRES_APPROVED_INVESTIGATION_AND_DISTINCT_AGENT")
-  const activationSchema = z.object({ source: procedureDigestSchema, body: procedureDigestSchema }).strict()
+  const activationSchema = z.object({ agent: agentId, source: procedureDigestSchema, body: procedureDigestSchema }).strict()
   function activationPath(ownerId: string) {
-    return runContainedPath(directory, journal(ownerId).runId, "activated-" + config.preQueryPolicy!.procedure.sourceSha256 + ".json")
+    // Legacy activation-only receipts have no verified agent. Require a fresh native activation.
+    return runContainedPath(directory, journal(ownerId).runId, "activated-v2-" + config.preQueryPolicy!.procedure.sourceSha256 + ".json")
   }
   async function activationRecorded(id: string, pin: ProcedurePin) {
     const seen = await readReceipt(activationPath(id), activationSchema)
-    return seen?.source === pin.sourceSha256 && seen.body === pin.sha256
+    return seen?.agent === config.ownerAgent && seen.source === pin.sourceSha256 && seen.body === pin.sha256
   }
   const gate = createPreQueryGate(config.preQueryPolicy, procedures, activationRecorded)
   const bridge = trustedBridge(config, ctx.location.project.id, gate)
@@ -400,6 +403,27 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
 
   function journal(ownerSessionId: string): WorkerJournal {
     return new WorkerJournal(directory, ctx.location.project.id, ownerSessionId)
+  }
+
+  // A session can change primary agents. Keep one immutable owner across both investigation
+  // modes and the associated checker, evidence and continuation journals.
+  async function checkOwner(session: Session, claim = false) {
+    const store = journal(session.id)
+    const pinned = await store.read("owner")
+    const recheck = async () => {
+      await host.liveOwner({ sessionID: session.id, agent: config.ownerAgent as NonNullable<Session["agent"]> })
+    }
+    if (pinned) {
+      if (pinned.agent !== config.ownerAgent) throw new Error("OWNER_AGENT_MISMATCH")
+      if (claim) await recheck()
+      return
+    }
+    if (hasInvestigationHistory(scope(session))) {
+      if (config.legacyOwner?.sessionID !== session.id || config.legacyOwner.agent !== config.ownerAgent)
+        throw new Error("LEGACY_OWNER_CONFIRMATION_REQUIRED")
+    } else if (!claim) return
+    // Exclusive publication fences racing plugin instances. Never replace an existing owner.
+    await store.pinOwner(config.ownerAgent, recheck)
   }
 
   function selectedProcedure(view: V2InvestigationView | null | undefined, reload = true) {
@@ -837,6 +861,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     switch (action) {
       case "read": case "result": throw new Error("CHECKER_REQUIRED")
       case "create": {
+        await checkOwner(owner, true)
         const view = bridge.create(scope(owner))
         return withLearningOpportunity(owner, view, call.signal, await verifiedInvestigation(view) ?? {}, "create", record)
       }
@@ -1062,7 +1087,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const store = journal(candidate.parentID)
       const binding = await store.read("binding")
       if (!binding || !await host.verifyWorker(candidate, binding)) return undefined
-      await host.owner({ sessionID: candidate.parentID, agent: config.ownerAgent as NonNullable<Session["agent"]> })
+      // A parent losing authority must not release the child's permission or retry restrictions.
       return { session: candidate, binding, store }
     } catch {
       return undefined
@@ -1086,8 +1111,18 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (graph) graph.instruction(request, text)
       else request.system.push({ type: "text", text })
     }
+    function hideOwnerTools(keepChecker = false) {
+      if (!request.tools) return
+      const tools = { ...request.tools }
+      if (!keepChecker) delete tools[TOOL]
+      if (config.teamSourcesRegistrySha256) delete tools[TEAM_TOOL]
+      if (config.researchRoles) delete tools[RESEARCH_TOOL]
+      request.tools = tools
+    }
     if (request.agent === config.checkerAgent) {
+      hideOwnerTools(!compacting)
       const presentChecker = (available: Action[]) => {
+        if (!available.length) return hideOwnerTools()
         if (!compacting && config.checkerAgent !== config.ownerAgent) presentTool(request, investigationInput, available, true, false, readOnly, graphLoop)
       }
       if (readOnly || !bridge || (!config.approvedProcedure && (compacting || !request.tools?.[TOOL]))) return presentChecker([])
@@ -1095,6 +1130,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (!worker) return presentChecker([])
       const { binding, session, store } = worker
       try {
+        await host.owner({ sessionID: session.parentID!, agent: config.ownerAgent as NonNullable<Session["agent"]> })
         const grant = await store.read("grant")
         if (!grant || grant.work_key !== binding.work_key || grant.manifest_digest !== binding.manifest_digest ||
             (await store.read("prompt"))?.promptId !== binding.promptId) return presentChecker([])
@@ -1127,15 +1163,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }
       return
     }
-    const withoutMethods = () => {
-      if (methods) presentTool(request, investigationInput, [...readOnlyActions], false, false, readOnly, graphLoop)
-    }
-    if (request.agent !== config.ownerAgent) return withoutMethods()
+    if (request.agent !== config.ownerAgent) return hideOwnerTools()
     let owner: Session
     try {
       owner = await host.owner(request)
     } catch {
-      return withoutMethods()
+      return hideOwnerTools()
     }
     if (!compacting && config.checkerAgent !== config.ownerAgent) {
       if (hasBrief) request.messages = projectPreQueryReceipts(request.messages, runtimeSha256)
@@ -1149,7 +1182,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
         ? await methods.prepare(request, methodCall(owner, view, historyForTurn), compacting).catch((): Action[] => [])
         : []
-      if (methods && compacting && !route) withoutMethods()
+      if (methods && compacting && !route) presentTool(request, investigationInput, [...readOnlyActions], false, false, readOnly, graphLoop)
       if (route?.mode === "passive" && !compacting) {
         if (!request.tools?.[TOOL]) return
         const hasInvestigation = view === undefined ? !!bridge?.hasPrimary(scope(owner)) : view !== null
@@ -1390,15 +1423,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           const content = event.result.content
           const parts = typeof content === "string" ? [content] : (content ?? []).flatMap(p => p.type === "text" ? [p.text] : [])
           if (selected && parts.some(text => text.includes("<skill_content") && text.includes(selected.content))) {
-            await publishReceipt(activationPath(owner.id), { source: pin.sourceSha256, body: pin.sha256 })
+            await checkOwner(owner, true)
+            await publishReceipt(activationPath(owner.id), { agent: config.ownerAgent, source: pin.sourceSha256, body: pin.sha256 })
           }
         }
       } catch { /* An unverified native activation confers no authority. */ }
     }))
-    if (bridge || config.approvedProcedure) {
-      registrations.push(await ctx.session.hook("context", request => recovery(request, false)))
-      registrations.push(await ctx.session.hook("compaction", request => recovery(request, true)))
-    }
+    registrations.push(await ctx.session.hook("context", request => recovery(request, false)))
+    registrations.push(await ctx.session.hook("compaction", request => recovery(request, true)))
     if (bridge && !readOnly) {
       registrations.push(await ctx.session.hook("retry", async event => {
         const worker = await boundWorker(event.sessionID)
@@ -1412,6 +1444,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           return
         }
         try {
+          await host.owner({ sessionID: worker.session.parentID!, agent: config.ownerAgent as NonNullable<Session["agent"]> })
           await host.configuredChecker()
         } catch {
           event.effect = "deny"

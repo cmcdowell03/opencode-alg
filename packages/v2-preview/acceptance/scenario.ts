@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import { algTool, asObject, parseObject } from "./host.ts"
 import type { ProviderTurn } from "./provider.ts"
 
+export const fixtureToolUnavailable = "Fixture tool unavailable."
+
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value]
   if (Array.isArray(value)) return value.flatMap(strings)
@@ -24,7 +26,7 @@ export function scenario() {
   const marker = `V2-ACCEPTANCE-${randomUUID()}`
   const actions = new Map<string, { tool?: string; args?: Record<string, unknown>; observe?: (turn: ProviderTurn) => void; handoff?: boolean }>()
   let compact: { expected?: string; sawExpected: boolean } | undefined
-  let child: { manifest: string; sawWitness?: string; toolNames?: readonly string[]; release: Promise<void> } | undefined
+  let child: { manifest: string; sawWitness?: string; postResultTools?: readonly string[]; release: Promise<void> } | undefined
   let sequence = 0
   return {
     instruction(args?: Record<string, unknown>, observe?: (turn: ProviderTurn) => void, tool = algTool) {
@@ -75,16 +77,16 @@ export function scenario() {
         }
         return phase.args && !issued && tools.includes(tool)
           ? { tool, args: phase.args }
-          : { text: phase.args && !issued ? "Fixture tool unavailable." : "Fixture turn observed." }
+          : { text: phase.args && !issued ? fixtureToolUnavailable : "Fixture turn observed." }
       }
       const runId = text.match(/action read and runId (v2-checker-[a-f0-9]{48})/)?.[1]
-      if (!child || !runId || !tools.includes(algTool)) return { text: "Fixture turn ended." }
-      child.toolNames = tools
+      if (!child || !runId) return { text: "Fixture turn ended." }
       const toolResults = current.filter(row => row.role === "tool").flatMap(row => objects(row.content))
       const read = toolResults.find(row => row.ok === true && asObject(row.page) && asObject(row.citation))
       const sent = current.flatMap(row => row.tool_calls ?? []).filter(call => call.function?.name === algTool).length
-      if (!issued) return { tool: algTool, args: { action: "read", runId } }
-      if (read && sent === 1) {
+      const visible = tools.includes(algTool)
+      if (!issued && visible) return { tool: algTool, args: { action: "read", runId } }
+      if (read && sent === 1 && visible) {
         const page = asObject(read.page)
         const first = Array.isArray(page?.rows) ? asObject(page.rows[0]) : undefined
         const value = first?.recommendation
@@ -94,9 +96,12 @@ export function scenario() {
           return { tool: algTool, args: { action: "result", runId, result: "pass", citation } }
         }
       }
-      if (sent === 2 && toolResults.some(row => row.ok === true && asObject(row.worker)?.status === "result_recorded")) {
+      if (sent === 2 && read && child.sawWitness &&
+          toolResults.some(row => row.ok === true && asObject(row.worker)?.status === "result_recorded")) {
+        child.postResultTools = tools
         await child.release
-        return { tool: algTool, args: { action: "read", runId } }
+        if (visible) return { tool: algTool, args: { action: "read", runId } }
+        return { text: JSON.stringify({ manifestDigest: asObject(read.page)?.digest, recommendation: child.sawWitness }) }
       }
       if (sent === 3 && read && child.sawWitness && toolResults.some(row => row.ok === false && !row.page)) {
         return { text: JSON.stringify({ manifestDigest: asObject(read.page)?.digest, recommendation: child.sawWitness }) }

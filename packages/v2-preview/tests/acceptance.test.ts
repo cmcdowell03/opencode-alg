@@ -4,8 +4,8 @@ import { mkdtemp, realpath, rm } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
-import { transcript } from "../acceptance/host.ts"
-import { refusal } from "../acceptance/index.ts"
+import { algTool, transcript } from "../acceptance/host.ts"
+import { checkerReadDenial, refusal } from "../acceptance/index.ts"
 import { startProvider } from "../acceptance/provider.ts"
 import { waitFor } from "../acceptance/runtime.ts"
 import { containsStaleSummary, scenario } from "../acceptance/scenario.ts"
@@ -76,6 +76,49 @@ test("read denial grading requires an explicit runtime-bound refusal without ret
   expect(refusal({ ...blocked, runtimeSha256: "another build" }, digest)).toBe(false)
   expect(refusal({ ...blocked, page: { rows: [] } }, digest)).toBe(false)
   expect(refusal({ ...blocked, citation: {} }, digest)).toBe(false)
+})
+
+test("checker denial requires a completed observed turn and checks every call after the result", () => {
+  const digest = "d".repeat(64)
+  const runId = "v2-checker-" + "a".repeat(48)
+  const idle = { type: "idle", outcome: "succeeded" }
+  const result = { id: "result", type: "tool", name: algTool, state: { status: "completed", input: { action: "result" } } }
+  const read = { id: "read", type: "tool", name: algTool, state: { status: "completed", input: { action: "read", runId },
+    content: [{ type: "text", text: JSON.stringify({ ok: false, error: "CHECKER_REQUIRED", runtimeSha256: digest }) }] } }
+  const grade = (offered: string[] | undefined, calls: unknown[], afterCallId?: string, outcome = idle) =>
+    checkerReadDenial([{ type: "assistant", content: calls }, outcome] as Parameters<typeof checkerReadDenial>[0],
+      offered, runId, digest, afterCallId)
+  expect(grade([], [])).toEqual({ mode: "tool_hidden" })
+  expect(grade(undefined, [])).toBeUndefined()
+  expect(grade([], [], undefined, { ...idle, outcome: "failed" })).toBeUndefined()
+  expect(grade([], [read])).toBeUndefined()
+  expect(grade([algTool], [])).toBeUndefined()
+  expect(grade([algTool], [{ ...read, state: { ...read.state, input: { action: "read", runId: "other" } } }])).toBeUndefined()
+  expect(grade([], [result], "missing")).toBeUndefined()
+  expect(grade([], [result], result.id)).toEqual({ mode: "tool_hidden" })
+  expect(grade([algTool], [result, read], result.id)).toEqual({ mode: "runtime_refusal", refusal: "CHECKER_REQUIRED" })
+  expect(grade([algTool], [result, read, read], result.id)).toBeUndefined()
+})
+
+test("checker preserves its cited witness if the tool disappears after the result", async () => {
+  const fixture = scenario()
+  const checker = fixture.checker("manifest")
+  const messages = [{ role: "user", content: "action read and runId v2-checker-" + "a".repeat(48) }]
+  const toolCall = { role: "assistant", tool_calls: [{ function: { name: algTool } }] }
+  const read = { role: "tool", content: JSON.stringify({ ok: true,
+    page: { digest: "manifest", rows: [{ recommendation: "site-B" }] }, citation: { manifest_digest: "manifest" } }) }
+  expect(await fixture.decide({ messages: [...messages, toolCall, read], tools: [algTool] })).toMatchObject({
+    tool: algTool, args: { action: "result" },
+  })
+  const report = { role: "tool", content: JSON.stringify({ ok: true, worker: { status: "result_recorded" } }) }
+  let finished = false
+  const completion = fixture.decide({ messages: [...messages, toolCall, read, toolCall, report], tools: [] })
+    .then(value => { finished = true; return value })
+  await Promise.resolve()
+  expect(checker.state.postResultTools).toEqual([])
+  expect(finished).toBe(false)
+  checker.resume()
+  expect(await completion).toEqual({ text: JSON.stringify({ manifestDigest: "manifest", recommendation: "site-B" }) })
 })
 
 test("V2 pagination sends order only before the first keyset cursor", async () => {

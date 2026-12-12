@@ -196,7 +196,7 @@ export async function registerResearchWorkers(
       const batch = await readBatch(child.parentID)
       const a = batch?.assignments.find(a => a.sessionId === sessionID)
       if (!batch || !a || !await verifyChild(child, batch, a)) return undefined
-      await host.owner({ sessionID: child.parentID, agent: host.ownerAgent as AgentID })
+      // These hooks only restrict a verified child, including after its parent switches agent.
       return disposed ? undefined : child
     } catch {
       return undefined
