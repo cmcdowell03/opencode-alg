@@ -52,6 +52,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   let initial: Turn | undefined, independent: Turn | undefined, final: Turn | undefined
   let phase = "prepare", failure: string | undefined
   let sessionId: string | undefined, checkerId: string | undefined, hostPid: number | undefined
+  let readSaved: (() => ReturnType<typeof observeAlgDecision>) | undefined
   let rootIdentity: {
     expectedAgent: typeof rootAgent; observedAgent: string | null
     projectMatches: boolean; modelMatches: boolean; topLevel: boolean; matches: boolean
@@ -123,6 +124,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       if (!rootIdentity.matches) throw new Error("Root session identity mismatch")
     }
     sessionId = root.id
+    if (arm === "alg") readSaved = () => observeAlgDecision(undefined, project.directory, root.projectID, root.id)
     if (native) {
       native.bindRoot(root.id)
       await wait(async () => native.ready(host.info.pid) ? true : undefined, 5000, "Native observer unavailable")
@@ -222,10 +224,6 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     w.answerId = final.id
     postCorrectionTurns.push(final)
     activated += skillCalls(final, skill.id)
-    if (arm === "alg") {
-      try { readback = observeAlgDecision(undefined, project.directory, root.projectID, root.id) }
-      catch { readback = null }
-    }
     const finalRows = await transcript(host.client, root.id)
     w.applied = finalRows.find((row): row is NonNullable<CompactionWitness["applied"]> =>
       row.type === "compaction" && row.status === "completed" && row.reason === "auto" &&
@@ -249,6 +247,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     const currentHost = hosts.at(-1)
     if (sessionId && currentHost && !currentHost.process.exited())
       hostEvidence = await collectSessionEvidence(currentHost.client, sessionId, checkerId)
+    // The provider can stop after real writes. Preserve readback without awarding an answer.
+    if (readSaved) {
+      try { readback = readSaved() } catch { readback = null }
+    }
     tokens = hostEvidence?.completeRecordedTokens ?? native?.usage() ?? null
     if (native) failure ??= native.failure() ?? undefined
     for (const host of hosts.reverse()) {
@@ -279,7 +281,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     observedNativeUsage: native ? { requestsWithUsage: native.requests.filter(row => row.usage != null).length,
       tokensFromReportedRequests: native.requests.reduce((sum, row) => sum + (row.usage?.total ?? 0), 0), complete: native.usage() !== null } : null,
     compaction: { ...result, holdBoundary: native ? "native-host-http-hook-before-dispatch" : "loopback-response",
-      rows: compactionRows }, requests: transport.requests,
+      rows: compactionRows, finalTranscriptObserved: verdictReady,
+      rootStatuses: hostEvidence?.sessions.root?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
+      checkerStatuses: hostEvidence?.sessions.checker?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
+    }, requests: transport.requests,
     decision: { checkpointToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
       savedWhileHeld: decisionSavedAtMs !== null && w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },
   }

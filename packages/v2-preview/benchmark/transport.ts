@@ -1,5 +1,5 @@
 import { summaryHash, type RequestObservation } from "./compaction.ts"
-import { calculatedFieldCount, investigationSchema, screenDelivery } from "./input-usage.ts"
+import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest } from "./input-usage.ts"
 
 export const maxProviderCalls = 36
 export const maxProviderBytes = 192 * 1024
@@ -57,7 +57,7 @@ export function startTransport(options: {
         receipt.tools = (body.tools ?? []).flatMap(tool => tool.function?.name ?? tool.name ?? [])
         receipt.investigationSchema = investigationSchema(body.tools)
         receipt.calculatedFieldCount = calculatedFieldCount(body.messages)
-        receipt.groupedScreen = screenDelivery(body.messages)
+        Object.assign(receipt, screenDelivery(body.messages))
         const content = body.messages.map(message => textOf(message.content))
         const text = content.join("\n")
         const summary = content.some(value => summarySignature.test(value))
@@ -78,6 +78,7 @@ export function startTransport(options: {
         if (!completion || ("tool" in completion && [completion, ...completion.parallel ?? []].some(call => !receipt.tools.includes(call.tool))))
           return respond(new Response(null, { status: 400 }))
         if ("text" in completion) {
+          if (!summary) receipt.answerDigest = wireDigest(completion.text)
           receipt.scriptOutcome = completion.reason ?? (completion.pressure ? "pressure_" + completion.pressure : "text")
           if (summary) {
             receipt.summaryResponseSha256 = summaryHash(completion.text)

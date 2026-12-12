@@ -6,6 +6,7 @@ import { runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
 import { runArm, type BenchmarkOptions } from "./driver.ts"
 import { armNames, contextWindow, hasScopedEvidenceTools } from "./host.ts"
 import { researchCase } from "./case.ts"
+import { countsDelivered, readOnlyParity } from "./verified-research.ts"
 import { scorePair } from "./score.ts"
 import { limitsFor, nativeModel, parseNativeAuthImport } from "./native-provider.ts"
 import { maxProviderBytes, maxProviderCalls } from "./transport.ts"
@@ -51,11 +52,8 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
       evidence: order.every(arm => {
         const requests = arms[arm].requests.filter(row => row.kind === "ordinary")
         const root = requests.filter(row => row.role === "root"), checker = requests.filter(row => row.role === "checker")
-        const installed = root.filter(row => row.tools.includes("alg_investigation"))
         return hasScopedEvidenceTools(root, checker) && !checker.some(row => row.tools.includes("alg_investigation")) &&
-          (arm === "build" ? !installed.length : installed.length > 0 && installed.every(row =>
-            row.investigationSchema?.actions?.every(action =>
-              ["diagnostics", "create", "status", "set_next_measurement", "procedure", "record_finding", "render_report"].includes(action))))
+          (arm === "build" ? root.every(r => !r.tools.includes("alg_investigation")) : readOnlyParity(root))
       }),
     }
     const overlap = order.every(arm => arms[arm].compaction.status === "OBSERVED")
@@ -68,16 +66,15 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
       score.comparable
     const sciencePassed = score.build.science === "pass" && score.alg.science === "pass"
     const groupedCounts = {
-      initial: arms.alg.requests.some(r => r.role === "root" && r.phase === "initial" && r.groupedScreen === "base"),
-      revised: arms.alg.requests.some(r => r.role === "root" && r.phase === "revision" && r.groupedScreen === "conditional") &&
-        !arms.alg.requests.some(r => r.role === "root" && r.phase === "revision" && r.groupedScreen === "base"),
+      initial: countsDelivered(arms.alg.requests, arms.alg.observation.initialAnswer, "initial", options.variant),
+      revised: countsDelivered(arms.alg.requests, arms.alg.observation.finalAnswer, "revised", options.variant),
       isolated: [...arms.build.requests, ...arms.alg.requests.filter(r => r.role !== "root")].every(r => !r.groupedScreen),
     }
     const qualified = measured && overlap && durable && savedWhileHeld && sciencePassed && Object.values(groupedCounts).every(Boolean)
     const correctness = { build: score.build.science, alg: score.alg.science }
     const raceQualified = measured && overlap
     const pass = options.native ? measured : null
-    return { schema: 2, protocol: "scoped-reference-v1", mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
+    return { schema: 3, protocol: "scoped-reference-v2", mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
       qualified, measured, raceQualified, correctness, groupedCounts, durableDecisionObserved: !!durable, mechanicsOnly: !options.native, runtime, order, parity, overlap, seed: options.seed, upstreamSeed: null,
       limits: { ...(options.native ? limitsFor(options.native.profile) : { calls: maxProviderCalls, requestBytes: maxProviderBytes }),
         ...(options.native?.profile && { profile: options.native.profile }),

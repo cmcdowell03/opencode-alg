@@ -9,7 +9,7 @@ import type { RequestObservation } from "./compaction.ts"
 import { limitsFor, nativeModel, type NativeProfile } from "./native-provider.ts"
 import type { Message } from "./transport.ts"
 import { wireTextParts } from "./skill-delivery.ts"
-import { calculatedFieldCount, investigationSchema, screenDelivery } from "./input-usage.ts"
+import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest } from "./input-usage.ts"
 
 export const nativeObserverID = "paired-benchmark-native-observer"
 // OpenCode 2 selects the Responses route based on the active OAuth method.
@@ -35,7 +35,7 @@ type Beginning = {
   messages: Message[]; tools: string[]
   investigationSchema: ReturnType<typeof investigationSchema>
 }
-type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string
+type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string; answerDigest?: string
   httpStatus?: number; media?: ReturnType<typeof responseMedia>; invalidFraming?: boolean; outputBudgetExhausted?: boolean
   streamLimit?: "response-bytes" | "output-delta" }
 
@@ -93,6 +93,7 @@ export function readNativeCompletion(event: unknown, summary: boolean, profile?:
   return { status: row.type === "response.completed" && usage ? 200 : 502, usage,
     ...(profile && row.type === "response.incomplete" && record(response?.incomplete_details)?.reason === "max_output_tokens" &&
       { outputBudgetExhausted: true }),
+    ...(!summary && text && (!profile || profile === "research-long-v1") ? { answerDigest: wireDigest(text) } : {}),
     ...(summary && text ? { summary: text } : {}) }
 }
 
@@ -207,7 +208,7 @@ export function startNativeObserver(options: {
             skill: contents.some(value => hasText(value, options.skill())), tools: input.tools, status: null,
             investigationSchema: input.investigationSchema,
             calculatedFieldCount: calculatedFieldCount(input.messages),
-            groupedScreen: screenDelivery(input.messages),
+            ...screenDelivery(input.messages),
           }
           requests.push(row)
           if (role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
@@ -231,6 +232,7 @@ export function startNativeObserver(options: {
           row.httpStatus = terminal.httpStatus ?? null
           row.media = terminal.media ?? null
           row.usage = terminal.usage
+          if (terminal.answerDigest) row.answerDigest = terminal.answerDigest
           responseBytes += terminal.bytes
           outstanding--
           outputTokens += terminal.usage?.output ?? 0

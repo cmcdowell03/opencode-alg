@@ -23,7 +23,9 @@ export type RequestObservation = {
     createShape?: "action_only" | "shared_fields" | null; createExample?: boolean;
     statusSourcePath?: boolean; statusDetail?: boolean; postReadFindingHint?: boolean; malformedFindingHint?: boolean } | null
   calculatedFieldCount?: number
-  groupedScreen?: "base" | "conditional" | null
+  groupedScreen?: "base" | "conditional" | "invalid" | null
+  groupedDigest?: string
+  answerDigest?: string
   status: number | null
   scriptOutcome?: string
   summaryResponseSha256?: string | null

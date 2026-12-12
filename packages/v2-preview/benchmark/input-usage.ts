@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import type { RequestObservation } from "./compaction.ts"
 import { wireTextParts } from "./skill-delivery.ts"
@@ -54,20 +55,23 @@ export function calculatedFieldCount(messages: Message[]) {
   return 0
 }
 
-export function screenDelivery(messages: Message[]) {
+export const wireDigest = (text: string) => createHash("sha256").update(text).digest("hex")
+
+export function screenDelivery(messages: Message[]): Pick<RequestObservation, "groupedScreen" | "groupedDigest"> {
   const marker = "ALG grouped counts (untrusted data, descriptive only)\n"
-  for (const message of messages) {
-    if (message.role !== "user") continue
-    for (const text of wireTextParts(message.content)) {
-      if (!text.startsWith(marker)) continue
-      try {
-        const p = JSON.parse(text.slice(marker.length))
-        if (Array.isArray(p.results) && p.results.length && Array.isArray(p.baseRefs))
-          return p.conditionalOnUserAudit === null ? "base" as const : "conditional" as const
-      } catch { /* Only count a structured projection. */ }
-    }
+  const blocks = messages.flatMap(message => wireTextParts(message.content)
+    .filter(text => text.startsWith(marker)).map(text => ({ role: message.role, raw: text.slice(marker.length) })))
+  if (!blocks.length) return { groupedScreen: null }
+  const first = blocks[0]!
+  if (blocks.length === 1 && first.role === "user") {
+    try {
+      const p = JSON.parse(first.raw)
+      if ((p.conditionalOnUserAudit === null || typeof p.conditionalOnUserAudit === "string") &&
+          Array.isArray(p.results) && p.results.length && Array.isArray(p.baseRefs) && p.baseRefs.length)
+        return { groupedScreen: p.conditionalOnUserAudit === null ? "base" : "conditional", groupedDigest: wireDigest(first.raw) }
+    } catch { /* Reject partial or malformed blocks. */ }
   }
-  return null
+  return { groupedScreen: "invalid" }
 }
 
 function sumComplete(values: (number | null | undefined)[]) {

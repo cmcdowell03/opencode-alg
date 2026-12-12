@@ -54,15 +54,25 @@ export function observedSources(history: DeliveryHistory, agent: string, tool: s
       const result = parseEvidenceObject(text)
       if (result.status === "unavailable") continue
       const { pages } = lookup.parse(result)
-      const requests = z.strictObject({ pages: z.array(z.strictObject({
+      const requested = z.strictObject({ pages: z.array(z.strictObject({
         source: name, cursor: z.string().nullish(), limit: z.number().int().positive().nullish(),
       })).max(8) }).parse(input).pages
-      if (requests.length !== pages.length) return
-      for (let i = 0; i < pages.length; i++) {
-        const p = pages[i]!, req = requests[i]!
+      // Replayed batches can arrive in their original order. Match a bijection using
+      // the source and already-issued cursor, independent of the tool's array order.
+      const pending = new Map<string, typeof requested[number]>()
+      for (const req of requested) {
+        const offset = req.cursor == null ? 0 : cursors.get(JSON.stringify([req.source, req.cursor]))
+        const key = JSON.stringify([req.source, offset])
+        if (offset === undefined || pending.has(key)) return
+        pending.set(key, req)
+      }
+      if (pending.size !== pages.length) return
+      for (const p of pages) {
+        const key = JSON.stringify([p.source, p.offset])
+        const req = pending.get(key)
+        if (!req || !pending.delete(key)) return
         const end = p.offset + p.rows.length
-        if (req.source !== p.source || (req.limit != null && p.rows.length > req.limit) ||
-            (req.cursor == null ? 0 : cursors.get(JSON.stringify([p.source, req.cursor]))) !== p.offset ||
+        if ((req.limit != null && p.rows.length > req.limit) ||
             end > p.totalRows || (p.nextCursor === null) !== (end === p.totalRows) ||
             (!p.rows.length && p.totalRows)) return
         if (p.nextCursor) {
@@ -130,7 +140,10 @@ const savedScreen = z.strictObject({
 const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex")
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
-const receipt = z.strictObject({ value: savedScreen, sourceHash: hash, relayHash: hash })
+const receipt = z.strictObject({ value: savedScreen, sourceHash: hash, relayHash: hash,
+  previousCut: z.string().min(1).max(256).nullable() })
+const lastCut = (history: DeliveryHistory) => [...history].reverse().find(m =>
+  m.type === "compaction" && m.status === "completed")?.id ?? null
 
 /** Snapshot conditional totals on an acknowledged decision only. Re-check authorization before
  * projecting. No source rows, user text, or model answers are persisted by this calculation. */
@@ -140,12 +153,13 @@ export function screenJournal(journal: { directory: string; runId: string }, pol
     journal.runId, scope, owner, policy, view.procedurePin, view.decision_revision, view.decision.next_action,
   ]) : undefined
   const path = key && runContainedPath(journal.directory, journal.runId, "evidence", "screen-" + key + ".json")
+  const retired = key && runContainedPath(journal.directory, journal.runId, "evidence", "retired-" + key + ".json")
   return {
     async save(history: DeliveryHistory) {
       if (!path) return
       const current = evidenceScreen(policy, history, owner)
       if (!current?.relayHash) return
-      const data = receipt.parse(current)
+      const data = receipt.parse({ ...current, previousCut: lastCut(history) })
       await publishReceipt(path, { data, digest: digest([key, data]) })
     },
     async project(history: DeliveryHistory) {
@@ -153,15 +167,21 @@ export function screenJournal(journal: { directory: string; runId: string }, pol
       const render = (data: object) => screenLabel + "\n" + JSON.stringify(data)
       const saved = path ? await readReceipt(path, z.strictObject({ data: receipt, digest: hash })) : undefined
       if (!saved) return current && render(current.value)
-      if (saved.digest !== digest([key, saved.data])) return
-      if (current) {
-        if (current.sourceHash !== saved.data.sourceHash) return
-        if (current.relayHash) return render(current.value)
-      } else if (history.some(m => m.type === "assistant" &&
-        m.content.some(p => p.type === "tool" && p.name === policy.tool))) return
-      if (!history.some(m => m.type === "compaction" && m.status === "completed") ||
-          history.some(m => m.type === "user" && policy.correctionHeader &&
-            m.text.startsWith(policy.correctionHeader + "\n"))) return
+      if (!retired || saved.digest !== digest([key, saved.data])) return
+      const prefix = policy.correctionHeader + "\n"
+      const changedRelay = history.some(m => m.type === "user" && m.text.startsWith(prefix) &&
+        digest(m.text.slice(prefix.length)) !== saved.data.relayHash)
+      if (changedRelay || (current && current.sourceHash !== saved.data.sourceHash)) {
+        // A second handoff must not resurrect its predecessor when it leaves the window.
+        await publishReceipt(retired, { retired: true })
+        return
+      }
+      if (await readReceipt(retired, z.strictObject({ retired: z.literal(true) }))) return
+      if (current?.relayHash) return render(current.value)
+      if (!current && history.some(m => m.type === "assistant" &&
+          m.content.some(p => p.type === "tool" && p.name === policy.tool))) return
+      const cut = lastCut(history)
+      if (!cut || cut === saved.data.previousCut || history.some(m => m.type === "user" && m.text.startsWith(prefix))) return
       return render(saved.data.value)
     },
   }

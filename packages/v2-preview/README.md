@@ -952,6 +952,8 @@ a decision or certify evidence. When the owner records a decision, ALG can
 save bounded conditional counts and source digests under its existing journal.
 After compaction it checks the current session, owner, procedure approval,
 runtime, policy, decision revision and any newer reads before reuse.
+A different correction retires the prior snapshot even when the decision
+revision is unchanged. A cut that predates the saved correction cannot restore it.
 
 An existing native `childAudit` can opt into `"response": "references"`.
 The checker returns a single source citation of this form.
@@ -994,7 +996,7 @@ bun packages/v2-preview/benchmark/run.ts --host /path/to/opencode --package /pat
 The research CLI registers a clean Build control and an Orchestrator with ALG.
 It verifies each root's agent, project, model and parent before prompting and
 checks the Build project for plugin absence. ALG uses its default owner.
-The scoped-reference-v1 protocol uses read-only evidence access for both
+The scoped-reference-v2 protocol uses read-only evidence access for both
 agents. No job adapter is configured. Both receive the same skill, tools and
 checker contract. ALG alone computes grouped screens from the owner's reads.
 The grader derives expected results independently from the raw fixture and
@@ -1003,6 +1005,12 @@ checks both the submitted citations and resolved rows. Inspect `measured`,
 A measured comparison can include incorrect answers. Qualification also
 requires both agents to solve the case, exact decision recovery, the
 specified background ordering and correctly isolated count delivery.
+Preview.22 matches the digest of the exact count block on the answer-producing
+request against an independent calculation. Missing or duplicate blocks,
+a stale screen, an empty investigation action list or an answer digest
+mismatch cannot qualify. Earlier receipts lack these digests. A provider
+limit can interrupt a turn, so check the host's root and checker compaction
+statuses separately from the final answer and timing witness.
 The default transport is scripted. Its purpose is to qualify the apparatus:
 the actual host, tool calls, correctly joined data, independent evidence,
 compaction ordering and retained decisions. Only an actual-model comparison

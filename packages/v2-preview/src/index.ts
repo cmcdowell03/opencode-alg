@@ -317,7 +317,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const investigationInput = registeredInput(readOnly, graphLoop, !!turnRouting, config.methodLearning)
   const investigationDescription = turnRouting
     ? "Use status to recall earlier project findings when needed. Use create to begin an investigation. Answer self-contained requests directly."
-    : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report."
+    : readOnly ? "Record findings and next measurements from inspected sources and render the acknowledged report." +
+        (config.readOnlyScreen ? " For set_next_measurement, use evidence_refs only with exact references or receipt IDs returned by status. Page evidenceRef values are report citations. Omit evidence_refs for an unverified next step." : "")
     : "Manage the investigation. Use the projected procedure and the native skill tool for required activation."
   if (turnRouting && (!graphLoop || !readOnly || !config.enabled)) throw new Error("TURN_ROUTING_REQUIRES_READ_ONLY_GRAPH")
   if (graphLoop && !readOnly) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
@@ -366,6 +367,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   }
   const learningProjections = new WeakMap<SessionContext, LearningProjection>()
   const learningToolProjections = new WeakMap<RequestTool, LearningProjection>()
+  const projectedScreens = new WeakSet<SessionContext["messages"][number]>()
   let observedEvidenceTool: string | undefined
   const brief = bridge ? new OwnerBrief(host, async owner => {
     if (graphLoop) return null
@@ -1117,6 +1119,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     clearLearningHint(request)
     if (disposed) return
     delivery.clear(request)
+    if (config.readOnlyScreen) request.messages = request.messages.filter(m => !projectedScreens.has(m))
     graph?.clear(request)
     methods?.clear(request)
     // The native host assembles keyed entries before either hook. Scrub inherited
@@ -1321,18 +1324,20 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             request.system.push({ type: "text", text: "Skill activation recorded. Approval rechecked for this request. Use the supplied procedure directly." })
           }
           if (!compacting) compactProcedureReads(request, current, runtimeSha256)
-          if (!compacting && config.readOnlyScreen && request.tools?.[config.readOnlyScreen.tool]) {
+          if (config.readOnlyScreen && (compacting || request.tools?.[config.readOnlyScreen.tool])) {
             await assertReadOnlyTool(owner, config.readOnlyScreen.tool)
             const text = await counts(owner, view).project(await historyForTurn())
             const index = request.messages.map(m => m.role).lastIndexOf("user")
-            if (text && index >= 0) {
+            if (!compacting && text && index >= 0) {
               const fresh = await host.owner(request)
               await assertReadOnlyTool(fresh, TOOL)
               await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
               const approved = await selectedProcedure(bridge?.primary(scope(fresh)), false)
               if (approved && isDeepStrictEqual(pinOfProcedure(approved), pinOfProcedure(current)) &&
                   bridge?.primary(scope(fresh))?.revision === view?.revision) {
-                request.messages.splice(index, 0, { role: "user", content: [{ type: "text", text }] })
+                const projection: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+                projectedScreens.add(projection)
+                request.messages.splice(index, 0, projection)
               }
             }
           }
