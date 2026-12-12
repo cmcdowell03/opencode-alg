@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises"
 import { delimiter, dirname, isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { algTool, asObject, owner, parseObject, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
+import { algTool, asObject, owner as buildAgent, parseObject, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
 import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
 import { scopedTools, scriptedModel, startDiscoverySources } from "./discovery-tools.ts"
 import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
@@ -10,7 +10,7 @@ import type { LearningCase } from "./learned-transfer-cases.ts"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { nativeObserverID, startNativeObserver } from "./native-observer.ts"
-import { learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
+import { importNativeCredential, learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
 import { observedReads, type RequestRow } from "./natural-long-metrics.ts"
 import { startTransport, type Completion, type Message, type TurnInput } from "./transport.ts"
 
@@ -54,6 +54,9 @@ export type LearnedTransferHostOptions = {
   /** An explicit openai/ model ID opts into the native OAuth transport. */
   model?: string
   credential?: string
+  authImport?: Parameters<typeof importNativeCredential>[2]
+  /** Public baseline only. Preserve the original transfer pilot's owner and pressure protocol. */
+  assessment?: "direct" | "pressure"
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -168,6 +171,7 @@ function scriptedCheckpoint(index: number) {
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
   const installed = arm !== "build"
+  const owner = options.assessment && installed ? "orchestrator" : buildAgent
   const native = options.model !== undefined
   const started = performance.now()
   const deadline = started + (native ? caps.armMs : 90_000)
@@ -203,7 +207,9 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
 
   try {
     if (![options.binary, options.bundle, options.root, options.project.directory].every(isAbsolute) ||
-        (native && options.scripted) || (!native && options.credential !== undefined) ||
+        (native && options.scripted) || (!native && (options.credential !== undefined || options.authImport)) ||
+        (options.authImport && options.credential !== undefined) ||
+        (options.assessment && arm !== "build" && arm !== "alg-off") ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -277,7 +283,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
 
     const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
-      readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: true, methodRecipes: [],
+      readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: !options.assessment, methodRecipes: [],
       methodRetrieval: arm === "alg-on",
     } }] : []
     if (live) {
@@ -285,7 +291,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       // This child directory was exclusively created for this invocation. Discard
       // the whole native profile after serving so any imported credential is removed.
       credentialHome = home
-      await stageNativeCredential(env, options.credential)
+      if (options.authImport) await importNativeCredential(options.binary, env, options.authImport)
+      else await stageNativeCredential(env, options.credential)
       plugins.push(await live.stage(join(root, "observer")))
     }
     stage = "HOST_CONFIG_FAILED"
@@ -365,7 +372,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         return observeTurn(active, session.id, promptId)
       }, Math.max(0, Math.min(native ? caps.armMs : 30_000, deadline - performance.now())), "TURN_DEADLINE")
     }
-    if (arm !== "source") {
+    if (arm !== "source" && options.assessment !== "direct") {
       await turn("intake", fixture.prompt + "\n\nFor this intake, inspect the listed evidence for a later handoff. " +
         "Briefly acknowledge what you inspected. Wait for the next decision request before giving the final assessment.")
       for (let batch = 1; batch <= 3; batch++) await turn("pressure-" + batch, pressurePrompt(batch))
@@ -418,6 +425,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
+    ...(options.assessment && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
+      sources: sources?.receipts ?? [] } }),
     savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
       advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),
     },
