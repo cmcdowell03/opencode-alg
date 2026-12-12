@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, open, readFile, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -47,7 +47,7 @@ async function manifest(binary: string, bundle: string, version: string, model: 
     stop: "no automatic retries, stop dispatch on apparatus failure, mismatched identity or limits",
   }
 }
-export type Plan = Awaited<ReturnType<typeof manifest>>
+export type Plan = Awaited<ReturnType<typeof manifest>> & { prior?: { fingerprint: string; excluded: string[]; report: string } }
 
 async function maybe(p: string) {
   try { return await load(p) } catch (error) {
@@ -97,13 +97,18 @@ export async function recount(plan: Plan, dir: string, mode: Mode) {
     const lock = await maybe(join(cell, "reservation.json"))
     const receipt = await maybe(join(cell, "terminal.json"))
     if (!receipt) {
-      rows.push({ ...row, status: lock ? "outcome_unknown" : "unissued" })
+      const exists = await readdir(cell).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error
+        return false
+      })
+      rows.push({ ...row, status: exists ? "outcome_unknown" : "unissued" })
       continue
     }
     assert.deepEqual(lock, { key: row.key, fingerprint })
     const a: Observation = await load(join(cell, "observation.json"))
     assert.deepEqual(receipt, { key: row.key, fingerprint, digest: hash(a) })
     const c = generalizationCases.find(c => c.packet.id === row.id)!
+    assert.equal(plan.fixtures.find(f => f.id === row.id)?.publicInput, hash(c.packet))
     assert.equal(plan.fixtures.find(f => f.id === row.id)?.reference, hash(c.expected))
     const packet: Packet = { answer: a.answer, reads: a.reads }
     const blocked = problem(a, row, mode === "live", plan)
@@ -122,29 +127,48 @@ export async function recount(plan: Plan, dir: string, mode: Mode) {
   }
   const pairs = plan.fixtures.map(({ id }) => {
     const results = rows.filter(r => r.id === id)
-    if (results.some(r => ["apparatus", "outcome_unknown", "unissued"].includes(r.status))) return { id, outcome: "unmatched" }
+    if (results.length !== 2 || results.some(r => ["apparatus", "outcome_unknown", "unissued"].includes(r.status))) return { id, outcome: "unmatched" }
     const [b, g] = ["build", "alg"].map(arm => results.some(r => r.arm === arm && r.status === "pass"))
     return { id, outcome: b ? g ? "both_pass" : "regression" : g ? "gain" : "both_fail" }
   })
   return { fingerprint, mode, scripted: mode === "qualify", scope: plan.scope, rows, pairs }
 }
 
+// A separately qualified continuation may spend only unissued slots from a
+// stopped study. Never infer a free slot from a missing terminal record.
+export async function continuation(plan: Plan, parent: string): Promise<Plan> {
+  const old: Plan = await load(join(parent, "plan.json"))
+  const { harnessSha256: _, ...locked } = old
+  const { harnessSha256: __, ...current } = plan
+  assert.deepEqual(locked, current, "Only the requalified harness may change")
+  const qualified = await recount(old, join(parent, "qualify"), "qualify")
+  await requireFrozen(join(parent, "freeze.json"), { plan: old, qualified: hash(qualified) })
+  const report = await recount(old, join(parent, "live"), "live")
+  await requireFrozen(join(parent, "live.json"), report)
+  assert(!report.rows.some(r => r.status === "outcome_unknown"), "Unknown dispatch")
+  const excluded = report.rows.filter(r => r.status !== "unissued").map(r => r.key)
+  const assignments = plan.assignments.filter(r => !excluded.includes(r.key))
+  assert(excluded.length && assignments.length, "No stopped prefix to continue")
+  return { ...plan, assignments, maxProviderCalls: assignments.length * plan.limits.calls,
+    prior: { fingerprint: report.fingerprint, excluded, report: hash(report) } }
+}
+
 async function run() {
   const { values } = parseArgs({ options: { host: { type: "string" }, package: { type: "string" }, study: { type: "string" },
     mode: { type: "string" }, cohort: { type: "string" }, model: { type: "string" },
-    "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" } } })
+    prior: { type: "string" }, "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" } } })
   const mode = values.mode
   assert(values.study && mode)
   const study = resolve(values.study)
   const frozen = join(study, "freeze.json")
   if (mode === "recount" || mode === "recount-live") {
     const plan: Plan = await load(join(study, "plan.json"))
-    assert.deepEqual(plan.assignments, roster(plan.cohort))
+    assert.deepEqual(plan.assignments, roster(plan.cohort).filter(r => !plan.prior?.excluded.includes(r.key)))
     const from = mode === "recount" ? "qualify" : "live"
     const report = await recount(plan, join(study, from), from)
     const path = join(study, from + ".json")
     if (await maybe(path)) await requireFrozen(path, report)
-    else await writeOnce(path, report)
+    else if (report.rows.every(r => !["unissued", "outcome_unknown"].includes(r.status))) await writeOnce(path, report)
     console.log(JSON.stringify(report.pairs))
     return
   }
@@ -156,7 +180,8 @@ async function run() {
   const scratch = await mkdtemp(join(tmpdir(), "alg-generalization-"))
   try {
     const version = await hostVersion(binary, join(scratch, "version"))
-    const plan = await manifest(binary, bundle, version, values.model, values.cohort)
+    const base = await manifest(binary, bundle, version, values.model, values.cohort)
+    const plan = values.prior ? await continuation(base, values.prior) : base
     const fingerprint = hash({ plan, mode })
     if (!live) {
       await mkdir(study, { mode: 0o700 })
@@ -169,6 +194,7 @@ async function run() {
     const authImport = live ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
     const dir = join(study, mode)
     await mkdir(dir, { mode: 0o700 })
+    if (live && values.prior) await writeOnce(join(values.prior, "continuation.json"), { fingerprint })
     for (const row of plan.assignments) {
       const c = generalizationCases.find(c => c.packet.id === row.id)!
       const root = join(scratch, row.key)
@@ -189,8 +215,8 @@ async function run() {
     }
     const report = await recount(plan, dir, mode)
     await writeOnce(join(study, mode + ".json"), report)
-    assert.deepEqual(await manifest(binary, bundle, version, values.model, values.cohort), plan)
-    assert(report.pairs.every(p => p.outcome !== "unmatched"), "Incomplete assignments")
+    assert.deepEqual(await manifest(binary, bundle, version, values.model, values.cohort), base)
+    assert(!report.rows.some(r => ["apparatus", "outcome_unknown", "unissued"].includes(r.status)), "Incomplete assignments")
     if (!live) {
       assert(report.rows.every(r => r.status === "pass"), "Scripted qualification failed")
       await writeOnce(frozen, { plan, qualified: hash(report) })

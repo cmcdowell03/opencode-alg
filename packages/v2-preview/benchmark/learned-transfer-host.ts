@@ -385,6 +385,10 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     const detail = error instanceof Error ? error.message : ""
     problem = live?.failure() ?? scriptedFailure ??
       (detail === "TURN_DEADLINE" || detail === "HOST_EXITED" || detail === "SCRIPTED_RESPONSE_FAILED" ? detail :
+        detail === "Host turn did not succeed" ? "HOST_IDLE_FAILURE" :
+        detail === "Host transcript cursor repeated a message" ? "HOST_TRANSCRIPT_REPEAT" :
+        detail === "Fixture transcript exceeded page bound" ? "HOST_TRANSCRIPT_LIMIT" :
+        detail === "Host transcript cursor did not progress" ? "HOST_TRANSCRIPT_CURSOR" :
         detail === "OpenCode HTTP runtime identity mismatch" ? "HOST_RUNTIME_IDENTITY_MISMATCH" :
         detail === "OpenCode serve exited during startup" ? "HOST_EXITED_DURING_STARTUP" :
         detail === "OpenCode serve did not reach readiness" ? "HOST_START_DEADLINE" :
