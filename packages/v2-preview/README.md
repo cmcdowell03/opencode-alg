@@ -5,11 +5,12 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For the next proposed iteration, see the [benchmark protocol](benchmark/generalization-protocol.md),
+For the preview.27 candidate, see the [benchmark protocol](benchmark/generalization-protocol.md),
 [learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
 The measured [preview.26 results](evidence/context-preview26.md) cover paired
-checks. Graph-loop method learning and the native paired checker still
-require separate configurations.
+checks. The [learning trial report](evidence/learning-trials.md) distinguishes
+installed-host coverage, live source capture and unqualified transfer.
+Keep new options off when reproducing the baseline.
 
 ## Build a portable plugin
 
@@ -121,6 +122,13 @@ An observation of changed content invalidates dependent evidence. The
 read-only ledger can run without an external job service.
 
 ### Reuse an investigation method
+
+Preview.27 adds two optional read-only experiments to the method path.
+With `methodLearning` enabled, `experienceCapture: true` records local
+observations at idle and compaction. A direct answer can leave a lead.
+Only a supported finding with revalidated current evidence can seed a
+method. To test one advisory version against current metadata, see
+[trial inputs and approval](evidence/learning-trials.md#skill-trials).
 
 Preview.14 adds opt-in project-local method learning. A method describes a
 decision, the inputs it needs, where it applies, and a counterexample. An
@@ -342,6 +350,12 @@ Set `graphLoop: true` in the read-only plugin options above to enable the
 active question. The ordinary `status` response then returns a compact view
 for the orchestrator. Use `status` with `finding_id` to inspect one finding,
 or `detail: true` for the full view.
+
+In preview.27 use `graphMemory: "shadow"` to record selection digests,
+counts and gap codes. Use `"references"` to show authorized receipt IDs
+inside the existing bounded brief. These IDs are for the support and
+counterevidence arrays in `record_finding`. Ordinary citations can have a
+different format. Omit `graphMemory` to disable both experiments.
 
 Suppose tool drift and inspection bias both explain the same yield drop.
 Keep both findings linked to their own supporting and contradictory rows.
@@ -1026,6 +1040,15 @@ off, add a `nativeChecker` object inside `readOnlyScreen` like this one.
   "monitor": "monitor"
 }
 ```
+
+To test the preview.27 graph composition, keep the same paired-screen
+prerequisites, set `graphLoop: true` and add `"graphReview": true` inside
+`nativeChecker`. Omit `turnRouting` for this configuration. The owner may
+link `review` on `set_next_measurement` using the supplied `proof` and a
+`disposition` of `revise`, `reject` or `unresolved`. A checker can supply
+`challenge` alongside its sources with `rationale` and one or two distinct
+`evidence` references to verified reads. A plain relay supplies rows only.
+Linking a response records the owner's decision. It confers no approval.
 
 Enable this only for two complete sources whose **rows may be shared with
 the owner**. Keep the native lookup tool exclusive to the checker. Its

@@ -1,6 +1,6 @@
 # ALG V2 design for learning across investigations
 
-**Draft for review · December 12, 2026**
+**Draft for review · December 12, 2026** · [First trial results](../packages/v2-preview/evidence/learning-trials.md)
 
 [Benchmark protocol](../packages/v2-preview/benchmark/generalization-protocol.md) · [Phased implementation plan](v2-learning-implementation-plan.md) · [V2 host design](opencode-v2-design.md)
 
@@ -218,10 +218,16 @@ grants are checked. If none qualifies, withhold the procedure and explain why.
 
 ## Independent verification in graph mode
 
-The native paired path currently expects a screen checkpoint and a single
+The preview.26 native paired path expects a screen checkpoint and a single
 verified child. Graph mode has distinct opening, status and no-progress
 semantics. Simply deleting the configuration guard would leave these
 contracts unresolved.
+
+The preview.27 candidate now supports a narrow opt-in composition using
+`readOnlyScreen.nativeChecker.graphReview` with `graphLoop` and without
+turn routing. It separates relays from challenges and requires an owner
+proof for a linked review. The installed test exercises a relay. Measuring
+the effect of a reasoned challenge on live decisions remains open.
 
 - Normalize either owner path to one durable checkpoint reference with
   project, session, incident, acknowledged tool call, revision, runtime,

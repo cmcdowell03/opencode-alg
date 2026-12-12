@@ -1,6 +1,6 @@
 # ALG V2 phased implementation plan
 
-**Implementation in progress · December 12, 2026**
+**First experimental cycle · December 12, 2026**
 
 [Design spec](v2-learning-design.md) · [Benchmark protocol](../packages/v2-preview/benchmark/generalization-protocol.md) · [Current preview](../packages/v2-preview/README.md)
 
@@ -10,6 +10,15 @@ at `7c192da`. The combined dependency and implementation baseline is
 `v2-preview.26` at `7160536`. The [first public comparison](../packages/v2-preview/evidence/generalization-preview26.md)
 records the frozen assignments, failures and decisions. Two comparisons remain
 unmatched. Keep execution, live retention and independent transfer unqualified.
+
+The [preview.27 trial report](../packages/v2-preview/evidence/learning-trials.md)
+records the decisions and reproducible checks for the first pass through
+this plan. Shadow retrieval, the opt-in checker composition, passive
+experience capture and seeded advisory trials are available for review.
+An uncoached correct answer yielded a lead and no supported method. Leave
+the dependent live comparisons unissued. Phase 6 did not meet its entry
+condition. The Phase 7 retry trade lost a prior success, so retain the
+existing topology. The steps below remain the criteria for later trials.
 
 ## Sequence and release decisions
 
