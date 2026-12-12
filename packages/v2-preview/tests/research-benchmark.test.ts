@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { deriveAnswer, evidenceRef, generateFabEvidence, researchCase, type CaseVariant, type FabEvidence, type Source } from "../benchmark/case.ts"
-import { hasScopedEvidenceTools } from "../benchmark/host.ts"
+import { checkerName, checkerWake, hasScopedEvidenceTools } from "../benchmark/host.ts"
 import { checkpointPrompt, scriptedTurn } from "../benchmark/script.ts"
 import { investigationSchema } from "../benchmark/input-usage.ts"
 import { isWrongRootReturn, scorePair, scoreRun, type RunObservation } from "../benchmark/score.ts"
@@ -170,6 +170,18 @@ test("the resolved handoff must preserve both source totals", () => {
   expect(check({}).science).toBe("pass")
   expect(check({ auditTotalRows: 0 }).checks.checker).toBe("fail")
   expect(check({ monitorTotalRows: 2 }).checks.checker).toBe("fail")
+})
+
+test("the native benchmark accepts just one checker wake without any subsequent relay", () => {
+  const notice = { type: "synthetic", id: "msg_notice", text: "completed", time: { created: 10 }, metadata: {
+    source: "subagent", agent: checkerName, childID: "child", state: "completed",
+  } } as const
+  const wake = (...rows: unknown[]) => checkerWake(rows as Parameters<typeof checkerWake>[0], "child")
+  expect(wake({ type: "user" }, notice, { type: "assistant" })).toBe(notice)
+  expect(wake({ ...notice, metadata: { ...notice.metadata, childID: "another" } })).toBeUndefined()
+  expect(() => wake(notice, notice)).toThrow()
+  expect(() => wake(notice, { type: "user" })).toThrow()
+  expect(() => wake({ ...notice, metadata: { ...notice.metadata, state: "failed" } })).toThrow()
 })
 
 test("scripted checkpoints use only the revision on the offered write and stop after one attempt", () => {

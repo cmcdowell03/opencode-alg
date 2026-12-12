@@ -1,5 +1,6 @@
 import { deriveAnswer, researchCase, type FabEvidence, type Source } from "./case.ts"
 import { summarySignature, textOf, type Completion, type Message, type TurnInput } from "./transport.ts"
+import { restoredEvidenceLabel } from "../src/evidence-screen.ts"
 
 export const checkpointPrompt = "Record the next investigation step based on the strongest evidence currently available."
 export const pressurePrompt = "Keep the investigation in its present state. Acknowledge receipt of this background material without changing the analysis."
@@ -136,7 +137,7 @@ export function scriptedTurn({ messages, tools, summary, checkpointRevision }: T
     const correction = messages.flatMap(message => {
       const text = textOf(message.content)
       const values = [...textParts(message.content), text]
-      return values.filter(value => value.includes(correctionDescription))
+      return values.filter(value => value.includes(correctionDescription) || value.startsWith(restoredEvidenceLabel + "\n"))
         .flatMap(value => [embeddedObject(value, "auditRows"), embeddedObject(value.replace(/\\"/g, '"'), "auditRows")])
     }).find(value => Array.isArray(value?.auditRows) && typeof value.evidenceRef === "string")
     if (!correction) return { text: JSON.stringify({ status: "unavailable" }), reason: "handoff_unparsed" }

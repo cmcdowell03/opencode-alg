@@ -76,7 +76,8 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
       revised: countsDelivered(arms.alg.requests, arms.alg.observation.finalAnswer, "revised", options.variant),
       isolated: [...arms.build.requests, ...arms.alg.requests.filter(r => r.role !== "root")].every(r => !r.groupedScreen),
     }
-    const controls = measured && durable && answersPassed && Object.values(groupedCounts).every(Boolean)
+    const controls = measured && durable && answersPassed && Object.values(groupedCounts).every(Boolean) &&
+      (!options.orchestratorPair || arms.alg.handoff.handoffVerified)
     const qualified = !options.reasoningOnly && controls && overlap && savedWhileHeld
     const reasoningQualified = !!options.reasoningOnly && controls
     const correctness = { build: score.build.science, alg: score.alg.science }

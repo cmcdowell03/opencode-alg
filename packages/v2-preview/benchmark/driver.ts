@@ -5,7 +5,7 @@ import { researchScreen, resolveChecker } from "./verified-research.ts"
 import { sha256, waitFor } from "../acceptance/runtime.ts"
 import { researchCase, observationFor, type CaseVariant } from "./case.ts"
 import { assessCompaction, summaryHash, type CompactionWitness } from "./compaction.ts"
-import { checkerName, contextWindow, installAlg, observeAlgDecision, observeTurn, pluginId, prepareHost, registerSkill, submitTurn,
+import { checkerName, checkerWake, completedTurn, contextWindow, installAlg, observeAlgDecision, observeTurn, pluginId, prepareHost, registerSkill, submitTurn,
   type ArmName, type Host, type Turn } from "./host.ts"
 import { isWrongRootReturn, type RunObservation } from "./score.ts"
 import { applyPrompt, checkpointPrompt, classify, pressurePrompt, scriptedTurn } from "./script.ts"
@@ -41,6 +41,9 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   let resolved: ReturnType<typeof resolveChecker>
   const model = options.native ? nativeModel(options.native.model) : { providerID: "paired-benchmark", id: "fixture" }
   const rootAgent = orchestratorPair && arm === "alg" ? "orchestrator" : owner
+  const nativeHandoff = orchestratorPair && arm === "alg"
+  const handoffDigests: { id: number; digest: string }[] = []
+  let handoffVerified = false
   let skill: Awaited<ReturnType<typeof registerSkill>> | undefined
   // A native child completion can wake the root before the resolved handoff.
   // Keep the original phase totals and separate requests by actual relay visibility.
@@ -49,9 +52,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const observerOptions = { id: model.id, classify(messages: Message[], id: number) {
     const observed = classify(messages)
     if (observed.phase === "checkpoint" && observed.role === "root") {
-      const relay = messages.some(m => m.role === "user" &&
-        wireTextParts(m.content).some(text => text.startsWith(researchScreen.correctionHeader + "\n")))
-      checkpointRequests[relay ? "corrected" : firstFinished ? "between" : "initial"].push(id)
+      const blocks = messages.flatMap(m => m.role === "user" ? wireTextParts(m.content)
+        .filter(text => text.startsWith(researchScreen.correctionHeader + "\n")) : [])
+      for (const block of blocks) handoffDigests.push({ id, digest: sha256(block) })
+      checkpointRequests[blocks.length ? "corrected" : firstFinished ? "between" : "initial"].push(id)
     }
     return observed
   }, stale: researchObservation.staleEvidenceRef,
@@ -114,7 +118,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     if (arm === "alg" || native) {
       await host.process.kill()
       if (native) project.config.plugins.unshift(await native.stage(join(scratch, "native-observer")))
-      if (arm === "alg") await installAlg(project, options.bundle, skill, undefined, undefined, researchScreen)
+      if (arm === "alg") await installAlg(project, options.bundle, skill, undefined, undefined,
+        nativeHandoff ? { ...researchScreen, nativeChecker: {
+          agent: checkerName, tool: "audit_lookup_pages", audit: "clock-audit", monitor: "monitor",
+        } } : researchScreen)
       else await writeFile(project.configPath, JSON.stringify(project.config))
       host = await startHost(options.binary, project.directory, project.settings)
       hosts.push(host)
@@ -217,7 +224,13 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     // OpenCode sends native completion notices. Start the checker only after the old
     // summary input has been captured so even its references cannot leak into it.
     phase = "checker"
+    const baseRefs = [...new Set(workbench.snapshot().receipts.filter(r => r.scope === "root" &&
+      r.outcome === "admitted").flatMap(r => r.evidenceRefs))].sort()
+    if (nativeHandoff && !checkpoint) throw new Error("Unexpected checker without checkpoint")
     const child = await host.client.session.create({ location, model, agent: checkerName, parentID: root.id,
+      ...(nativeHandoff && { metadata: { algScreen: {
+        checkpoint: checkpoint!.toolId, revision: checkpoint!.revision, baseRefs,
+      } } }),
       title: "Independent evidence check" }, requestOptions())
     if (child.parentID !== root.id || child.projectID !== root.projectID || child.id === root.id ||
         child.agent !== checkerName || child.model?.id !== model.id || child.model.providerID !== model.providerID)
@@ -228,25 +241,39 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     activated += skillCalls(independent, skill.id)
     resolved = resolveChecker(independent)
     phase = "correction"
+    if (nativeHandoff && !resolved) throw new Error("Unexpected checker evidence")
     if (resolved) {
-      const baseRefs = [...new Set(workbench.snapshot().receipts.filter(r => r.scope === "root" &&
-        r.outcome === "admitted").flatMap(r => r.evidenceRefs))].sort()
       const handoff = researchScreen.correctionHeader + "\n" + JSON.stringify({ ...resolved, baseRefs })
-      const input = await submitTurn(host, root.id, handoff)
+      const input = nativeHandoff
+        ? await wait(async () => checkerWake(await transcript(host.client, root.id), child.id)?.id,
+          5000, "Host response missing checker notice")
+        : await submitTurn(host, root.id, handoff)
       correctionMessageId = input
-      const delivered = await optional(async () => (await transcript(host.client, root.id))
+      const delivered = !nativeHandoff && await optional(async () => (await transcript(host.client, root.id))
         .find(row => row.type === "user" && row.id === input && row.text === handoff), 5000)
       if (delivered) w.correctedAtMs = performance.now()
-      let saved = await optional(() => observeTurn(host, root.id, input), native ? 15000 : 5000)
+      const observe = async () => {
+        if (!nativeHandoff) return observeTurn(host, root.id, input)
+        const rows = await transcript(host.client, root.id)
+        const notice = checkerWake(rows, child.id)
+        if (notice?.id === input) return completedTurn(rows, rows.indexOf(notice))
+      }
+      let saved = await optional(observe, native ? 15000 : 5000)
       if (native && !saved) {
         release()
         // The write can still complete after summary release. Observe it before
         // submitting a new turn, without backdating it into the held interval.
-        saved = await wait(() => observeTurn(host, root.id, input), 70_000, "Host response deadline")
+        saved = await wait(observe, 70_000, "Host response deadline")
       }
+      if (nativeHandoff && !saved) throw new Error("Host response missing checker wake")
       if (saved) {
-        if (!delivered && (await transcript(host.client, root.id)).some(row =>
-          row.type === "user" && row.id === input && row.text === handoff)) w.correctedAtMs = performance.now()
+        const expected = sha256(handoff)
+        handoffVerified = checkpointRequests.corrected.length > 0 &&
+          handoffDigests.length === checkpointRequests.corrected.length &&
+          handoffDigests.every((r, i) => r.id === checkpointRequests.corrected[i] && r.digest === expected)
+        if (nativeHandoff && !handoffVerified) throw new Error("Unexpected checker handoff digest")
+        if (nativeHandoff || (!delivered && (await transcript(host.client, root.id)).some(row =>
+          row.type === "user" && row.id === input && row.text === handoff))) w.correctedAtMs = performance.now()
         postCorrectionTurns.push(saved)
         correctedDecision = decision(saved)
         correctedToolOutcomes = checkpointCalls(saved)
@@ -323,6 +350,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       rootStatuses: hostEvidence?.sessions.root?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
       checkerStatuses: hostEvidence?.sessions.checker?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
     }, requests: transport.requests,
+    handoff: { mode: nativeHandoff ? "native" : "relay", handoffVerified, handoffDigests },
     decision: { checkpointRequests, checkpointToolOutcomes, correctedToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
       savedWhileHeld: decisionSavedAtMs !== null && releasedAtMs !== undefined && decisionSavedAtMs < releasedAtMs &&
         w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },

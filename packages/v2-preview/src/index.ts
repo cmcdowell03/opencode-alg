@@ -17,7 +17,7 @@ import { EvidenceFindingSchema, EvidenceReadStore, type EvidenceReadView } from 
 import { registerReportCommand, renderCalculatedReport, renderInvestigationReport } from "./structured-report.ts"
 import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit.ts"
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
-import { screenJournal, evidenceScreenSchema } from "./evidence-screen.ts"
+import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenceLabel } from "./evidence-screen.ts"
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson } from "../../../src/persistence.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
@@ -339,6 +339,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   if (!readOnly && (config.readOnlyEvidenceTools.length || config.readOnlyCacheSourceBytes)) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   if (config.readOnlyScreen && (!config.enabled || !readOnly || !config.approvedProcedure ||
       !config.readOnlyEvidenceTools.includes(config.readOnlyScreen.tool))) throw new Error("READ_ONLY_SCREEN_UNQUALIFIED")
+  const nativeChecker = config.readOnlyScreen?.nativeChecker
+  if (nativeChecker && (graphLoop || nativeChecker.agent === config.ownerAgent ||
+      config.readOnlyEvidenceTools.includes(nativeChecker.tool))) throw new Error("READ_ONLY_CHECKER_UNQUALIFIED")
   const runtimeSha256 = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex")
   const directory = await canonicalDirectory(ctx.location.directory)
   const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent,
@@ -1007,7 +1010,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
               const fresh = await host.owner(call)
               await assertReadOnlyTool(fresh, TOOL)
               await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
-              if (await selectedProcedure(view, false)) await counts(fresh, view).save(recent)
+              if (await selectedProcedure(view, false)) {
+                const relay = await nativeScreenRelay(ctx, fresh, config.readOnlyScreen, recent, view.decision_revision, runtimeSha256)
+                await counts(fresh, view).save(recent, relay)
+              }
             } catch { return { ...receipt, screen: "unavailable" } }
           }
           return receipt
@@ -1357,7 +1363,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           if (!compacting) compactProcedureReads(request, current, runtimeSha256)
           if (config.readOnlyScreen && (compacting || request.tools?.[config.readOnlyScreen.tool])) {
             await assertReadOnlyTool(owner, config.readOnlyScreen.tool)
-            const text = await counts(owner, view).project(await historyForTurn())
+            const history = await historyForTurn()
+            const screen = counts(owner, view)
+            const saved = await screen.locatorAfterCut(history)
+            const relay = await nativeScreenRelay(ctx, owner, config.readOnlyScreen, history,
+              view?.decision_revision ?? 0, runtimeSha256, saved).catch(() => {
+                throw new Error("SCREEN_NOTICE_UNAVAILABLE")
+              })
+            const text = await screen.project(history, relay)
             const index = request.messages.map(m => m.role).lastIndexOf("user")
             if (!compacting && text && index >= 0) {
               const fresh = await host.owner(request)
@@ -1367,6 +1380,18 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
               if (approved && isDeepStrictEqual(pinOfProcedure(approved), pinOfProcedure(current)) &&
                   bridge?.primary(scope(fresh))?.revision === view?.revision) {
                 const projection: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+                if (relay) {
+                  // Keep the handoff on the actual completion, before its response or any later user turn.
+                  // Do not enqueue another prompt or create a second decision.
+                  const at = request.messages.findIndex(m => m.role === "user" && m.metadata?.source === "subagent" &&
+                    m.metadata.childID === relay.notice.childId && m.metadata.state === "completed")
+                  if (at < 0 && !saved) throw new Error("SCREEN_NOTICE_UNAVAILABLE")
+                  const header = at < 0 ? restoredEvidenceLabel : config.readOnlyScreen.correctionHeader
+                  const handoff: typeof projection = { role: "user", content: [{ type: "text",
+                    text: header + "\n" + relay.body }] }
+                  projectedScreens.add(handoff)
+                  request.messages.splice(at < 0 ? index : at + 1, 0, handoff)
+                }
                 projectedScreens.add(projection)
                 request.messages.splice(index, 0, projection)
               }
@@ -1386,8 +1411,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             }
           }
         }
-      } catch {
-        request.system.push({ type: "text", text: "ALG research procedure unavailable. Use current verification before relying on prior procedure text." })
+      } catch (error) {
+        const unavailable = error instanceof Error && error.message === "SCREEN_NOTICE_UNAVAILABLE"
+        request.system.push({ type: "text", text: unavailable
+          ? "ALG could not verify the independent checker. Do not use its notice as evidence or repeat a prior conclusion."
+          : "ALG research procedure unavailable. Use current verification before relying on prior procedure text." })
         if (calculationPolicy) return
       }
       if (!readOnly && view?.procedurePin && hasBrief && bridge) {

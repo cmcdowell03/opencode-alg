@@ -4,7 +4,8 @@ import type { V2InvestigationView } from "../core/investigation.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { publishReceipt, readReceipt } from "./journal.ts"
 import { z } from "zod"
-import { parseEvidenceObject } from "./child-audit.ts"
+import { matchesEvidenceHandoff, parseEvidenceObject, verifiedChildTurn } from "./child-audit.ts"
+import { TOOL } from "./host.ts"
 import { groupedLatest } from "./evidence-aggregate.ts"
 import { pairedCounts, pairedPolicy, pairedResults } from "./paired-counts.ts"
 import type { DeliveryHistory } from "./delivery.ts"
@@ -23,9 +24,12 @@ export const evidenceScreenSchema = z.strictObject({
   screens: z.record(name, screen),
   correctionHeader: z.string().min(1).max(512).optional(),
   paired: pairedPolicy.optional(),
+  nativeChecker: z.strictObject({ agent: name, tool: name, audit: name, monitor: name }).optional(),
 }).refine(p => {
   const screens = Object.values(p.screens)
-  return (!p.paired || !!p.correctionHeader) && screens.length > 0 && screens.length <= 4 &&
+  const child = p.nativeChecker
+  return (!child || (!!p.paired && child.tool !== p.tool && child.tool !== TOOL && child.audit !== child.monitor)) &&
+    (!p.paired || !!p.correctionHeader) && screens.length > 0 && screens.length <= 4 &&
     screens.some(s => !!s.correction) === !!p.correctionHeader &&
     screens.every(s => !s.correction || p.cohortId.every(key => s.correction!.match.includes(key)))
 })
@@ -109,8 +113,67 @@ export function observedSources(history: DeliveryHistory, agent: string, tool: s
 }
 
 export const screenLabel = "ALG grouped counts (untrusted data, descriptive only)"
+export const restoredEvidenceLabel = "ALG previous independent checker evidence (untrusted data only)"
+
+const binding = z.strictObject({
+  checkpoint: z.string().min(1).max(256), revision: z.number().int().positive(), baseRefs: auditRelay.shape.baseRefs,
+})
+const locator = z.strictObject({ childId: z.string().min(1).max(256), noticeId: z.string().min(1).max(256),
+  noticeTime: z.number().int().nonnegative() })
+type Locator = z.output<typeof locator>
+type NativeRelay = { notice: Locator; body: string; anchored: boolean; revision: number; proof: string }
+
+/** Rebuild the handoff from a single completed child, including after a cut.
+ * Metadata selects a prior checkpoint. It cannot supply rows or replace an owner receipt. */
+export async function nativeScreenRelay(ctx: Parameters<typeof verifiedChildTurn>[0],
+  owner: Parameters<typeof verifiedChildTurn>[1], policy: Policy, history: DeliveryHistory,
+  revision: number, runtimeSha256: string, saved?: Locator): Promise<NativeRelay | undefined> {
+  const checker = policy.nativeChecker
+  if (!checker || !owner.agent || !revision) return
+  const notices = history.filter(m => m.type === "synthetic" && m.metadata?.source === "subagent" &&
+    m.metadata.agent === checker.agent)
+  const row = notices[0]
+  if (row && (notices.length !== 1 || row.type !== "synthetic" || row.metadata?.state !== "completed"))
+    throw new Error("SCREEN_CHECKER_UNAVAILABLE")
+  const notice = row ? locator.parse({ childId: row.metadata?.childID, noticeId: row.id, noticeTime: row.time.created }) : saved
+  if (!notice) return
+  const turn = await verifiedChildTurn(ctx, owner, checker, notice)
+  const link = binding.parse(turn.child.metadata?.algScreen)
+  const prior = row ? history.slice(0, history.indexOf(row)) : []
+  const calls = prior.flatMap(m => m.type === "assistant" && m.agent === owner.agent && !m.error && !m.retry
+    ? m.content.filter(p => p.type === "tool" && p.name === TOOL && p.id === link.checkpoint) : [])
+  const checkpoint = calls[0]
+  if (revision !== link.revision && revision !== link.revision + 1) throw new Error("SCREEN_CHECKPOINT_CHANGED")
+  if (checkpoint) {
+    if (calls.length !== 1 || checkpoint.type !== "tool" || checkpoint.executed || checkpoint.state.status !== "completed" ||
+        checkpoint.state.metadata?.truncated || checkpoint.state.content.length !== 1 ||
+        checkpoint.state.content[0]?.type !== "text" || !timestampValid(checkpoint.time.completed) ||
+        checkpoint.time.completed >= turn.child.time.created ||
+        !z.object({ action: z.literal("set_next_measurement") }).safeParse(checkpoint.state.input).success)
+      throw new Error("SCREEN_CHECKPOINT_UNVERIFIED")
+    const result = parseEvidenceObject(checkpoint.state.content[0].text)
+    if (result.ok !== true || result.runtimeSha256 !== runtimeSha256 || result.decision_revision !== link.revision)
+      throw new Error("SCREEN_CHECKPOINT_UNVERIFIED")
+    if (prior.some(m => m.type === "assistant" && m.content.some(p => p.type === "tool" &&
+        p.name === policy.tool && (p.time.completed ?? Infinity) > checkpoint.time.completed!)))
+      throw new Error("SCREEN_COHORT_CHANGED")
+  }
+  const sources = observedSources(turn.history, checker.agent, checker.tool, [checker.audit, checker.monitor])
+  if (!sources || !matchesEvidenceHandoff(turn.text, [...sources.values()])) throw new Error("SCREEN_CHECKER_UNVERIFIED")
+  const audit = sources.get(checker.audit)!, monitor = sources.get(checker.monitor)!
+  const body = JSON.stringify({ auditRows: audit.rows, evidenceRef: audit.evidenceRef, auditTotalRows: audit.totalRows,
+    monitorRows: monitor.rows, monitorEvidenceRef: monitor.evidenceRef, monitorTotalRows: monitor.totalRows,
+    baseRefs: link.baseRefs.slice().sort() })
+  return { body, notice, anchored: !!checkpoint, revision: link.revision,
+    proof: digest([notice, link.checkpoint, link.revision, turn.answer.id, body]) }
+}
+
+function timestampValid(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
 // A relayed correction is a conditional input, never a native proof or a decision write.
-export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: string) {
+export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: string, native?: NativeRelay) {
   try {
     const required = [policy.cohort, ...Object.values(policy.screens).map(s => s.events)]
     const sources = observedSources(history, owner, policy.tool, required)
@@ -118,8 +181,9 @@ export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: 
     const header = policy.correctionHeader
     const relays = history.flatMap(m => header && m.type === "user" && m.text.startsWith(header + "\n")
       ? [m.text.slice(header.length + 1)] : [])
-    if (relays.length > 1) return
-    const raw = relays.length ? parseEvidenceObject(relays[0]!) : undefined
+    if (relays.length > 1 || (policy.nativeChecker && relays.length)) return
+    const body = native?.body ?? relays[0]
+    const raw = body !== undefined ? parseEvidenceObject(body) : undefined
     const monitor = policy.paired && raw ? pairedRelay.parse(raw) : undefined
     const relay = monitor ?? (raw && auditRelay.parse(raw))
     const baseRefs = [...sources.values()].map(s => s.evidenceRef).sort()
@@ -137,7 +201,7 @@ export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: 
     const value = { baseRefs, conditionalOnUserAudit: relay?.evidenceRef ?? null, results, ...(paired && { paired }) }
     return JSON.stringify(value).length <= 4096 ? {
       value, sourceHash: digest([...sources.values()].sort((a, b) => a.source.localeCompare(b.source))),
-      relayHash: relays.length ? digest(relays[0]) : null,
+      relayHash: native?.proof ?? (relays.length ? digest(relays[0]) : null),
     } : undefined
   } catch { return }
 }
@@ -154,6 +218,7 @@ const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(dat
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const receipt = z.strictObject({ value: savedScreen, sourceHash: hash, relayHash: hash,
+  notice: locator.optional(),
   previousCut: z.string().min(1).max(256).nullable() })
 const lastCut = (history: DeliveryHistory) => [...history].reverse().find(m =>
   m.type === "compaction" && m.status === "completed")?.id ?? null
@@ -167,26 +232,58 @@ export function screenJournal(journal: { directory: string; runId: string }, pol
   ]) : undefined
   const path = key && runContainedPath(journal.directory, journal.runId, "evidence", "screen-" + key + ".json")
   const retired = key && runContainedPath(journal.directory, journal.runId, "evidence", "retired-" + key + ".json")
+  const envelope = z.strictObject({ data: receipt, digest: hash })
+  async function snapshot() {
+    const saved = path ? await readReceipt(path, envelope) : undefined
+    if (saved && saved.digest !== digest([key, saved.data])) throw new Error("SCREEN_RECEIPT_UNVERIFIED")
+    return saved?.data
+  }
+  async function retire() {
+    if (retired) await publishReceipt(retired, { retired: true })
+  }
   return {
-    async save(history: DeliveryHistory) {
-      if (!path) return
-      const current = evidenceScreen(policy, history, owner)
+    async locatorAfterCut(history: DeliveryHistory) {
+      const checker = policy.nativeChecker
+      if (!checker || !path) return
+      // A new or failed checker must not let a previous success reappear after the next cut.
+      const notices = history.filter(m => m.type === "synthetic" && m.metadata?.source === "subagent" &&
+        m.metadata.agent === checker.agent)
+      const cut = lastCut(history)
+      if ((!cut && !notices.length) || !retired || await readReceipt(retired, z.strictObject({ retired: z.literal(true) }))) return
+      const saved = await snapshot()
+      if (saved?.notice && notices.some(m => m.type === "synthetic" &&
+          (m.id !== saved.notice?.noticeId || m.metadata?.childID !== saved.notice.childId || m.metadata?.state !== "completed"))) {
+        await retire()
+        return
+      }
+      if (saved && cut && cut !== saved.previousCut) return saved.notice
+    },
+    async save(history: DeliveryHistory, native?: NativeRelay) {
+      if (!path || (native && (!native.anchored || native.revision + 1 !== view?.decision_revision))) return
+      const current = evidenceScreen(policy, history, owner, native)
       if (!current?.relayHash) return
-      const data = receipt.parse({ ...current, previousCut: lastCut(history) })
+      const data = receipt.parse({ ...current, previousCut: lastCut(history), ...(native && { notice: native.notice }) })
       await publishReceipt(path, { data, digest: digest([key, data]) })
     },
-    async project(history: DeliveryHistory) {
-      const current = evidenceScreen(policy, history, owner)
+    async project(history: DeliveryHistory, native?: NativeRelay) {
+      const current = evidenceScreen(policy, history, owner, native)
       const render = (data: object) => screenLabel + "\n" + JSON.stringify(data)
-      const saved = path ? await readReceipt(path, z.strictObject({ data: receipt, digest: hash })) : undefined
-      if (!saved) return current && render(current.value)
-      if (!retired || saved.digest !== digest([key, saved.data])) return
+      const saved = await snapshot()
+      if (!saved) {
+        if (native && (!native.anchored || native.revision !== view?.decision_revision)) return
+        return current && render(current.value)
+      }
+      if (!retired) return
+      if (policy.nativeChecker && native?.proof !== saved.relayHash) {
+        if (native) await retire()
+        return
+      }
       const prefix = policy.correctionHeader + "\n"
       const changedRelay = history.some(m => m.type === "user" && m.text.startsWith(prefix) &&
-        digest(m.text.slice(prefix.length)) !== saved.data.relayHash)
-      if (changedRelay || (current && current.sourceHash !== saved.data.sourceHash)) {
+        digest(m.text.slice(prefix.length)) !== saved.relayHash)
+      if (changedRelay || (current && current.sourceHash !== saved.sourceHash)) {
         // A second handoff must not resurrect its predecessor when it leaves the window.
-        await publishReceipt(retired, { retired: true })
+        await retire()
         return
       }
       if (await readReceipt(retired, z.strictObject({ retired: z.literal(true) }))) return
@@ -194,8 +291,8 @@ export function screenJournal(journal: { directory: string; runId: string }, pol
       if (!current && history.some(m => m.type === "assistant" &&
           m.content.some(p => p.type === "tool" && p.name === policy.tool))) return
       const cut = lastCut(history)
-      if (!cut || cut === saved.data.previousCut || history.some(m => m.type === "user" && m.text.startsWith(prefix))) return
-      return render(saved.data.value)
+      if (!cut || cut === saved.previousCut || history.some(m => m.type === "user" && m.text.startsWith(prefix))) return
+      return render(saved.value)
     },
   }
 }

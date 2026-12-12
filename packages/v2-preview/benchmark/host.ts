@@ -113,6 +113,23 @@ export async function submitTurn(host: Host, sessionID: string, text: string) {
 export async function observeTurn(host: Host, sessionID: string, id: string): Promise<Turn | undefined> {
   const rows = await transcript(host.client, sessionID)
   const start = rows.findIndex(row => row.type === "user" && row.id === id)
+  return completedTurn(rows, start)
+}
+
+export function checkerWake(rows: SessionMessageInfo[], childId: string) {
+  const notices = rows.filter(row => row.type === "synthetic" && row.metadata?.source === "subagent" &&
+    row.metadata.childID === childId && row.metadata.agent === checkerName)
+  if (!notices.length) return
+  const notice = notices[0]!
+  if (notices.length !== 1 || notice.type !== "synthetic" || notice.metadata?.state !== "completed")
+    throw new Error("Unexpected checker completion")
+  const start = rows.indexOf(notice)
+  if (rows.slice(start + 1).some(r => r.type === "user" || r.type === "synthetic"))
+    throw new Error("Unexpected checker wake input")
+  return notice
+}
+
+export function completedTurn(rows: SessionMessageInfo[], start: number): Turn | undefined {
   if (start < 0) return
   const end = rows.findIndex((row, i) => i > start && (row.type === "idle" || row.type === "user"))
   if (end < 0) return

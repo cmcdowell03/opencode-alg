@@ -10,7 +10,7 @@ import { screenDelivery, wireDigest } from "../benchmark/input-usage.ts"
 import type { RequestObservation } from "../benchmark/compaction.ts"
 import { matchesEvidenceHandoff } from "../src/child-audit.ts"
 import type { DeliveryHistory } from "../src/delivery.ts"
-import { evidenceScreen, screenJournal } from "../src/evidence-screen.ts"
+import { evidenceScreen, evidenceScreenSchema, nativeScreenRelay, screenJournal } from "../src/evidence-screen.ts"
 
 const owner = "orchestrator"
 const withRelay = (h: DeliveryHistory, text: string) => [...h,
@@ -46,6 +46,104 @@ function fixture(variant: "positive" | "negative" = "positive") {
   const relay = JSON.stringify({ ...resolveChecker(turn), baseRefs: root.refs.map(r => r.evidenceRef) })
   return { history: root.lookups as unknown as DeliveryHistory, turn, relay, refs: child.refs }
 }
+
+const nativePolicy = evidenceScreenSchema.parse({ ...researchScreen, nativeChecker: {
+  agent: checkerName, tool: "audit_lookup_pages", audit: "clock-audit", monitor: "monitor",
+} })
+
+function nativeFixture() {
+  const { history, turn, relay } = fixture()
+  const directory = process.cwd()
+  const session = { id: "parent", agent: owner, projectID: "project", location: { directory } }
+  const runtime = "a".repeat(64)
+  const child = { ...session, id: "child", parentID: session.id, agent: checkerName, outcome: "succeeded",
+    metadata: { algScreen: { checkpoint: "first", revision: 1, baseRefs: JSON.parse(relay).baseRefs } },
+    time: { created: 20, busy: 21, idle: 90 } }
+  const prompt = { type: "user", id: "prompt", time: { created: 21 } }
+  const source = turn.rows.slice(0, -1).map((m, i) => {
+    if (m.type !== "assistant") throw new Error("invalid fixture")
+    const created = 30 + 5 * i
+    return { ...m, id: "lookup" + i, time: { created, completed: created + 4 },
+      content: m.content.map(p => ({ ...p, id: "audit" + i, time: { created, ran: created + 1, completed: created + 3 } })) }
+  })
+  const answer = { ...turn.rows.at(-1), time: { created: 80, completed: 88 } }
+  const childRows = [prompt, ...source, answer, { type: "idle", id: "idle", time: { created: 90 }, outcome: "succeeded" }]
+  const notice = { id: "notice", type: "synthetic", time: { created: 91 }, text: "Untrusted body",
+    metadata: { agent: checkerName, childID: child.id, source: "subagent", state: "completed" } }
+  const saved = { type: "assistant", agent: owner, content: [{ type: "tool", name: "alg_investigation", id: "first",
+    time: { completed: 10 }, state: { status: "completed", input: { action: "set_next_measurement" },
+      content: [{ type: "text", text: JSON.stringify({ ok: true, runtimeSha256: runtime, decision_revision: 1 }) }] } }] }
+  const base = history.map(m => m.type !== "assistant" ? m : { ...m,
+    content: m.content.map(p => ({ ...p, time: { completed: 5 } })) })
+  const original = [...base, saved, notice] as unknown as DeliveryHistory
+  const permissions = [{ action: "tool.use", resource: "audit_lookup_pages", effect: "allow" },
+    { action: "audit_lookup_pages", resource: "*", effect: "allow" }]
+  const ctx = {
+    location: { directory, project: { id: session.projectID } },
+    session: { async get({ sessionID }: { sessionID: string }) { return structuredClone(sessionID === session.id ? session : child) },
+      async context() { return childRows } },
+    permission: { async assert() {} },
+    agent: { async get() { return { location: { directory }, data: { mode: "subagent", id: checkerName, permissions } } } },
+  } as unknown as Parameters<typeof nativeScreenRelay>[0]
+  const read = (context = original, revision = 1, locator?: Parameters<typeof nativeScreenRelay>[6]) =>
+    nativeScreenRelay(ctx, session as Parameters<typeof nativeScreenRelay>[1], nativePolicy, context, revision, runtime, locator)
+  return { read, child, childRows, permissions, original, notice, saved, turn }
+}
+
+test("a single native completion reconstructs both sources from actual reads and rejects crossed transcripts", async () => {
+  const f = nativeFixture()
+  const relay = await f.read()
+  expect(JSON.parse(relay!.body)).toMatchObject(resolveChecker(f.turn)!)
+  expect(evidenceScreen(nativePolicy, f.original, owner, relay)?.value.results[1]?.applied).toBe(6)
+  expect(evidenceScreen(nativePolicy, withRelay(f.original, relay!.body), owner, relay)).toBeUndefined()
+  await expect(f.read([...f.original, f.original.at(-1)!])).rejects.toThrow()
+  await expect(f.read(f.original, 3)).rejects.toThrow()
+  f.child.parentID = "other"
+  await expect(f.read()).rejects.toThrow()
+  f.child.parentID = "parent"
+  f.childRows.splice(1, 1)
+  await expect(f.read()).rejects.toThrow()
+})
+
+test("a native correction needs the exact prior decision and a completed independent checker", async () => {
+  for (const change of [
+    (f: ReturnType<typeof nativeFixture>) => { f.notice.metadata.state = "failed" },
+    (f: ReturnType<typeof nativeFixture>) => { f.child.outcome = "failed" },
+    (f: ReturnType<typeof nativeFixture>) => { f.child.time.created = 8 },
+    (f: ReturnType<typeof nativeFixture>) => { f.saved.content[0]!.state.content[0]!.text = '{"ok":true}' },
+    (f: ReturnType<typeof nativeFixture>) => { f.childRows.splice(1, 0, f.childRows[0]!) },
+  ]) {
+    const f = nativeFixture()
+    change(f)
+    await expect(f.read()).rejects.toThrow()
+  }
+})
+
+test("after compaction the saved locator still needs live checker authority and the identical evidence", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-screen-"))
+  try {
+    const f = nativeFixture()
+    const open = (revision: number) => screenJournal({ directory, runId: "native-test" }, nativePolicy, owner, ["same"],
+      { decision_revision: revision, decision: { next_action: "review" }, procedurePin: { sha256: "ok" } } as V2InvestigationView)
+    const cut = [{ type: "compaction", id: "cut", status: "completed" }] as unknown as DeliveryHistory
+    const first = await f.read()
+    const expected = await open(1).project(f.original, first)
+    expect(expected).toContain('"applied":6')
+    expect(await open(2).project(f.original, first)).toBeUndefined()
+    await open(2).save(f.original, first)
+    expect(await open(2).project(cut)).toBeUndefined()
+    expect(await open(3).locatorAfterCut(cut)).toBeUndefined()
+    const locator = await open(2).locatorAfterCut(cut)
+    const fresh = await f.read(cut, 2, locator)
+    expect(await open(2).project(cut, fresh)).toEqual(expected)
+    f.permissions[0]!.effect = "deny"
+    await expect(f.read(cut, 2, locator)).rejects.toThrow()
+    f.permissions[0]!.effect = "allow"
+    expect(await open(2).project(cut, { ...fresh!, proof: "0".repeat(64) })).toBeUndefined()
+    expect(await open(2).locatorAfterCut(cut)).toBeUndefined()
+    expect(await open(2).project(cut, fresh)).toBeUndefined()
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 
 test("native page reads produce exact grouped counts without ranking chambers or deciding causality", () => {
   const { history, relay } = fixture()
