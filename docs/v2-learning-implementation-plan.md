@@ -1,14 +1,15 @@
 # ALG V2 phased implementation plan
 
-**Proposed sequence · December 12, 2026**
+**Implementation in progress · December 12, 2026**
 
 [Design spec](v2-learning-design.md) · [Benchmark protocol](../packages/v2-preview/benchmark/generalization-protocol.md) · [Current preview](../packages/v2-preview/README.md)
 
 The starting point is preview.26 on OpenCode 2.3.2, implementation
 `ab53c6e` and [measured evidence](../packages/v2-preview/evidence/context-preview26.md)
-at `7c192da`. All phases below are proposed. The first deliverable is a
-reproducible comparison and a list of failures. Runtime changes begin only
-after that baseline is recorded.
+at `7c192da`. The combined dependency and implementation baseline is
+`v2-preview.26` at `7160536`. The [first public comparison](../packages/v2-preview/evidence/generalization-preview26.md)
+records the frozen assignments, failures and decisions. Two comparisons remain
+unmatched. Keep execution, live retention and independent transfer unqualified.
 
 ## Sequence and release decisions
 
@@ -232,7 +233,7 @@ Link to private receipts by digest without committing raw source content.
 State one decision per change — retain the current behavior, continue an
 isolated trial, propose scoped approval, or revert.
 
-The next deliverable for review is **Phase 1's four-cell reconciliation
-comparison**. It exercises one ordinary task and one changed condition on
-two owners, plus deliberately broken grading fixtures. No plugin
-optimization depends on an assumed benchmark win.
+The first intervention targets failed finding writes and irrelevant work.
+Keep direct answers intact and show the owner exact authorized evidence
+references only when the active investigation calls for them. Compare the
+same owner with and without retrieval before making an attribution.
