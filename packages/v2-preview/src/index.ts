@@ -328,6 +328,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   if (config.graphMemory && (!graphLoop || !readOnly || !config.enabled)) throw new Error("GRAPH_MEMORY_REQUIRES_READ_ONLY_GRAPH")
   const graphReview = !!config.readOnlyScreen?.nativeChecker?.graphReview
   if (config.experienceCapture && !config.methodLearning) throw new Error("EXPERIENCE_CAPTURE_REQUIRES_METHOD_LEARNING")
+  const trial = config.methodTrial
+  if (trial && (!config.methodLearning || !config.methodRetrieval || config.methodRecipes.length ||
+      trial.project !== ctx.location.project.id || trial.approvalSha256 !== config.approvedProcedureSha256 ||
+      !config.readOnlyEvidenceTools.includes(trial.tool))) throw new Error("METHOD_TRIAL_UNQUALIFIED")
   const directCheckpoint = !!config.readOnlyScreen && (!graphLoop || graphReview)
   const turnRouting = config.turnRouting
   if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
@@ -538,6 +542,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     const agent = owner.agent!
     return {
       owner: { id: owner.id, agent },
+      ...(trial && { trial, freshHistory: () => ctx.session.context({ sessionID: owner.id }) }),
       ...(config.experienceCapture && view && { experience: { project: owner.projectID, revision: view.decision_revision,
         review: view.decisionSources?.review } }),
       decisionRevision: view?.decision_revision,
@@ -884,7 +889,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
 
     const owner = await host.owner(call)
     if (readOnly) await assertReadOnlyTool(owner, TOOL)
-    if (action === "diagnostics" && readOnly) return { hostVersion: HOST_VERSION, enabled: !!bridge, investigationMode: "read-only" }
+    if (action === "diagnostics" && readOnly) {
+      const status = trial && methods && await methods.trialStatus(
+        methodCall(owner, bridge?.primary(scope(owner)), undefined, call.signal)).catch(() => "unknown")
+      return { hostVersion: HOST_VERSION, enabled: !!bridge, investigationMode: "read-only", ...(status && { methodTrial: status }) }
+    }
     if (action === "diagnostics") return { hostVersion: HOST_VERSION, enabled: !!bridge, capabilities }
     const store = journal(owner.id)
     if (input.runId && input.runId !== store.runId) throw new Error("OWNER_RUN_REQUIRED")

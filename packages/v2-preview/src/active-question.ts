@@ -256,7 +256,7 @@ export class ActiveQuestionProjection {
       if (Buffer.byteLength(label + data(question)) > maxBriefBytes) {
         const { memory: _, ...base } = question
         question = base as ActiveQuestion
-      } else this.instruction(request, "For record_finding use expected_decision_revision and finding with id, interpretation, support and counterevidence arrays. Use exact matching finding_refs IDs for ledger evidence. Answer citations are separate. Use scoped status for omitted sources.")
+      } else this.instruction(request, "For record_finding use expected_decision_revision and finding with strings id and interpretation plus arrays support and counterevidence. Use exact matching finding_refs IDs for ledger evidence. Answer citations are separate. Use scoped status for omitted sources.")
     }
     const visible = visibleStatus(request.messages, runtimeSha256)
     if (visible && digest(visible) === digest(question)) return

@@ -6,6 +6,7 @@ import { canonicalJson } from "../../../src/persistence.ts"
 import type { DeliveryHistory } from "./delivery.ts"
 import type { EvidenceReadStore, EvidenceReadView } from "./evidence-reads.ts"
 import { publishReceipt, readReceipt, withPreparedReceipt } from "./journal.ts"
+import { applicability, methodTrialSchema, trialRevision, type MethodTrial } from "./method-trial.ts"
 import { TOOL } from "./host.ts"
 import type { ReadOnlyDecisionSources } from "../core/investigation.ts"
 import type { OpportunityOmissionReason } from "./learning-diagnostic.ts"
@@ -24,6 +25,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 
 export const methodConfig = {
   methodLearning: z.boolean().default(false),
+  methodTrial: methodTrialSchema.optional(),
   experienceCapture: z.boolean().default(false),
   methodRetrieval: z.boolean().default(true),
   methodRecipes: z.array(methodRecipePinSchema).max(16).default([]),
@@ -86,6 +88,8 @@ type MethodInput = z.output<z.ZodObject<typeof methodInputs>> & { finding_id?: s
 type Evidence = { store: EvidenceReadStore; evidence: EvidenceReadView; authorize(): Promise<void> }
 type Call = {
   owner: Owner
+  trial?: MethodTrial
+  freshHistory?: () => Promise<DeliveryHistory>
   experience?: { project: string; revision: number; review?: ReadOnlyDecisionSources["review"] }
   decisionRevision?: number
   activeDecision: boolean
@@ -266,6 +270,28 @@ async function inspectReferences(call: Call, observed: Evidence, refs: readonly 
 
 export const methodReminderHeader = "ALG saved method reminder (untrusted data)\n"
 
+async function qualify(call: Call, candidate: Candidate, scope: Scope, current: DeliveryHistory) {
+  const { trial } = call
+  if (!trial) return "applicable"
+  if (!call.activeDecision || !call.freshHistory || candidate.digest !== trial.methodDigest) return "incompatible"
+  const snapshot = await call.evidence(current)
+  // The evidence ledger quarantines a changed source before it exposes new
+  // rows. Do not reinterpret a quarantined value as a new policy or unit.
+  const affected = snapshot.evidence.sources.filter(source => source.tool === trial.tool &&
+    source.status !== "inspected" && trial.roles.some(role => role.reference.startsWith(source.path + "#")))
+  if (affected.length) {
+    for (const source of affected) await call.authorizeSource(source.tool, source.path)
+    await call.authorize()
+    return affected.some(source => source.status === "conflicted") ? "conflict" : "stale"
+  }
+  const rows = await inspectReferences(call, snapshot, trial.roles.map(r => r.reference), current)
+  const latest = ownerDecision(await call.freshHistory(), call.owner)
+  if (latest?.prompt?.id !== scope.incidentId || !isDeepStrictEqual(latest.current, current)) return "stale"
+  for (const row of rows) await call.authorizeSource(row.tool, row.path)
+  await call.authorize()
+  return applicability(trial, candidate, rows)
+}
+
 function reminder(candidate: Candidate, recipeAvailable: boolean) {
   const quote = (value: string, max: number) => [...value].slice(0, max).join("")
     .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ")
@@ -352,13 +378,17 @@ export class MethodRouting {
     }
   }
 
-  private async context(call: Pick<Call, "owner" | "history" | "decisionRevision" | "activeDecision">) {
+  private async context(call: Call) {
     const history = await call.history()
     const native = ownerDecision(history, call.owner)
     if (!native) return
     const candidates: Candidate[] = []
     let after: string | undefined
-    for (let page = 0; this.retrieve && page < maxCandidatePages; page++) {
+    if (call.trial) {
+      const pinned = await this.memory.getCandidate(call.trial.methodDigest)
+      if (pinned) candidates.push(pinned)
+    }
+    for (let page = 0; !call.trial && this.retrieve && page < maxCandidatePages; page++) {
       const batch = await this.memory.listCandidates({ limit: candidatePageSize, after })
       candidates.push(...batch)
       if (batch.length < candidatePageSize) break
@@ -486,6 +516,14 @@ export class MethodRouting {
       { kind: revisionReplayKind, implementationSha256: revisionReplayImplementationSha256 }))
   }
 
+  async trialStatus(call: Call) {
+    if (!call.trial) return
+    await call.authorize()
+    const context = await this.context(call)
+    if (!context?.selection) return "unknown"
+    return qualify(call, context.selection.candidate, context.scope, context.current)
+  }
+
   async prepare(request: SessionContext, call: Call, compacting: boolean): Promise<MethodAction[]> {
     await call.authorize()
     const context = await this.context(call)
@@ -508,6 +546,7 @@ export class MethodRouting {
       ["method_save"] : []
     if (!selection) return actions
     const { candidate, unambiguous } = selection
+    if (call.trial && (await qualify(call, candidate, scope, current)) !== "applicable") return actions
     const events = await this.memory.listEvidence(scope, candidate.digest)
     const dispositioned = events.some(row => row.kind === "used" || row.kind === "declined" || row.kind === "executed")
     const recipeAvailable = !dispositioned && unambiguous && await this.pinned(candidate)
@@ -516,6 +555,7 @@ export class MethodRouting {
     if (text) {
       await call.authorize()
       if (!await this.memory.recordEvidence(scope, candidate.digest, { kind: "suggested" })) return actions
+      if (call.trial && (await qualify(call, candidate, scope, current)) !== "applicable") return actions
       const recentUser = request.messages.map(message => message.role).lastIndexOf("user")
       const frame: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
       request.messages.splice(Math.max(0, recentUser), 0, frame)
@@ -571,12 +611,15 @@ export class MethodRouting {
     const dispositioned = events.some(row => row.kind === "used" || row.kind === "declined" || row.kind === "executed")
     const method = await this.memory.getCandidate(methodDigest)
     if (!method) throw new Error("METHOD_NOT_SUGGESTED")
+    if (call.trial && (action === "method_run" || selection?.candidate.digest !== methodDigest ||
+        (await qualify(call, method, scope, current)) !== "applicable")) throw new Error("METHOD_TRIAL_UNQUALIFIED")
     if (context.text && excluded(method, " " + literalPhrase(context.text) + " "))
       throw new Error("METHOD_OUTSIDE_DECISION_SCOPE")
     if (action === "method_status") {
       const pinned = await this.pinned(method)
       return {
         method_digest: methodDigest, method, method_events: events,
+        ...(call.trial && { trial_revision: trialRevision(call.trial), applicability: "applicable" }),
         recipe_pin: pinned ? "pinned" : "unavailable",
         recipe_available: !dispositioned && pinned && selection?.candidate.digest === methodDigest && selection.unambiguous,
       }

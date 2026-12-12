@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, readFile, readdir } from "node:fs/promises"
+import { mkdtemp, rm, readFile, readdir, mkdir, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { applicability, methodTrialSchema, trialRevision } from "../src/method-trial.ts"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { Plugin } from "@opencode/plugin"
@@ -58,6 +60,9 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     options: { enabled: true, ownerAgent: "build", investigationMode: "read-only", graphLoop: true, turnRouting: "routed-compact",
       readOnlyEvidenceTools: [readTool], methodLearning: true, ...overrides },
     location: { directory, project: { id: projectID } },
+    skill: { reload: async () => {}, list: async () => ({
+      location: { directory }, data: [{ id: "trial", name: "Trial", path: join(directory, trialPath), content: trialContent }],
+    }) },
     session: {
       hook, context: async ({ sessionID }: { sessionID: string }) => {
         if (beforeHistory) await beforeHistory(sessionID)
@@ -295,6 +300,104 @@ async function isolated(run: (directory: string, attach: typeof host) => Promise
 }
 
 const learningSuffix = " " + learningRequestHint
+
+const trialPath = ".opencode/skills/trial/SKILL.md"
+const trialContent = "Check comparable measurements under the applicable rule."
+const hash = (value: string) => createHash("sha256").update(value).digest("hex")
+const approval = JSON.stringify({ id: "trial", path: trialPath, sourceSha256: hash(trialContent), sha256: hash(trialContent) })
+const approvedProcedure = ".opencode/trial.json"
+const procedure = { approvedProcedure, approvedProcedureSha256: hash(approval) }
+function trialFor(method: MethodCandidate & { digest: string }) {
+  const trial = methodTrialSchema.parse({ version: 1, project, decisionKind: method.decisionKind,
+    methodDigest: method.digest, approvalSha256: hash(approval), policy: "review-time", tool: readTool,
+    roles: method.requiredRoles.map(({ name }) => ({ name, reference: ref(name), identity: "article",
+      basis: "deviation", join: "per-item", clock: "UTC", dependency: hash("schema") })) })
+  const rows = trial.roles.map(({ reference, ...role }, index) => ({ reference, tool: readTool, kind: "json-row",
+    data: { ...role, id: role.name, unit: method.requiredRoles[index]!.unit, policy: trial.policy,
+      decisionKind: trial.decisionKind, counterexample: false } }))
+  return { trial, rows }
+}
+
+test("trial metadata protects against a familiar question with different semantics", () => {
+  const method = { ...wafer, digest: hash("test") }
+  const { trial, rows } = trialFor(method)
+  const assess = (fields: object) => applicability(trial, method,
+    rows.map((row, i) => i ? row : { ...row, data: { ...row.data, ...fields } }))
+  expect(assess({})).toBe("applicable")
+  for (const delta of [{ unit: "mm" }, { identity: "batch" }, { basis: "absolute" }, { clock: "GPS" },
+    { join: "many-to-many" }, { decisionKind: "other" }, { counterexample: true }])
+    expect(assess(delta)).toBe("incompatible")
+  expect(assess({ policy: "sample-time" })).toBe("conflict")
+  expect(assess({ dependency: hash("changed") })).toBe("stale")
+  expect(assess({ counterexample: undefined })).toBe("unknown")
+  expect(applicability(trial, method, rows.slice(1))).toBe("unknown")
+  expect(applicability(trial, method, [...rows, rows[0]!])).toBe("conflict")
+  expect(trialRevision({ ...trial, policy: "new" })).not.toBe(trialRevision(trial))
+})
+
+test("seeded trial is advisory, requires current receipts and checks withdrawal and explicit rollback", () =>
+  isolated(async (directory, attach) => {
+    const seed = await attach(directory)
+    await currentFinding(seed, "seed", waferQuestion)
+    const before = await save(seed, "seed", wafer)
+    await currentFinding(seed, "adaptation", waferQuestion)
+    expect((await seed.request("adaptation")).reminder).toMatchObject({ digest: before.digest })
+    const proposed = await save(seed, "adaptation", { ...wafer, applicability: "Require evidence of a per-item join." }, before.digest)
+    const { trial, rows } = trialFor(proposed)
+    expect(trial.methodDigest).not.toBe(before.digest)
+    await mkdir(join(directory, ".opencode/skills/trial"), { recursive: true })
+    await writeFile(join(directory, trialPath), trialContent)
+    await writeFile(join(directory, approvedProcedure), approval)
+    const settings = { ...procedure, methodTrial: trial, graphMemory: "references" }
+    await expect(attach(directory, { ...settings, methodRecipes: [pin(before.digest)] })).rejects.toThrow("METHOD_TRIAL_UNQUALIFIED")
+    await expect(attach(directory, { ...settings, approvedProcedureSha256: hash("other") })).rejects.toThrow("METHOD_TRIAL_UNQUALIFIED")
+    await expect(attach(directory, settings, "wrong")).rejects.toThrow("METHOD_TRIAL_UNQUALIFIED")
+    const h = await attach(directory, settings)
+    const facts = rows.map(row => row.data)
+    const start = async (instance: Host, id: string, prompt = waferQuestion) => {
+      instance.user(id, prompt)
+      expect((await instance.call(id, "create")).ok).toBe(true)
+      expect((await instance.request(id)).reminders).toHaveLength(0)
+      instance.rows(id, facts)
+    }
+    for (const [id, approved] of [["graph", false], ["skill", true]] as const) {
+      const control = await attach(directory, { graphMemory: "references", methodLearning: false, ...(approved && procedure) })
+      await start(control, id)
+      expect((await control.request(id)).reminders).toHaveLength(0)
+      const loaded = await control.call(id, "procedure")
+      expect(loaded.procedure?.content ?? null).toBe(approved ? trialContent : null)
+    }
+    await start(h, "unrelated", genuineUnmatched)
+    expect((await h.request("unrelated")).reminders).toHaveLength(0)
+    await start(h, "trial")
+    const request = await h.request("trial")
+    expect(request.reminders).toHaveLength(1)
+    expect(request.actions).not.toContain("method_run")
+    expect(request.reminder).toMatchObject({ digest: proposed.digest })
+    const lookup = () => h.call("trial", "method_status", { method_digest: proposed.digest })
+    expect(await lookup()).toMatchObject({ applicability: "applicable", trial_revision: trialRevision(trial), recipe_available: false })
+    const changed = facts.map(row => ({ ...row, clock: "changed" }))
+    h.rows("trial", changed)
+    expect(await h.call("trial", "diagnostics")).toMatchObject({ methodTrial: "stale" })
+    expect((await lookup()).ok).toBe(false)
+    h.user("other", waferQuestion)
+    expect((await h.call("other", "create")).ok).toBe(true)
+    h.rows("other", changed)
+    expect(await h.call("other", "diagnostics")).toMatchObject({ methodTrial: "incompatible" })
+    expect((await h.request("other")).reminders).toHaveLength(0)
+    await start(h, "race")
+    let withdrew = false
+    h.onSourcePath(async () => { await writeFile(join(directory, approvedProcedure), "{}"); withdrew = true })
+    expect((await h.request("race")).reminders).toHaveLength(0)
+    expect(withdrew).toBe(true)
+    expect(await h.call("race", "diagnostics")).toMatchObject({ methodTrial: "unknown" })
+    await writeFile(join(directory, approvedProcedure), approval)
+    const rollback = await attach(directory, { ...settings, methodTrial: trialFor(before).trial })
+    await start(rollback, "rollback")
+    expect((await rollback.request("rollback")).reminder).toMatchObject({ digest: before.digest })
+    await writeFile(join(directory, trialPath), trialContent + "!")
+    expect((await rollback.call("rollback", "method_status", { method_digest: before.digest })).ok).toBe(false)
+  }), ioTimeoutMs)
 
 test("the next eligible request after a native read gets exactly one description hint without status", () =>
   isolated(async (directory, attach) => {
