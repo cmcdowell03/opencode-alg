@@ -33,6 +33,7 @@ import { compactProcedureReads } from "./procedure-history.ts"
 import { selectReviewQuestion } from "./scoped-review.ts"
 import { registerReadOnlyReview, reviewTool } from "./read-only-review.ts"
 import { ActiveQuestionProjection, activeQuestion } from "./active-question.ts"
+import { graphReferences, graphSummary, investigationGraph } from "./investigation-graph.ts"
 import { actionSelector, buildTurnStatus, createArguments, presentTurnTool, turnRoutingSchema } from "./turn-tool.ts"
 import { createRejectionDiagnostic } from "./create-rejection.ts"
 import { TurnParticipation } from "./turn-participation.ts"
@@ -47,6 +48,7 @@ const configSchema = z.object({
   enabled: z.boolean().default(false),
   investigationMode: z.enum(["job-backed", "read-only"]).default("job-backed"),
   graphLoop: z.boolean().default(false),
+  graphMemory: z.enum(["shadow", "references"]).optional(),
   turnRouting: turnRoutingSchema,
   ...methodConfig,
   readOnlyCacheSourceBytes: z.boolean().default(false),
@@ -317,6 +319,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const config = parsed.data
   const readOnly = config.investigationMode === "read-only"
   const graphLoop = config.graphLoop
+  if (config.graphMemory && (!graphLoop || !readOnly || !config.enabled)) throw new Error("GRAPH_MEMORY_REQUIRES_READ_ONLY_GRAPH")
   const directCheckpoint = !!config.readOnlyScreen && !graphLoop
   const turnRouting = config.turnRouting
   if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
@@ -1318,6 +1321,33 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             (reads && reads.evidence.revision !== (await reads.store.view()).revision)) throw new Error("EVIDENCE_REVISION_CHANGED")
         const evidence = reads ? reads.evidence : emptyEvidence
         const question = graphQuestion(view ?? null, evidence, graphProcedure)
+        if (config.graphMemory && view && reads && !compacting && question.approval !== "unavailable" &&
+            (question.state === "investigate" || question.state === "revalidate") && evidence.sources.length) {
+          const address = { project: owner.projectID, principal: config.ownerAgent, session: owner.id,
+            incident: store.runId, operation: "read-only", decision: view.decision_revision,
+            evidence: evidence.revision, approval: config.approvedProcedureSha256 ?? null }
+          const visible = new Set<string>()
+          for (const source of evidence.sources) {
+            if (source.status !== "inspected") continue
+            try {
+              await ctx.permission.assert({ sessionID: owner.id, agent: request.agent,
+                action: source.tool, resources: [source.path] })
+              for (const row of source.references) visible.add(row.id)
+            } catch { /* No path grant, no graph edge. */ }
+          }
+          const selected = investigationGraph({ address, decision: view.decision, evidence }, address,
+            { now: Date.now(), current: row => visible.has(row.id) })
+          await reads.authorize()
+          if (view.revision !== bridge.primary(scope(owner))?.revision ||
+              evidence.revision !== (await reads.store.view()).revision) throw new Error("EVIDENCE_REVISION_CHANGED")
+          if (config.graphMemory === "shadow") {
+            const summary = graphSummary(selected)
+            await publishReceipt(runContainedPath(directory, store.runId, "graph-shadow-" + summary.selection + ".json"),
+              summary).catch(() => false)
+          } else if (selected.references.length || selected.gaps.length) {
+            Object.assign(question, { memory: graphReferences(selected) })
+          }
+        }
         if (!route) graph.project(request, question, runtimeSha256, compacting)
         else if (route.mode === "active" && participation) {
           // Source reads can receive a new call ID while returning the same data.

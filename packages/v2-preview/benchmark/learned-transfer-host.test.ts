@@ -14,6 +14,7 @@ import type { RequestRow } from "./natural-long-metrics.ts"
 import { limitsFor } from "./native-provider.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
+import { generalizationCases } from "./generalization-cases.ts"
 
 const bundleSha256 = "b".repeat(64)
 const methodDigest = "c".repeat(64)
@@ -116,6 +117,40 @@ test("provider metrics distinguish summary spend and incomplete or simulated usa
 })
 
 const binary = process.env.LEARNED_TRANSFER_TEST_HOST
+test.skipIf(!binary)("same installed owner receives exact ledger addresses only in the graph trial", async () => {
+  const scratch = await mkdtemp(join(resolve("."), ".lt-"))
+  try {
+    const bundle = join(scratch, "bundle")
+    const build = Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle])
+    expect(await build.exited).toBe(0)
+    const fixture = generalizationCases[1]!.packet
+    for (const graphMemory of [undefined, "shadow", "references"] as const) {
+      const root = join(scratch, graphMemory ?? "control")
+      const project = await fixtureProject(root)
+      let opened = false, attempted = false, visible = false
+      const result = await runLearnedTransferHost({ binary: binary!, bundle, project, root, arm: "alg-off", fixture,
+        assessment: "direct", graphMemory, scripted: { answer: "transport-only", respond({ messages, actions }) {
+          if (!opened && actions.includes("create")) {
+            opened = true
+            return { tool: "alg_investigation", args: { action: "create" } }
+          }
+          const frame = messages.filter(m => m.role === "user").flatMap(m => wireTextParts(m.content))
+            .find(t => t.includes('"finding_refs"'))
+          if (frame) visible = true
+          if (!frame || attempted || !frame.includes("records.md") || !frame.includes("contract.md")) return
+          const refs: { source: string; id: string }[] = JSON.parse(frame.slice(frame.indexOf("{"))).memory.finding_refs
+          expect(refs.map(r => r.source).sort()).toEqual(["contract.md", "records.md"])
+          attempted = true
+          return { tool: "alg_investigation", args: { action: "record_finding", expected_decision_revision: 0,
+            finding: { id: "scope", interpretation: "Observed both inputs.", support: refs.map(r => r.id), counterevidence: [] } } }
+        } } })
+      expect(result.problem).toBeNull()
+      expect(result.reads.map(r => r.path)).toEqual(["contract.md", "records.md"])
+      expect(visible).toBe(graphMemory === "references")
+      expect(result.actions.filter(r => r.findingStatus === "supported")).toHaveLength(graphMemory === "references" ? 1 : 0)
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }) }
+}, 120_000)
 test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence-bearing automatic cut during held-out work", async () => {
   const scratch = await mkdtemp(join(resolve("."), ".lt-"))
   try {

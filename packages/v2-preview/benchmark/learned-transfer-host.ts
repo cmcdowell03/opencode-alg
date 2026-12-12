@@ -57,6 +57,7 @@ export type LearnedTransferHostOptions = {
   authImport?: Parameters<typeof importNativeCredential>[2]
   /** Public baseline only. Preserve the original transfer pilot's owner and pressure protocol. */
   assessment?: "direct" | "pressure"
+  graphMemory?: "shadow" | "references"
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -210,6 +211,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         (native && options.scripted) || (!native && (options.credential !== undefined || options.authImport)) ||
         (options.authImport && options.credential !== undefined) ||
         (options.assessment && arm !== "build" && arm !== "alg-off") ||
+        (options.graphMemory && (!options.assessment || arm !== "alg-off")) ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -283,6 +285,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
 
     const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
+      ...(options.graphMemory && { graphMemory: options.graphMemory }),
       readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: !options.assessment, methodRecipes: [],
       methodRetrieval: arm === "alg-on",
     } }] : []

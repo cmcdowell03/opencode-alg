@@ -142,6 +142,47 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
 }
 type Host = Awaited<ReturnType<typeof host>>
 
+test("shadow preserves owner input, retrieval supplies exact binding IDs after restart and honors withdrawal", () =>
+  isolated(async (directory, attach) => {
+    const settings = { turnRouting: undefined, methodLearning: false }
+    const h = await attach(directory, settings)
+    const id = "graph"
+    h.user(id, genuineUnmatched)
+    await h.call(id, "create")
+    h.markdown(id, "current.md", "Private observation.")
+    const baseline = (await h.request(id)).request
+    const history = h.history(id)
+    await h.detach()
+    const shadow = await attach(directory, { ...settings, graphMemory: "shadow" })
+    shadow.replace(id, history)
+    const observed = (await shadow.request(id)).request
+    expect(observed.messages).toEqual(baseline.messages)
+    expect(observed.tools).toEqual(baseline.tools)
+    expect(observed.system).toEqual(baseline.system)
+    await shadow.detach()
+    const enabled = await attach(directory, { ...settings, graphMemory: "references" })
+    enabled.replace(id, [enabled.cut(id, "completed")])
+    enabled.user(id, "Continue")
+    const restored = (await enabled.request(id)).request
+    const content = JSON.stringify(restored.messages)
+    expect(content).not.toContain("Private observation")
+    expect(content).toContain("finding_refs")
+    const text = restored.messages.flatMap(m => m.content.flatMap(p => p.type === "text" ? [p.text] : []))
+      .find(t => t.includes("finding_refs"))!
+    const receipt = JSON.parse(text.slice(text.indexOf("{"))).memory.finding_refs[0].id
+    expect(receipt).toMatch(/^[a-f0-9]{64}$/)
+    expect(JSON.stringify((await enabled.request(id, "continue", true)).request)).not.toContain(receipt)
+    expect(JSON.stringify((await enabled.request("other")).request)).not.toContain(receipt)
+    enabled.blockSourcePath()
+    await enabled.runRequest(restored)
+    expect(JSON.stringify(restored)).not.toContain(receipt)
+    enabled.allowSourcePath()
+    const record = (reference: string) => enabled.call(id, "record_finding", { expected_decision_revision: 0,
+      finding: { id: "now", interpretation: "Current", support: [reference], counterevidence: [] } })
+    expect((await record("current.md#L1")).ok).toBe(false)
+    expect(await record(receipt)).toMatchObject({ ok: true, finding_status: "supported" })
+  }), ioTimeoutMs)
+
 const rule = { revision: "revision", scope: "scope", basis: "basis", unit: "unit", lower: "lower", upper: "upper",
   released: "released", effectiveFrom: "from", effectiveUntil: "until", clock: "clock", action: "action" }
 const template: RevisionReplayTemplate = {
