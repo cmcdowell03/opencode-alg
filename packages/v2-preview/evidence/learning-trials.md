@@ -2,6 +2,10 @@
 
 December 12, 2026 · [Plan](../../../docs/v2-learning-implementation-plan.md) · [Baseline](generalization-preview26.md) · [Protocol](../benchmark/generalization-protocol.md)
 
+**Follow-up.** [Preview.28](post-answer-learning.md) saved a method after the
+answer and measured fresh-session delivery. The original preview.27 results
+below remain unchanged.
+
 **Keep the release and the full evidence path.** A live owner answered a
 new source case correctly without recording a supported finding. That breaks
 the learning chain before retrieval can be measured. The favorable answer

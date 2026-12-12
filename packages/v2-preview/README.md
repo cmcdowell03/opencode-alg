@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For the preview.27 candidate, see the [benchmark protocol](benchmark/generalization-protocol.md),
+For the preview.28 candidate, see the [post-answer study](evidence/post-answer-learning.md),
+[benchmark protocol](benchmark/generalization-protocol.md),
 [learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
 The measured [preview.26 results](evidence/context-preview26.md) cover paired
 checks. The [learning trial report](evidence/learning-trials.md) distinguishes
@@ -122,6 +123,44 @@ An observation of changed content invalidates dependent evidence. The
 read-only ledger can run without an external job service.
 
 ### Reuse an investigation method
+
+Preview.28 can propose an advisory method after the owner has answered.
+To opt in, add these settings to an enabled read-only investigation with
+the correct owner agent. Substitute your approved native tool names.
+
+```json
+{
+  "graphLoop": true,
+  "methodLearning": true,
+  "experienceCapture": true,
+  "postAnswerLearning": true,
+  "readOnlyEvidenceTools": ["sources_discovery_read"],
+  "postAnswerNavigationTools": ["sources_discovery_list"]
+}
+```
+
+The optional navigation list is for trusted read-only lookup tools. Their
+outputs cannot support a finding. Leave it empty when unnecessary. Use
+`methodRetrieval: false` to collect ideas without injecting reminders.
+Disable `postAnswerLearning` and remove its navigation list to stop new
+proposals. The explicit `methodTrial` mode is separate.
+
+The first eligible idle turn may make **one extra request per owner session**
+to the session model. Enable it only where sending the question, final answer
+and current source excerpts again is permitted. The packet is limited to
+12 KiB and eight references. The reviewer has no tools or earlier messages.
+It may abstain. ALG requests at most 1,536 output tokens and discards late
+results after 60 seconds. The provider may still bill a timed-out request.
+The owner can continue immediately. A changed decision, permission loss
+or a new turn before publication invalidates the proposal. A crash after
+reservation leaves the session spent. Keep the host alive for the review.
+
+The project stores hashes and support links in separate post-answer receipts
+and the proposed text in the existing method catalog. Reuse is an untrusted
+reminder subject to normal applicability checks. Exact quotes establish
+provenance only. No skill approval, executable recipe, checker verdict or
+rewrite of the owner's answer is granted. See the
+[comparison protocol](benchmark/learned-transfer.md#post-answer-study-preview28).
 
 Preview.27 adds two optional read-only experiments to the method path.
 With `methodLearning` enabled, `experienceCapture: true` records local

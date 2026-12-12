@@ -4,7 +4,13 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { runLearnedTransferHost } from "./learned-transfer-host.ts"
-import { learningSource } from "./learned-transfer-cases.ts"
+import { factoryTransfer, learningSource, learningTargets } from "./learned-transfer-cases.ts"
+import { methodReminderHeader } from "../src/method-routing.ts"
+import { wireTextParts } from "./skill-delivery.ts"
+import { wireToolObjects } from "./method-transfer-script.ts"
+import { algTool } from "../acceptance/host.ts"
+import { gradeLearnedMethod, learnedTransferFacts } from "./learned-transfer-grade.ts"
+import { projectCheckpoint } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { MethodMemory } from "../src/method-memory.ts"
 import { verifiedProposal } from "./learned-transfer-run.ts"
@@ -71,3 +77,71 @@ test.skipIf(!binary)("an installed independent proposal leaves the owner answer 
     expect(await verifiedProposal({...result, answer: "changed"}, project, memory, learningSource)).toBeUndefined()
   } finally { await rm(root, {recursive: true, force: true, maxRetries: 3}) }
 }, 60_000)
+
+// Supplemental transport diagnostic only. Replay the exact untrusted projection
+// from the Linux study in a new test project. No original session or live credit.
+test.skipIf(!binary)("fresh hosts can discover and inspect the actual generated idea only on a matching decision", async () => {
+  const root = await mkdtemp(join(resolve("."), ".lesson-replay-"))
+  try {
+    const bundle = join(root, "bundle")
+    expect(await Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle]).exited).toBe(0)
+    const project = await fixtureProject(root)
+    const state = await projectCheckpoint(project.directory, join(root, "forks"))
+    const memory = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
+    const fixture = await Bun.file(new URL("../evidence/post-answer-method.json", import.meta.url)).json()
+    const {digest, ...idea} = fixture
+    expect(gradeLearnedMethod(idea).passed).toBeTrue()
+    const saved = await memory.saveCandidate(idea, {sessionId: "scripted-replay", findingId: "fixture",
+      provenanceSha256: "a".repeat(64)})
+    expect(saved?.digest).toBe(digest)
+    const frozen = await state.freezeQualified({project: project.id, qualified: [digest]})
+    expect(frozen.catalog?.status).toBe("matched")
+    await state.archiveState("seed")
+    const sessions = new Set<string>()
+    for (const packet of [...learningTargets, factoryTransfer]) {
+      const arms = packet === factoryTransfer ? ["build", "alg-off", "alg-on"] as const : ["alg-on"] as const
+      for (const arm of arms) {
+        const label = packet.id + "-" + arm
+        const restored = await state.restore(arm)
+        expect(restored?.sha256).toBe(arm === "build" ? undefined : frozen.checkpoint?.sha256)
+        const details: unknown[] = []
+        const requested = new Set<string>()
+        const result = await runLearnedTransferHost({binary: binary!, bundle, project, root: join(root, label), arm,
+          fixture: packet, postAnswerStudy: true,
+          trace: {learnedMethodDigests: [digest], facts: learnedTransferFacts(packet)},
+          scripted: {answer: "Diagnostic only", respond(input) {
+            if (input.summary) return
+            for (const row of wireToolObjects(input.messages)) {
+              if (row.ok === true && row.method_digest && row.method) details.push(row.method)
+            }
+            if (requested.has(input.phase) || !input.actions.includes("method_status")) return
+            // The requester only knows what the host exposed on this request.
+            const frame = input.messages.flatMap(m => wireTextParts(m.content)).find(t => t.startsWith(methodReminderHeader))
+            if (!frame) return
+            const offered = JSON.parse(frame.slice(frame.indexOf("\n", methodReminderHeader.length) + 1))
+            requested.add(input.phase)
+            return {tool: algTool, args: {action: "method_status", method_digest: offered.digest}}
+          }},
+        })
+        expect(result.problem).toBeNull()
+        expect(result.sessionId).toBeTruthy()
+        expect(sessions.has(result.sessionId!)).toBeFalse()
+        sessions.add(result.sessionId!)
+        const matching = arm === "alg-on" && packet === factoryTransfer
+        expect(result.trace.method.frozenQualifiedReminderRequests > 0).toBe(matching)
+        expect(result.actions.filter(a => a.accepted && a.action === "method_status")).toHaveLength(matching ? 2 : 0)
+        expect(details.length > 0).toBe(matching)
+        for (const method of details) expect(method).toEqual(fixture)
+        if (matching) {
+          expect(result.evidenceBearingAutoCut).toBeTrue()
+          expect([...requested]).toEqual(["intake", "final"])
+          const reminders = result.trace.availability.filter(r => r.evidence?.frozenQualifiedReminderDigests.includes(digest))
+          expect(reminders.map(r => r.phase)).toEqual(["intake", "final"])
+          expect(result.compaction.boundaries.some(cut => (cut.visibleBefore ?? 0) > 0 &&
+            cut.subsequentRootRequestIds.includes(reminders[1]!.requestId))).toBeTrue()
+        }
+        await state.archiveState(label)
+      }
+    }
+  } finally { await rm(root, {recursive: true, force: true, maxRetries: 3}) }
+}, 120_000)
