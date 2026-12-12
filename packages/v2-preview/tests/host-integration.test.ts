@@ -106,6 +106,7 @@ async function fixture() {
   const entries = new Map<string, Map<string, unknown>>()
   const state = {
     uncertainPrompt: false, checkerDenied: false, effectiveDeny: false,
+    denySample: false, beforeSample: undefined as undefined | (() => Promise<void>),
     afterWorkerCreate: undefined as undefined | (() => Promise<void>),
     afterReload: undefined as undefined | (() => Promise<void>),
     beforeSessionGet: undefined as undefined | (() => void),
@@ -137,6 +138,12 @@ async function fixture() {
     const detach = await runtime.setup({
       app: { version: "2.3.2" }, options, ...overrides,
       location: { directory, project: { id: "fixture-project" } },
+      command: {
+        async transform(edit: (editor: unknown) => void) {
+          edit({ add() {} })
+          return { dispose: async () => {} }
+        },
+      },
       agent: {
         async get() {
           const permissions = state.checkerDenied ? [...rules, { action: TOOL, resource: "*", effect: "deny" }] : rules
@@ -181,7 +188,11 @@ async function fixture() {
         },
         async context({ sessionID }: { sessionID: string }) { return histories.get(sessionID) ?? [] },
       },
-      permission: { hook, async assert() {
+      permission: { hook, async assert({ action }: { action: string }) {
+        if (action === "sample_read") {
+          await state.beforeSample?.()
+          if (state.denySample) throw new Error("sample read denied")
+        }
         if (state.effectiveDeny) throw new Error("effective deny")
       } },
       tool: {
@@ -335,6 +346,92 @@ async function presented(
   expect(request.tools.skill).toBe(skill)
   return request.tools[TOOL]?.input
 }
+
+async function screened(f: Awaited<ReturnType<typeof fixture>>) {
+  const { ownerAgent, approvedProcedure, approvedProcedureSha256 } = await f.installProcedure()
+  return { enabled: true, ownerAgent, approvedProcedure, approvedProcedureSha256, investigationMode: "read-only",
+    readOnlyEvidenceTools: ["sample_read"], readOnlyScreen: {
+      tool: "sample_read", cohort: "samples", cohortId: ["id"], outcome: "positive",
+      screens: { latest: { events: "log", join: ["id"], order: "time", group: "station" } },
+    } }
+}
+
+test("a screened owner can checkpoint directly and recover the exact acknowledged question across restart", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const first = await f.attach({ options })
+  const wire = await presented(first)
+  expect(wire?.properties.action.enum).toContain("set_next_measurement")
+  expect(wire?.properties.expected_decision_revision).toMatchObject({ description: expect.stringContaining("revision: 0.") })
+  expect(wire?.properties).not.toHaveProperty("evidence_refs")
+  const question = { expected_decision_revision: 0, next_action: "Which sample changed?" }
+  expect(await first.call("set_next_measurement", question)).toEqual({
+    runtimeSha256: expect.stringMatching(/^[a-f0-9]{64}$/), investigationMode: "read-only", work: null, revision: 1,
+    ok: true, outcome: "recorded", decision_revision: 1, decision: { next_action: question.next_action },
+    decision_authority: "unverified_question",
+  })
+  await first.detach()
+  const again = await f.attach({ options })
+  expect((await presented(again))?.properties.expected_decision_revision)
+    .toMatchObject({ description: expect.stringContaining("revision: 1.") })
+  expect(await again.call("set_next_measurement", question)).toMatchObject({ error: "STALE_INVESTIGATION_DECISION_REVISION" })
+  expect(await again.call("status")).toMatchObject({ decision_revision: 1, decision: { next_action: question.next_action } })
+  f.state.denySample = true
+  expect(await again.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Check source times." }))
+    .toMatchObject({ ok: true, decision_revision: 2, screen: "unavailable" })
+  expect(f.serviceCalls).toEqual([])
+})
+
+test("implicit open rejects malformed, stale, unauthorized or evidence-bound first writes", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const host = await f.attach({ options })
+  const fields = { expected_decision_revision: 0, next_action: "Check another source." }
+  for (const delta of [{ next_action: " " }, { next_action: "µ".repeat(600) }, { expected_decision_revision: 1 },
+    { evidence_refs: ["unverified"] }, { evidence_refs: [] }]) {
+    expect(await host.call("set_next_measurement", { ...fields, ...delta })).toMatchObject({ ok: false })
+  }
+  f.sessions.set("child", { ...f.sessions.get(owner)!, id: "child", parentID: owner })
+  expect(await host.call("set_next_measurement", fields, "child")).toMatchObject({ error: "OWNER_REQUIRED" })
+  f.state.effectiveDeny = true
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ ok: false })
+  f.state.effectiveDeny = false
+  await f.installProcedure("Replacement")
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ error: "RESEARCH_PROCEDURE_UNVERIFIED" })
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+  expect(f.serviceCalls).toEqual([])
+})
+
+test("late permission or procedure withdrawal leaves no revision-zero ledger", async () => {
+  const f = await fixture()
+  const host = await f.attach({ options: await screened(f) })
+  const fields = { expected_decision_revision: 0, next_action: "Inspect the drift." }
+  f.state.afterReload = async () => { f.state.effectiveDeny = true }
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ ok: false })
+  f.state.afterReload = undefined
+  f.state.effectiveDeny = false
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+  f.state.beforeSample = async () => { await f.installProcedure("Withdrawn") }
+  expect(await host.call("set_next_measurement", fields)).toMatchObject({ error: "RESEARCH_PROCEDURE_UNVERIFIED" })
+  expect(await host.call("status")).not.toHaveProperty("decision_revision")
+})
+
+test("concurrent first checkpoints have one winner and a late denial cannot publish a decision", async () => {
+  const f = await fixture()
+  const options = await screened(f)
+  const hosts = [await f.attach({ options }), await f.attach({ options })]
+  const writes = await Promise.all(hosts.map((host, i) =>
+    host.call("set_next_measurement", { expected_decision_revision: 0, next_action: "Check " + i })))
+  expect(writes.filter(r => r.ok)).toHaveLength(1)
+  expect(writes.find(r => !r.ok)?.error).toBe("STALE_INVESTIGATION_DECISION_REVISION")
+  f.state.afterReload = async () => { f.state.effectiveDeny = true }
+  expect(await hosts[0]!.call("set_next_measurement", { expected_decision_revision: 1, next_action: "Too late" }))
+    .toMatchObject({ ok: false })
+  f.state.afterReload = undefined
+  f.state.effectiveDeny = false
+  expect(await hosts[0]!.call("status")).toMatchObject({ decision_revision: 1,
+    decision: { next_action: writes.find(r => r.ok).decision.next_action } })
+})
 
 test("owner wire actions follow the durable investigation and keep settled reconciliation", async () => {
   const f = await fixture()

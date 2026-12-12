@@ -6,7 +6,7 @@ export const maxProviderBytes = 192 * 1024
 export type Message = { role?: string; content?: unknown; wireSource?: "responses.instructions"; tool_call_id?: string; tool_calls?: { function?: { name?: string } }[] }
 type ScriptedCall = { tool: string; args: Record<string, unknown> }
 export type Completion = { text: string; pressure?: number; reason?: string } | (ScriptedCall & { parallel?: readonly ScriptedCall[] })
-export type TurnInput = { messages: Message[]; tools: string[]; summary: boolean }
+export type TurnInput = { messages: Message[]; tools: string[]; summary: boolean; checkpointRevision?: number }
 export const summarySignature = /<template>\s*## Objective[\s\S]{0,900}## Decisions[\s\S]{0,900}## Work State/
 export const textOf = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value) ?? ""
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
@@ -74,7 +74,8 @@ export function startTransport(options: {
           held = receipt
           await gate
         }
-        const completion = options.decide({ messages: body.messages, tools: receipt.tools, summary })
+        const completion = options.decide({ messages: body.messages, tools: receipt.tools, summary,
+          checkpointRevision: receipt.investigationSchema?.checkpointRevision })
         if (!completion || ("tool" in completion && [completion, ...completion.parallel ?? []].some(call => !receipt.tools.includes(call.tool))))
           return respond(new Response(null, { status: 400 }))
         if ("text" in completion) {

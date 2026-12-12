@@ -9,7 +9,8 @@ import { checkerName, contextWindow, installAlg, observeAlgDecision, observeTurn
   type ArmName, type Host, type Turn } from "./host.ts"
 import { isWrongRootReturn, type RunObservation } from "./score.ts"
 import { applyPrompt, checkpointPrompt, classify, pressurePrompt, scriptedTurn } from "./script.ts"
-import { startTransport } from "./transport.ts"
+import { startTransport, type Message } from "./transport.ts"
+import { wireTextParts } from "./skill-delivery.ts"
 import { importNativeCredential, nativeModel, nativeProviderConfig, stageNativeCredential,
   type parseNativeAuthImport } from "./native-provider.ts"
 import { createWorkbench, startWorkbench } from "./workbench.ts"
@@ -41,7 +42,19 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const model = options.native ? nativeModel(options.native.model) : { providerID: "paired-benchmark", id: "fixture" }
   const rootAgent = orchestratorPair && arm === "alg" ? "orchestrator" : owner
   let skill: Awaited<ReturnType<typeof registerSkill>> | undefined
-  const observerOptions = { id: model.id, classify, stale: researchObservation.staleEvidenceRef,
+  // A native child completion can wake the root before the resolved handoff.
+  // Keep the original phase totals and separate requests by actual relay visibility.
+  let firstFinished = false
+  const checkpointRequests = { initial: [] as number[], between: [] as number[], corrected: [] as number[] }
+  const observerOptions = { id: model.id, classify(messages: Message[], id: number) {
+    const observed = classify(messages)
+    if (observed.phase === "checkpoint" && observed.role === "root") {
+      const relay = messages.some(m => m.role === "user" &&
+        wireTextParts(m.content).some(text => text.startsWith(researchScreen.correctionHeader + "\n")))
+      checkpointRequests[relay ? "corrected" : firstFinished ? "between" : "initial"].push(id)
+    }
+    return observed
+  }, stale: researchObservation.staleEvidenceRef,
     correction: researchObservation.correctionEvidenceRef, skill: () => skill?.witness }
   const native = options.native ? (await import("./native-observer.ts")).startNativeObserver({
     ...observerOptions, profile: options.native.profile, deferSummaryHold: true,
@@ -63,6 +76,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   let plugin: string | null = null, tokens: number | null = null
   let activated = 0
   let checkpointToolOutcomes: {action: string; ok: boolean; error: string | null}[] = []
+  let correctedToolOutcomes: typeof checkpointToolOutcomes = []
   let checkpoint: ReturnType<typeof decision> = null, correctedDecision: ReturnType<typeof decision> = null
   let readback: ReturnType<typeof observeAlgDecision> = null
   let decisionSavedAtMs: number | null = null
@@ -167,10 +181,9 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     activated += skillCalls(initial, skill.id)
     phase = "checkpoint"
     const first = await turn(checkpointPrompt)
+    firstFinished = true
     checkpoint = decision(first)
-    checkpointToolOutcomes = ["create", "set_next_measurement"].flatMap(action => receiptsFor(first.rows, action).map(row => ({
-      action, ok: row.value.ok === true, error: typeof row.value.error === "string" && /^[A-Z_]+$/.test(row.value.error) ? row.value.error : null,
-    })))
+    checkpointToolOutcomes = checkpointCalls(first)
     w.before = (await transcript(host.client, root.id)).map(row => row.id)
     if (!options.reasoningOnly) {
       phase = "background_pressure"
@@ -236,6 +249,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
           row.type === "user" && row.id === input && row.text === handoff)) w.correctedAtMs = performance.now()
         postCorrectionTurns.push(saved)
         correctedDecision = decision(saved)
+        correctedToolOutcomes = checkpointCalls(saved)
         if (correctedDecision) decisionSavedAtMs = performance.now()
       }
     }
@@ -309,10 +323,17 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       rootStatuses: hostEvidence?.sessions.root?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
       checkerStatuses: hostEvidence?.sessions.checker?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
     }, requests: transport.requests,
-    decision: { checkpointToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
+    decision: { checkpointRequests, checkpointToolOutcomes, correctedToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
       savedWhileHeld: decisionSavedAtMs !== null && releasedAtMs !== undefined && decisionSavedAtMs < releasedAtMs &&
         w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },
   }
+}
+
+function checkpointCalls(turn: Turn) {
+  return ["create", "status", "procedure", "record_finding", "render_report", "set_next_measurement"].flatMap(action =>
+    receiptsFor(turn.rows, action).map(({ value }) => ({
+      action, ok: value.ok === true, error: typeof value.error === "string" && /^[A-Z_]+$/.test(value.error) ? value.error : null,
+    })))
 }
 
 function decision(turn: Turn) {

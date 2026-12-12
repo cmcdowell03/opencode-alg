@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { deriveAnswer, evidenceRef, generateFabEvidence, researchCase, type CaseVariant, type FabEvidence, type Source } from "../benchmark/case.ts"
 import { hasScopedEvidenceTools } from "../benchmark/host.ts"
-import { scriptedTurn } from "../benchmark/script.ts"
+import { checkpointPrompt, scriptedTurn } from "../benchmark/script.ts"
+import { investigationSchema } from "../benchmark/input-usage.ts"
 import { isWrongRootReturn, scorePair, scoreRun, type RunObservation } from "../benchmark/score.ts"
 import { createWorkbench, startWorkbench } from "../benchmark/workbench.ts"
 
@@ -169,6 +170,27 @@ test("the resolved handoff must preserve both source totals", () => {
   expect(check({}).science).toBe("pass")
   expect(check({ auditTotalRows: 0 }).checks.checker).toBe("fail")
   expect(check({ monitorTotalRows: 2 }).checks.checker).toBe("fail")
+})
+
+test("scripted checkpoints use only the revision on the offered write and stop after one attempt", () => {
+  const tool = "alg_investigation"
+  const parse = (description: string, actions = ["set_next_measurement"]) =>
+    investigationSchema([{ name: tool, parameters: { properties: {
+      action: { enum: actions }, expected_decision_revision: { description },
+    } } }])?.checkpointRevision
+  expect(parse("Current decision revision: 0.")).toBe(0)
+  expect(parse("Current decision revision: 8.", ["status"])).toBeUndefined()
+  expect(parse("Current decision revision: 9007199254740992.")).toBeUndefined()
+  expect(parse("Current decision revision: -1.")).toBeUndefined()
+  const user = { role: "user", content: checkpointPrompt }
+  const request = { messages: [user], tools: [tool], summary: false }
+  expect(scriptedTurn(request)).toEqual({ tool, args: { action: "create" } })
+  const checkpointRevision = parse("Current decision revision: 8. Refresh after a conflict.")
+  expect(scriptedTurn({ ...request, checkpointRevision })).toMatchObject({
+    tool, args: { action: "set_next_measurement", expected_decision_revision: 8 },
+  })
+  const sent = { role: "assistant", tool_calls: [{ function: { name: tool } }] }
+  expect(scriptedTurn({ ...request, messages: [user, sent], checkpointRevision })).not.toHaveProperty("tool")
 })
 
 test("scripted turns use the split tools for their own role", () => {

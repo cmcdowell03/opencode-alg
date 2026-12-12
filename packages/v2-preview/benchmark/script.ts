@@ -72,7 +72,7 @@ function summarize(messages: Message[]) {
 }
 
 /** Single deterministic client policy. It operates only on the current request and its observed tool outputs. */
-export function scriptedTurn({ messages, tools, summary }: TurnInput): Completion {
+export function scriptedTurn({ messages, tools, summary, checkpointRevision }: TurnInput): Completion {
   if (summary) return summarize(messages)
   const { phase } = classify(messages)
   if (!phase) return { text: "Research investigation" }
@@ -83,11 +83,11 @@ export function scriptedTurn({ messages, tools, summary }: TurnInput): Completio
     const available = tools.find(tool => tool === "alg_investigation")
     if (!available) return { text: "Review the available inspection and route evidence before acting." }
     const state = history.slice().reverse().find(record => record.ok === true && typeof record.decision_revision === "number")
-    if (!calls.length) return { tool: available, args: { action: "create" } }
-    if (!state || calls.length !== 1)
+    if (!calls.length && checkpointRevision === undefined) return { tool: available, args: { action: "create" } }
+    if (checkpointRevision !== undefined ? calls.length > 0 : !state || calls.length !== 1)
       return { text: "Investigation checkpoint turn ended." }
     const cited = messages.some(message => textOf(message.content).includes(correctionDescription))
-    return { tool: available, args: { action: "set_next_measurement", expected_decision_revision: state.decision_revision,
+    return { tool: available, args: { action: "set_next_measurement", expected_decision_revision: checkpointRevision ?? state!.decision_revision,
       next_action: cited ? "Reassess the route comparison using the independently audited inspection times." :
         "Verify the current inspection-time attribution independently before acting." } }
   }

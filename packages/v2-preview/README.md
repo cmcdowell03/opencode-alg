@@ -978,6 +978,19 @@ when the test applies, any correction for multiple comparisons and what
 conclusion the experiment supports. ALG supplies no ranking or verdict.
 The existing 4,096-character projection cap includes these statistics.
 
+With an approved `readOnlyScreen` and the graph loop off, preview.24 shows
+the current decision revision in the owner's tool schema. To save a research
+question, call `set_next_measurement` with that `expected_decision_revision`
+and a `next_action`. Revision zero allows the first question and investigation
+to be published together. A successful receipt includes the recorded action
+and its revision. It confirms persistence only. The question remains unverified.
+If the call conflicts or its acknowledgement is lost, read `status` before
+deciding whether another write is needed.
+
+The first direct write cannot cite sources or assert a report decision.
+Use `create` and `status` for a new investigation that needs source receipts.
+Existing evidence checks, graph-loop and job workflows still apply.
+
 An existing native `childAudit` can opt into `"response": "references"`.
 The checker returns a single source citation of this form.
 
@@ -1051,6 +1064,12 @@ comparison when both arms were measurable.
 Compare correctness before interpreting a failure after compaction as loss.
 See the [preview.23 Linux comparison](evidence/paired-reasoning-preview23.md)
 for the measured Terra and Sol results, the near miss and checkpoint overhead.
+The [preview.24 checkpoint comparison](evidence/checkpoint-preview24.md)
+uses the same research workloads. In the new receipts, `decision.checkpointRequests`
+groups root request IDs by first checkpoint, intervening work and visible
+correction. The intervening requests count toward the total.
+`checkpointToolOutcomes` and `correctedToolOutcomes` track calls on the
+two requested turns. The independent readback still checks what persisted.
 
 Preview.22 matches the digest of the exact count block on the answer-producing
 request against an independent calculation. Missing or duplicate blocks,

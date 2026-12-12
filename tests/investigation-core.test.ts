@@ -36,6 +36,29 @@ function replaceLedgerSnapshot(projectDirectory: string, transform: (ledger: any
 }
 
 describe("durable investigation core", () => {
+  test("failed initialization leaves no head and a first checkpoint can never replace a published ledger", async () => {
+    const location = scope(root())
+    expect(() => InvestigationStore.createWithCheckpoint(location, { next_action: "x".repeat(500_000) })).toThrow()
+    expect(() => InvestigationStore.open(location)).toThrow("does not exist")
+    const first = InvestigationStore.createWithCheckpoint(location, { next_action: "Compare versions" })
+    if (!first) throw new Error("First checkpoint was not published")
+    expect(first).toMatchObject({ revision: 1, cost_limit: 0, history: [{ revision: 1, kind: "checkpoint" }] })
+    const ledger = InvestigationStore.open(location)
+    expect(ledger.snapshot).toEqual(first)
+    expect(InvestigationStore.createWithCheckpoint(location, { next_action: "Overwrite" })).toBeUndefined()
+    expect(ledger.snapshot).toEqual(first)
+    await ledger.updateCheckpoint({ next_action: "Compare hashes" })
+    expect(ledger.snapshot).toMatchObject({ revision: 2, checkpoint: { next_action: "Compare hashes" } })
+    expect(first.checkpoint.next_action).toBe("Compare versions")
+  })
+
+  test("an explicit open wins a race with first-checkpoint publication without changing its budget", () => {
+    const location = scope(root())
+    const store = InvestigationStore.open(location, { create: true, costLimit: 10 })
+    expect(InvestigationStore.createWithCheckpoint(location, { next_action: "Unauthorized" })).toBeUndefined()
+    expect(store.snapshot).toMatchObject({ revision: 0, cost_limit: 10, checkpoint: { next_action: "" } })
+  })
+
   test("oversized persisted metadata is rejected before parsing", () => {
     const location = scope(root())
     InvestigationStore.open(location, { create: true, costLimit: 10 })

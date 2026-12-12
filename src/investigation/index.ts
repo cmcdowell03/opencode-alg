@@ -377,6 +377,13 @@ export class InvestigationStore {
   }
 
   get snapshot(): InvestigationLedger { return structuredClone(this.refresh()) }
+
+  /** Publish a zero-budget investigation and its first checkpoint together.
+   * A competing creator wins without having its ledger patched by this call. */
+  static createWithCheckpoint(scope: InvestigationScope, patch: Partial<InvestigationCheckpoint>): InvestigationLedger | undefined {
+    const store = new InvestigationStore(scope, blank(scope, 0, new Date().toISOString(), 1))
+    return store.initialize(patch) ? structuredClone(store.ledger) : undefined
+  }
   get context(): InvestigationCheckpoint { return structuredClone(this.refresh().checkpoint) }
   status(): InvestigationStatusView {
     const ledger = this.refresh()
@@ -392,14 +399,19 @@ export class InvestigationStore {
       ...(ledger.checker_result_grants ? { checker_result_grants: ledger.checker_result_grants } : {}) }
   }
 
-  private initialize(): void {
+  private initialize(first?: Partial<InvestigationCheckpoint>): boolean {
     ensureDir(this.paths.root)
     const held = acquireFilesystemMutex(this.paths.lock, { owner: `investigation-create:${this.scope.run_id}`, leaseMs: 10_000 })
     try {
-      if (existsSync(this.paths.head)) { this.ledger = this.readLedger(); this.assertScope(this.ledger); return }
+      if (existsSync(this.paths.head)) { this.ledger = this.readLedger(); this.assertScope(this.ledger); return false }
+      if (first) {
+        this.commitMutation("checkpoint", ledger => this.applyCheckpoint(ledger, first), true)
+        return true
+      }
       const body = safeJson(this.ledger), hash = digest(body), file = this.paths.snapshot(hash)
       if (!existsSync(file)) atomicWriteFile(file, body)
       atomicWriteFile(this.paths.head, safeJson({ schema_version: 1, revision: 0, snapshot_ref: file, sha256: hash } satisfies Head))
+      return true
     } finally { held.release() }
   }
   private assertScope(ledger: InvestigationLedger): void {
@@ -427,8 +439,8 @@ export class InvestigationStore {
     })
     try { return this.commitMutation(kind, fn) } finally { held.release() }
   }
-  private commitMutation<T>(kind: string, fn: (ledger: InvestigationLedger) => T): T {
-    const current = existsSync(this.paths.head) ? this.readLedger() : structuredClone(this.ledger)
+  private commitMutation<T>(kind: string, fn: (ledger: InvestigationLedger) => T, initializing = false): T {
+    const current = initializing ? this.ledger : this.readLedger()
     this.assertScope(current)
     const next = structuredClone(current)
     const result = fn(next)
@@ -439,7 +451,7 @@ export class InvestigationStore {
     assertTerminalSpace(next)
     const body = safeJson(next), hash = digest(body), file = this.paths.snapshot(hash)
     // A crash may leave an unreferenced snapshot; reclaim it before quota admission.
-    this.collectOldSnapshots(HeadSchema.parse(JSON.parse(readFileSync(this.paths.head, "utf8"))).sha256)
+    if (!initializing) this.collectOldSnapshots(HeadSchema.parse(JSON.parse(readFileSync(this.paths.head, "utf8"))).sha256)
     this.ensureDiskBudget(Buffer.byteLength(body))
     if (!existsSync(file)) atomicWriteFile(file, body)
     atomicWriteFile(this.paths.head, safeJson({ schema_version: 1, revision: next.revision, snapshot_ref: file, sha256: hash } satisfies Head))
@@ -502,14 +514,16 @@ export class InvestigationStore {
     } finally { held.release() }
   }
 
+  private applyCheckpoint(l: InvestigationLedger, patch: Partial<InvestigationCheckpoint>) {
+    if (patch.next_action !== undefined && patch.next_action !== l.checkpoint.next_action && patch.decision_focus === undefined)
+      delete l.checkpoint.decision_focus
+    l.checkpoint = { ...l.checkpoint, ...structuredClone(patch) }
+    if (l.checkpoint.hypotheses.length > 64 || l.checkpoint.engineer_contributions.length > 128) throw new Error("checkpoint limit exceeded")
+    if (Buffer.byteLength(safeJson(l.checkpoint)) > MAX_METADATA_BYTES) throw new Error("checkpoint exceeds bounded context limit")
+  }
+
   async updateCheckpoint(patch: Partial<InvestigationCheckpoint>): Promise<InvestigationCheckpoint> {
-    await this.mutate("checkpoint", (l) => {
-      if (patch.next_action !== undefined && patch.next_action !== l.checkpoint.next_action && patch.decision_focus === undefined)
-        delete l.checkpoint.decision_focus
-      l.checkpoint = { ...l.checkpoint, ...structuredClone(patch) }
-      if (l.checkpoint.hypotheses.length > 64 || l.checkpoint.engineer_contributions.length > 128) throw new Error("checkpoint limit exceeded")
-      if (Buffer.byteLength(safeJson(l.checkpoint)) > MAX_METADATA_BYTES) throw new Error("checkpoint exceeds bounded context limit")
-    })
+    await this.mutate("checkpoint", ledger => this.applyCheckpoint(ledger, patch))
     return this.context
   }
   async recordEngineerContribution(input: Omit<EngineerContribution, "id" | "classification" | "received_at">): Promise<EngineerContribution> {
