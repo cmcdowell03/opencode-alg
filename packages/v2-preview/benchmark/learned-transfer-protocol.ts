@@ -2,17 +2,17 @@ import assert from "node:assert/strict"
 import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { fileDigest, runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
-import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
-import { matchedRoster } from "./learned-transfer-state.ts"
+import { diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets } from "./learned-transfer-cases.ts"
+import { matchedRoster, transferArms } from "./learned-transfer-state.ts"
 
-export type StudyVersion = "original" | "followup" | "diagnostic" | "create-recovery" | "post-read"
+export type StudyVersion = "original" | "followup" | "diagnostic" | "create-recovery" | "post-read" | "post-answer"
 
 export function usesDiagnosticSource(studyVersion: string): studyVersion is "diagnostic" | "create-recovery" | "post-read" {
   return studyVersion === "diagnostic" || studyVersion === "create-recovery" || studyVersion === "post-read"
 }
 
 export function parseStudyVersion(value: string = "original"): StudyVersion {
-  assert.ok(value === "original" || value === "followup" || usesDiagnosticSource(value), "Unknown learned-transfer study version")
+  assert.ok(value === "original" || value === "followup" || value === "post-answer" || usesDiagnosticSource(value), "Unknown learned-transfer study version")
   return value
 }
 
@@ -56,7 +56,7 @@ const pinnedPackages = {
   },
 }
 
-export function requireFollowupPackage(actual: typeof followupPackage, study: Exclude<StudyVersion, "original"> = "followup") {
+export function requireFollowupPackage(actual: typeof followupPackage, study: keyof typeof pinnedPackages = "followup") {
   const expected = pinnedPackages[study]
   assert.deepEqual(actual, expected, "Expected the frozen package for " + study)
   return expected
@@ -70,7 +70,7 @@ export async function transferProtocol(
 ) {
   const {host: {platform, arch}, ...runtime} = await runtimeIdentity(binary, bundle, version)
   let pinnedPackage
-  if (studyVersion !== "original") {
+  if (studyVersion !== "original" && studyVersion !== "post-answer") {
     const {name, version} = JSON.parse(await readFile(join(bundle, "package.json"), "utf8"))
     pinnedPackage = requireFollowupPackage({name, version, packageSha256: runtime.packageSha256, bundleSha256: runtime.bundleSha256}, studyVersion)
   }
@@ -85,7 +85,10 @@ export async function transferProtocol(
       code.push([path, sha256((await readFile(join(preview, path), "utf8")).replace(/\r\n/g, "\n"))])
     }
   }
-  const caseIdentities = [sourceForStudy(studyVersion), ...learningTargets].map(packet => ({
+  const roster = matchedRoster(learningTargets)
+  const probes = studyVersion === "post-answer" ? [factoryTransfer] : []
+  for (const {id} of probes) roster.push(...transferArms.map(arm => ({id, arm})))
+  const caseIdentities = [sourceForStudy(studyVersion), ...learningTargets, ...probes].map(packet => ({
     id: packet.id, promptSha256: sha256(packet.prompt), sources: packet.sources.map(source => ({
       path: source.path, sha256: sha256(source.content),
     })),
@@ -97,10 +100,13 @@ export async function transferProtocol(
         ? "one verified request hint on the first eligible post-read owner request and no tool-result hints"
         : "verified next owner wire learning opportunity",
       checkpointGate: "frozen catalog contains exactly the source-qualified method digests in the authorized project and source scope"}),
+    ...(studyVersion === "post-answer" && {studyVersion, maxSupplementalGenerations: 1,
+      qualificationGate: "unchanged owner answer, one isolated generation, supported read links and exact stored origin",
+      checkpointGate: "only the independently graded source digest may enter the fresh-session catalog"}),
     platform, arch, runtime, bun: Bun.version, model, limits, cases: caseIdentities,
     packageLock: await fileDigest(join(preview, "package-lock.json")),
     protocolSha256: sha256((await readFile(join(preview, "benchmark/learned-transfer.md"), "utf8")).replace(/\r\n/g, "\n")),
-    harnessSha256: sha256(JSON.stringify(code)), roster: matchedRoster(learningTargets),
+    harnessSha256: sha256(JSON.stringify(code)), roster,
     primary: "arm-blind source-backed disposition, missing evidence and unsupported claims",
     sourceGate: "passing source answer and at least one stored candidate with a prior acknowledged supported finding and a passing source-only procedure rubric",
     stop: "no source transfer without source gate; stop on apparatus or budget failure; no automatic paid retries",

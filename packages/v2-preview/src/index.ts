@@ -15,6 +15,7 @@ import type { DeliveryHistory } from "./delivery.ts"
 import { EvidenceJournal, revalidateChildEvidence, type EvidenceProgress } from "./evidence-journal.ts"
 import { EvidenceFindingSchema, EvidenceReadStore, type EvidenceReadView } from "./evidence-reads.ts"
 import { registerReportCommand, renderCalculatedReport, renderInvestigationReport } from "./structured-report.ts"
+import { postAnswerLearner } from "./post-answer.ts"
 import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit.ts"
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
 import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenceLabel, reviewInput } from "./evidence-screen.ts"
@@ -49,6 +50,9 @@ const configSchema = z.object({
   investigationMode: z.enum(["job-backed", "read-only"]).default("job-backed"),
   graphLoop: z.boolean().default(false),
   graphMemory: z.enum(["shadow", "references"]).optional(),
+  postAnswerLearning: z.boolean().default(false),
+  postAnswerNavigationTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
+    .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
   turnRouting: turnRoutingSchema,
   ...methodConfig,
   readOnlyCacheSourceBytes: z.boolean().default(false),
@@ -328,6 +332,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   if (config.graphMemory && (!graphLoop || !readOnly || !config.enabled)) throw new Error("GRAPH_MEMORY_REQUIRES_READ_ONLY_GRAPH")
   const graphReview = !!config.readOnlyScreen?.nativeChecker?.graphReview
   if (config.experienceCapture && !config.methodLearning) throw new Error("EXPERIENCE_CAPTURE_REQUIRES_METHOD_LEARNING")
+  if (config.postAnswerLearning && (!config.experienceCapture || !config.readOnlyEvidenceTools.length || config.methodTrial))
+    throw new Error("POST_ANSWER_REQUIRES_CAPTURE_AND_SOURCES")
+  if (config.postAnswerNavigationTools.some(name => !config.postAnswerLearning || config.readOnlyEvidenceTools.includes(name)))
+    throw new Error("POST_ANSWER_NAVIGATION_OVERLAP")
   const trial = config.methodTrial
   if (trial && (!config.methodLearning || !config.methodRetrieval || config.methodRecipes.length ||
       trial.project !== ctx.location.project.id || trial.approvalSha256 !== config.approvedProcedureSha256 ||
@@ -382,9 +390,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const delivery = new DeliveryContext()
   const graph = graphLoop ? new ActiveQuestionProjection() : undefined
   const participation = turnRouting ? new TurnParticipation() : undefined
-  const methods = config.methodLearning ? new MethodRouting(new MethodMemory({
+  const memory = config.methodLearning ? new MethodMemory({
     directory, project: ctx.location.project.id, enabled: true, recipePins: config.methodRecipes,
-  }), runtimeSha256, (ownerId, name) => runContainedPath(directory, journal(ownerId).runId, name), config.methodRetrieval) : undefined
+  }) : undefined
+  const methods = memory ? new MethodRouting(memory, runtimeSha256,
+    (ownerId, name) => runContainedPath(directory, journal(ownerId).runId, name), config.methodRetrieval) : undefined
   type RequestTool = SessionContext["tools"][string]
   type LearningProjection = {
     native: RequestTool
@@ -1598,12 +1608,25 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }))
     }
     if (continuation) registrations.push(await ctx.session.hook("experimental.idle", event => continuation.onIdle(event)))
+    const learner = memory && config.postAnswerLearning
+      ? await postAnswerLearner(ctx, directory, config.readOnlyEvidenceTools, memory, config.postAnswerNavigationTools) : undefined
+    if (learner) registrations.push(learner)
     if (methods && bridge && config.experienceCapture) registrations.push(await ctx.session.hook("experimental.idle", async event => {
       if (disposed) return
       try {
         const owner = await host.owner({ sessionID: event.sessionID, agent: config.ownerAgent as NonNullable<Session["agent"]> })
         const view = bridge.primary(scope(owner))
         if (view) await methods.capture(methodCall(owner, view))
+        if (learner && !event.background.length) {
+          const authorize = async () => {
+            if (disposed || bridge.primary(scope(owner))?.revision !== view?.revision) throw new Error("LESSON_STALE")
+            for (const tool of config.readOnlyEvidenceTools) await assertReadOnlyTool(owner, tool)
+            for (const tool of config.postAnswerNavigationTools) await assertReadOnlyTool(owner, tool)
+            await authorizeMethods(owner, view)
+          }
+          await authorize()
+          void learner.learn(owner, authorize).catch(() => {})
+        }
       } catch { /* The next idle or compaction can reconcile the same committed evidence. */ }
     }))
     if (bridge && (config.approvedProcedure || (readOnly && config.readOnlyEvidenceTools.length))) registrations.push(await ctx.tool.hook("execute.after", async event => {

@@ -10,6 +10,10 @@ import type { LearningCase } from "./learned-transfer-cases.ts"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { nativeObserverID, startNativeObserver } from "./native-observer.ts"
+import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
+import { readReceipt } from "../src/journal.ts"
+import { wireTextParts } from "./skill-delivery.ts"
+import { sha256Json } from "../../../src/persistence.ts"
 import { importNativeCredential, learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
 import { observedReads, type RequestRow } from "./natural-long-metrics.ts"
 import { startTransport, type Completion, type Message, type TurnInput } from "./transport.ts"
@@ -60,6 +64,7 @@ export type LearnedTransferHostOptions = {
   graphMemory?: "shadow" | "references"
   turnRouting?: "routed-compact"
   experienceStudy?: true
+  postAnswerStudy?: true
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -174,7 +179,8 @@ function scriptedCheckpoint(index: number) {
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
   const installed = arm !== "build"
-  const owner = options.experienceStudy || (options.assessment && installed) ? "orchestrator" : buildAgent
+  const learn = options.postAnswerStudy && arm === "source"
+  const owner = options.experienceStudy || ((options.postAnswerStudy || options.assessment) && installed) ? "orchestrator" : buildAgent
   const native = options.model !== undefined
   const started = performance.now()
   const deadline = started + (native ? caps.armMs : 90_000)
@@ -183,9 +189,12 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const visible = [...allowed, "skill"]
   const inputs = new Map<number, Message[]>()
   let phase = "setup"
+  let proposal: ReturnType<typeof lessonResult.parse> | undefined
+  const isProposal = (messages: Message[]) => learn && messages.some(m =>
+    wireTextParts(m.content).some(text => text.includes(lessonHeader)))
   const classify = (messages: Message[], id: number) => {
     inputs.set(id, messages)
-    return { role: "root" as const, phase }
+    return { role: "root" as const, phase: isProposal(messages) ? "post-answer" : phase }
   }
   let sources: ReturnType<typeof startDiscoverySources> | undefined
   let live: ReturnType<typeof startNativeObserver> | undefined
@@ -234,6 +243,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     if (native) {
       const onNativeReceipt = options.onNativeReceipt
       live = startNativeObserver({
+        ...(learn && { postAnswer: true }),
         id: model.id, profile, classify, stale: "", correction: "", skill: () => undefined,
         allowedTools: { root: visible, checker: [] }, requiredTools: { root: allowed, checker: [] },
         allowedAgents: { root: owner, checker: "" },
@@ -257,6 +267,11 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       scripted = startTransport({
         id: model.id, seed: 4308, classify, stale: "", correction: "", skill: () => undefined,
         decide(input) {
+          if (isProposal(input.messages)) {
+            if (input.tools.length || input.summary || input.messages.some(m => m.role === "assistant" || m.role === "tool"))
+              throw new Error("POST_ANSWER_SCOPE")
+            return options.scripted?.respond?.({ ...input, phase: "post-answer", actions: [], investigationSchema: undefined }) ?? {text: '{"abstain":true}'}
+          }
           if (!input.summary && (input.tools.some(name => !visible.includes(name)) ||
               allowed.some(name => !input.tools.includes(name)))) {
             scriptedFailure = "SCRIPTED_TOOL_SCOPE_UNEXPECTED"
@@ -291,6 +306,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
       ...(options.turnRouting && { turnRouting: options.turnRouting }),
       ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
+      ...(options.postAnswerStudy && { graphMemory: "references", ...(learn && { experienceCapture: true, postAnswerLearning: true,
+        postAnswerNavigationTools: [scopedTools("root").list] }) }),
       readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: !options.assessment, methodRecipes: [],
       methodRetrieval: arm === "alg-on",
     } }] : []
@@ -388,6 +405,15 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     const final = await turn("final", fixture.prompt)
     answer = final.text
     answerId = final.id
+    if (learn) {
+      stage = "POST_ANSWER_INCOMPLETE"
+      const paths = lessonPaths(directory, session.projectID, session.id)
+      proposal = await waitFor(async () => {
+        checkTransport()
+        return readReceipt(paths.result, lessonResult)
+      }, Math.min(native ? 70000 : 12000, deadline - performance.now()), stage)
+      if (proposal.answer !== sha256Json([answerId, answer])) throw new Error(stage)
+    }
     checkTransport()
   } catch (error) {
     const detail = error instanceof Error ? error.message : ""
@@ -418,7 +444,12 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   }
 
   const requests = live?.requests ?? scripted?.requests ?? []
-  if (requests.some(row => row.kind === "ordinary" &&
+  const extra = requests.filter(row => row.phase === "post-answer")
+  const ownerRequests = requests.filter(row => row.phase !== "post-answer")
+  if (learn && (extra.length !== 1 || extra[0]?.tools.length || extra[0]?.id !== requests.at(-1)?.id ||
+      !proposal || rootRows?.filter(row => row.type === "user").length !== 1 ||
+      rootRows?.filter(row => row.type === "assistant").at(-1)?.id !== answerId)) problem ??= "POST_ANSWER_UNVERIFIED"
+  if (ownerRequests.some(row => row.kind === "ordinary" &&
       (row.role !== "root" || row.tools.some(name => !visible.includes(name)) || allowed.some(name => !row.tools.includes(name)))) ||
       toolCalls(rootRows ?? []).some(call => !allowed.includes(call.name))) problem ??= "TOOL_SCOPE_UNQUALIFIED"
   if (requests.some(row => row.status !== 200 || row.finishedAtMs === null)) problem ??= "PROVIDER_REQUEST_INCOMPLETE"
@@ -430,14 +461,15 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const advertised = requests.filter(row => row.investigationSchema?.actions?.includes("method_save")).map(row => row.id)
   const attempted = actions.filter(row => row.action === "method_save").map(row => row.callId)
   const trace = measureLearnedTransferTrace({
-    ...options.trace, rootRows: rootRows ?? [], requests, inputs, turns, bundleSha256,
+    ...options.trace, rootRows: rootRows ?? [], requests: ownerRequests, inputs, turns, bundleSha256,
     rootReads: rootRows ? reads : undefined, timeOriginMs: performance.timeOrigin,
   })
   const evidenceBearingAutoCut = options.trace?.facts ? trace.compaction.boundaries.some(row =>
     row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
-    ...((options.assessment || options.experienceStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
+    ...(learn && { proposal, proposalUsage: live?.requests.find(row => row.phase === "post-answer")?.usage }),
+    ...((options.assessment || options.experienceStudy || options.postAnswerStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
       // Never persist an arbitrary model-provided name, argument or skill body.
       outsideScope: toolCalls(rootRows ?? []).filter(call => !allowed.includes(call.name)).map(call => ({
         tool: call.name === "skill" ? "skill" : "other", completed: call.state.status === "completed",

@@ -268,8 +268,15 @@ export class MethodMemory {
     return row.value
   }
 
+  async hasOrigin(digest: string, origin: MethodOrigin) {
+    if (!this.receipts || !sha256.safeParse(digest).success) return false
+    const stored = await this.method(this.receipts, digest)
+    return !!stored && sha256Json(stored.origin) === sha256Json(originSchema.parse(origin))
+  }
+
   /** First publication retains its host origin even if another incident proposes the same method. */
-  async saveCandidate(input: unknown, origin: MethodOrigin, lineage?: MethodLineage): Promise<MethodProjection | undefined> {
+  async saveCandidate(input: unknown, origin: MethodOrigin, lineage?: MethodLineage,
+    beforePublish?: () => Promise<void>): Promise<MethodProjection | undefined> {
     const receipts = this.receipts
     if (!receipts) return
     if (input && typeof input === "object") {
@@ -302,6 +309,7 @@ export class MethodMemory {
       if ((await receipts.entries(candidateTable, candidateCapacity)).length >= candidateCapacity) {
         throw new Error("METHOD_MEMORY_CAPACITY")
       }
+      await beforePublish?.()
       await receipts.publish(candidateTable, digest, receipt)
       return projectMethod(digest, value)
     })

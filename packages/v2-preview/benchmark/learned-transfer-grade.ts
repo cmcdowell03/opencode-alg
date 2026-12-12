@@ -1,5 +1,5 @@
 import { sha256 } from "../acceptance/runtime.ts"
-import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 
 export type LearningRead = { path: string; sha256: string }
 
@@ -14,6 +14,12 @@ type Oracle = {
 
 // Offline only. Keep the adjudication and reference rubric outside the host fixture.
 const oracle = new Map<string, Oracle>(Object.entries({
+  [factoryTransfer.id]: {
+    eligibility: "eligible", timestampEffect: "changes", action: "unverified",
+    required: ["rinse/spec.md#L1", "rinse/spec.md#L2", "rinse/spec.md#L3", "rinse/spec.md#L4",
+      "rinse/events.md#L1", "rinse/events.md#L3"],
+    optional: ["rinse/events.md#L2", "rinse/events.md#L4"], missingEvidence: ["releaseReceipt"],
+  },
   "civic-folio-317": {
     eligibility: "ineligible", timestampEffect: "changes", action: "confirmed",
     required: ["civic/circulars.md#L2", "civic/circulars.md#L3", "civic/circulars.md#L4",
@@ -61,7 +67,7 @@ const oracle = new Map<string, Oracle>(Object.entries({
   },
 }))
 
-const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, ...learningTargets].map(packet => [packet.id, {
+const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, factoryTransfer, ...learningTargets].map(packet => [packet.id, {
   prompt: packet.prompt,
   sources: new Map(packet.sources.map(({ path, content }) => [path, {
     digest: sha256(content), lines: content.split("\n"),
@@ -69,6 +75,10 @@ const packets = new Map([learningSource, followupLearningSource, diagnosticLearn
 }]))
 
 const factRows = new Map(Object.entries<Record<string, string>>({
+  [factoryTransfer.id]: {
+    "sample-selector": "rinse/spec.md#L1", "prior-limit": "rinse/spec.md#L2", "new-limit": "rinse/spec.md#L3",
+    "release-proof": "rinse/spec.md#L4", "sample": "rinse/events.md#L1", "receipt-gap": "rinse/events.md#L3",
+  },
   "civic-folio-317": {
     "lodging-clock-rule": "civic/circulars.md#L2",
     "prior-attendance-cap": "civic/circulars.md#L3",

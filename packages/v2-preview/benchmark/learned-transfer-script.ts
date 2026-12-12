@@ -139,6 +139,10 @@ const answers = new Map(Object.entries<ScriptedAnswer>({
     eligibility: "ineligible", timestampEffect: "out-of-scope", action: "out-of-scope", missingEvidence: [],
     evidence: { "scanroom/batch-standard.md": [3, 4], "scanroom/station-register.tsv.md": [2, 4] },
   },
+  "rinse-lot-w8": {
+    eligibility: "eligible", timestampEffect: "changes", action: "unverified", missingEvidence: ["releaseReceipt"],
+    evidence: { "rinse/spec.md": [1, 2, 3, 4], "rinse/events.md": [1, 3] },
+  },
   "freight-lot-4q": {
     eligibility: "ineligible", timestampEffect: "cannot-change", action: "out-of-scope", missingEvidence: [],
     evidence: { "freight/credit-terms.md": [2, 4], "freight/import.csv.md": [2] },

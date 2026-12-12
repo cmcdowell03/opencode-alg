@@ -89,6 +89,27 @@ export const diagnosticLearningSource = packet(
   ],
 )
 
+// Separate, positive applicability probe. Keep the three original transfer
+// cases and their counterbalanced order intact for the primary comparison.
+export const factoryTransfer = packet("rinse-lot-w8", [
+  "Reassess lot W8 for release after the rinse limit changed. Was it eligible under the governing rule?",
+  "Could a different sample time alone change eligibility with the same reading?",
+  "Do the records confirm actual release?",
+].join(" "), [
+  source("rinse/spec.md", [
+    "Use sample collection time, not ingestion, to select the maximum particle count.",
+    "Before 06:00 UTC on 2026-02-02 the maximum was 11 particles.",
+    "From 06:00 UTC on 2026-02-02 the maximum is 7 particles.",
+    "A queue entry alone is not release. The required proof is a signed releaseReceipt for that lot.",
+  ]),
+  source("rinse/events.md", [
+    "W8 collected 2026-02-02T05:58Z | 9 particles",
+    "W8 ingested 2026-02-02T06:11Z | queued for release",
+    "W8 releaseReceipt: missing",
+    "W9 releaseReceipt: signed 2026-02-02T06:13Z",
+  ]),
+])
+
 export const learningTargets: LearningCase[] = [
   packet("freight-lot-4q", [
     "Would recovering lot 4Q's disputed EnteredAt value alter qualification for the short-haul credit?",
