@@ -430,6 +430,10 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
     ...(options.assessment && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
+      // Never persist an arbitrary model-provided name, argument or skill body.
+      outsideScope: toolCalls(rootRows ?? []).filter(call => !allowed.includes(call.name)).map(call => ({
+        tool: call.name === "skill" ? "skill" : "other", completed: call.state.status === "completed",
+      })),
       sources: sources?.receipts ?? [] } }),
     savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
       advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),

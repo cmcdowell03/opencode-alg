@@ -138,17 +138,20 @@ export async function recount(plan: Plan, dir: string, mode: Mode) {
 // stopped study. Never infer a free slot from a missing terminal record.
 export async function continuation(plan: Plan, parent: string): Promise<Plan> {
   const old: Plan = await load(join(parent, "plan.json"))
-  const { harnessSha256: _, ...locked } = old
+  const { harnessSha256: _, prior, ...locked } = old
   const { harnessSha256: __, ...current } = plan
-  assert.deepEqual(locked, current, "Only the requalified harness may change")
+  const eligible = current.assignments.filter(r => !prior?.excluded.includes(r.key))
+  assert.deepEqual(locked, { ...current, assignments: eligible, maxProviderCalls: eligible.length * current.limits.calls },
+    "Only the requalified harness may change")
   const qualified = await recount(old, join(parent, "qualify"), "qualify")
   await requireFrozen(join(parent, "freeze.json"), { plan: old, qualified: hash(qualified) })
   const report = await recount(old, join(parent, "live"), "live")
   await requireFrozen(join(parent, "live.json"), report)
   assert(!report.rows.some(r => r.status === "outcome_unknown"), "Unknown dispatch")
-  const excluded = report.rows.filter(r => r.status !== "unissued").map(r => r.key)
+  const issued = report.rows.filter(r => r.status !== "unissued").map(r => r.key)
+  const excluded = [...(prior?.excluded ?? []), ...issued]
   const assignments = plan.assignments.filter(r => !excluded.includes(r.key))
-  assert(excluded.length && assignments.length, "No stopped prefix to continue")
+  assert(issued.length && assignments.length, "No stopped prefix to continue")
   return { ...plan, assignments, maxProviderCalls: assignments.length * plan.limits.calls,
     prior: { fingerprint: report.fingerprint, excluded, report: hash(report) } }
 }
