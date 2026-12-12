@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client"
 import { asObject, parseObject } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { summaryHash, type RequestObservation } from "./compaction.ts"
+import { hostRequestTime, summaryHash, type RequestObservation } from "./compaction.ts"
 import { focusedDiscoveryAnswer, gradeDiscovery, parseDiscoverySubmission } from "./discovery-grade.ts"
 import type { Scope, startDiscoverySources } from "./discovery-tools.ts"
 import { observeSkillDelivery, wireTextParts } from "./skill-delivery.ts"
@@ -75,7 +75,7 @@ export function measureNaturalLong(options: {
     const after = match && summary ? rootRequests.filter(request =>
       request.status === 200 && request.finishedAtMs !== null && request.startedAtMs >= match.finishedAtMs! &&
       (!nextRequest || request.startedAtMs < nextRequest.startedAtMs) &&
-      (!nextHostBoundary || performance.timeOrigin + request.startedAtMs < nextHostBoundary.time) &&
+      (!nextHostBoundary || hostRequestTime(request, performance.timeOrigin) < nextHostBoundary.time) &&
       requestSummaries.get(request.id)?.filter(hash => hash === boundary.summarySha256).length === 1) : []
     return { ...boundary,
       summaryRequestId: match?.id ?? null, subsequentRootRequestIds: after.map(request => request.id),

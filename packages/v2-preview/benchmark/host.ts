@@ -32,10 +32,12 @@ export function hasScopedEvidenceTools(
   return matches(root, evidence, audit) && matches(checker, audit, evidence)
 }
 
-export async function prepareHost(root: string, options: {
+export async function prepareHost<Agent extends typeof owner | "orchestrator" = typeof owner>(root: string, options: {
   model: { providerID: string; id: string }; providerUrl?: string; providers?: Record<string, unknown>; evidenceUrl: string; checkerUrl: string
   skill: { name: string; content: string }; bundle?: string; context?: number
+  rootAgent?: Agent
 }) {
+  const rootAgent = options.rootAgent ?? owner
   const directory = join(root, "project")
   const skillRelative = `.opencode/skills/${options.skill.name}/SKILL.md`
   if (!/^[a-z][a-z0-9-]*$/.test(options.skill.name)) throw new Error("Invalid project skill name")
@@ -56,8 +58,10 @@ export async function prepareHost(root: string, options: {
     }),
     allow("skill.use"), allow("tool.use", "skill"), allow("skill"), ...(installed ? [allow("alg_investigation"), allow("tool.use", "alg_investigation")] : []),
   ]
+  const primaryAgent = { mode: "primary", permissions: rules("evidence", !!options.bundle) }
+  const primaryAgents = { [rootAgent]: primaryAgent } as Agent extends string ? Record<Agent, typeof primaryAgent> : never
   const config = {
-    model: `${options.model.providerID}/${options.model.id}`, default_agent: owner,
+    model: `${options.model.providerID}/${options.model.id}`, default_agent: rootAgent,
     update: "disable", share: "disabled", snapshots: false, warming: false,
     compaction: { auto: true, background: true, buffer: "20%", keep: { tokens: 0 } },
     providers: options.providers ?? {
@@ -71,7 +75,7 @@ export async function prepareHost(root: string, options: {
     skills: [join(directory, ".opencode", "skills")], mcp: { servers: { evidence: remote(options.evidenceUrl), audit: remote(options.checkerUrl) } },
     permissions: [deny],
     agents: {
-      [owner]: { mode: "primary", permissions: rules("evidence", !!options.bundle) },
+      ...primaryAgents,
       [checkerName]: { mode: "subagent", permissions: rules("audit") },
     },
     plugins: [] as object[],
@@ -129,7 +133,8 @@ export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>
   await writeFile(join(project.directory, approval), body, { flag: "wx" })
   project.config.plugins.push({
     package: pathToFileURL(bundle).href,
-    options: { enabled: true, ownerAgent: owner, adapter: factory.adapter, approvedJob,
+    options: { enabled: true, ...(project.config.default_agent === owner && { ownerAgent: owner }),
+        adapter: factory.adapter, approvedJob,
         checkerAgent: "alg-investigation-checker", approvedProcedure: approval, approvedProcedureSha256: sha256(body),
         ...(childAudit && { childAudit }) },
   })

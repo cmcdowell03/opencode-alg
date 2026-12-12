@@ -54,11 +54,37 @@ explicitly. On OpenCode 2.3.2, creating a session without an agent can leave
 its owner identity unset even with a configured `default_agent`. ALG requires
 the recorded session agent to match before accepting investigation writes.
 
-For a Build-led installation or to resume an existing Build-owned investigation
-after upgrading from preview.18, set `"ownerAgent": "build"` in the plugin
-options. An explicit owner always takes precedence. For an Orchestrator-led
-installation, remove any old explicit Build override or change it to
-`"orchestrator"`. Restart the host after updating the bundle or configuration.
+For a Build-led installation, set `"ownerAgent": "build"` in the plugin options.
+For an Orchestrator-led installation, remove any old explicit Build override
+or change it to `"orchestrator"`. Restart the host after changing configuration.
+The selected primary sees the owner tools. A verified checker sees only its
+currently granted actions. Direct calls are checked independently.
+
+### Resuming an investigation after an upgrade
+
+Starting with preview.20, the first investigation creation or verified
+pre-query activation records the agent against the project and root session.
+Changing both the plugin configuration and the session agent cannot transfer
+that investigation. If you receive `OWNER_AGENT_MISMATCH`, restore the original
+agent in both places or start a fresh session. Never delete the owner receipt
+to force a transfer. It protects both investigation modes.
+
+Older ledgers without a binding return `LEGACY_OWNER_CONFIRMATION_REQUIRED`.
+After verifying the original agent against session history, set these plugin
+options for that one session, substituting its exact ID and original agent.
+
+```json
+{
+  "ownerAgent": "build",
+  "legacyOwner": { "sessionID": "ses_REPLACE_WITH_VERIFIED_ID", "agent": "build" }
+}
+```
+
+Restart, open the original session with that agent, and verify `status`.
+Remove `legacyOwner` and keep the correct `ownerAgent` setting. An existing
+binding always wins. Legacy skill activations require a fresh native load.
+This is application-level isolation. Anyone able to edit the process or its
+local storage can alter those records.
 
 ## Investigate existing records
 
@@ -515,7 +541,9 @@ The harness starts the host, provider and synthetic factory service locally.
 It exercises a native control and the installed preview and writes separate
 observations for each. The checker must cite a page returned for the granted
 manifest. The owner can revoke it while the child is still alive. A denied read
-must leave the service's read count unchanged.
+must leave the service's read count unchanged. The fixture issues separate
+requests from a foreign project and after revocation. Each must finish with
+an observed hidden tool or a runtime refusal. Missing observations fail.
 
 The owner creates and admits one job, then dispatches it. After a lost
 acknowledgment, `reconcile` looks up the original submission. Once the result
@@ -907,6 +935,9 @@ for each arm, with a fresh output filename:
 bun packages/v2-preview/benchmark/run.ts --host /path/to/opencode --package /path/to/bundle --out /path/to/pair.json
 ```
 
+The research CLI registers a clean Build control and an Orchestrator with ALG.
+It verifies each root's agent, project, model and parent before prompting and
+checks the Build project for plugin absence. ALG uses its default owner.
 The default transport is scripted. Its purpose is to qualify the apparatus:
 the actual host, tool calls, correctly joined data, independent evidence,
 compaction ordering and retained decisions. Only an actual-model comparison
@@ -924,11 +955,37 @@ the operating system's temporary directory and removes it after the trial.
 The default login source is the OpenCode data directory's `auth.json`;
 `--auth-file` can select an existing OpenCode OAuth file.
 
+For an OpenCode 2 login stored by the native host, use a private pipe in Bash.
+Use trusted local binaries. The left side emits credentials and must never
+be run by itself, redirected into a file, or logged. The research runner
+selects one active OpenAI account and imports only its access credential
+and required method metadata into each temporary profile.
+
+```bash
+set -o pipefail
+opencode auth export openai --standalone | \
+  bun packages/v2-preview/benchmark/run.ts --host "$(command -v opencode)" \
+    --package /path/to/bundle --out /path/to/new-pair.json \
+    --native-model openai/gpt-6-luna --allow-model-calls --auth-stdin
+```
+
+On WSL, confirm `command -v opencode` selects the native 2.3.2 binary before
+running the pair. The Windows npm launcher can appear on Bash's inherited PATH.
+
 The observer permits at most 24 requests per arm and records provider-reported
 usage. It reserves 1,024 output tokens per outstanding request against a
 12,000-output-token per-arm threshold. OpenCode's OAuth transport reports
 usage after generation, so an in-flight response can exceed its reservation.
 The receipt records incomplete usage and missing race evidence explicitly.
+
+For a separate live follow-up, `--long-session` uses a 32,768-token context
+by default. Both arms receive the same limits of 40 requests, 3 MiB of
+aggregate request data and 2,048 output tokens per reservation. The five-minute
+and 12,000-output-token limits per arm remain in effect. The observer counts
+compactions of the bound checker against these limits. Only a root summary
+can satisfy the background-compaction test. The case, answer key, evidence
+parity checks and scoring rules are unchanged. Compare arms within a profile
+and retain incomplete trials separately.
 Compare observed correctness independently of native skill activation, ledger
 readback, and the automatic-compaction checks.
 

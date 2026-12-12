@@ -37,7 +37,7 @@ export function startTransport(options: {
       if (requests.length >= maxProviderCalls) return new Response(null, { status: 429 })
       const id = requests.length + 1
       const receipt: RequestObservation = {
-        id, kind: "ordinary", role: "other", phase: null, startedAtMs: performance.now(), finishedAtMs: null,
+        id, kind: "ordinary", role: "other", phase: null, startedAtMs: performance.now(), startedAtEpochMs: Date.now(), finishedAtMs: null,
         stale: false, oldSummary: false, correction: false, skill: false, tools: [], status: null,
       }
       requests.push(receipt)

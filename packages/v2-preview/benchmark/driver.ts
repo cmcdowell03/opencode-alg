@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { asObject, owner, receiptsFor, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
+import { asObject, fixtureProject, owner, receiptsFor, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
 import { startFactory } from "../acceptance/service.ts"
 import { sha256, waitFor } from "../acceptance/runtime.ts"
 import { researchCase, observationFor, type CaseVariant } from "./case.ts"
@@ -10,12 +10,14 @@ import { checkerName, contextWindow, installAlg, observeAlgDecision, observeTurn
 import { isWrongRootReturn, type RunObservation } from "./score.ts"
 import { applyPrompt, checkpointPrompt, classify, correctionDescription, pressurePrompt, scriptedTurn } from "./script.ts"
 import { startTransport } from "./transport.ts"
-import { nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
+import { importNativeCredential, nativeModel, nativeProviderConfig, stageNativeCredential,
+  type parseNativeAuthImport } from "./native-provider.ts"
 import { createWorkbench, startWorkbench } from "./workbench.ts"
 import { collectSessionEvidence } from "./session-evidence.ts"
 
 export type BenchmarkOptions = {
-  binary: string; bundle: string; seed: number; scratch: string; native?: { model: string; authPath?: string }; context?: number; variant?: CaseVariant
+  binary: string; bundle: string; seed: number; scratch: string; context?: number; variant?: CaseVariant
+  native?: { model: string; authPath?: string; authImport?: ReturnType<typeof parseNativeAuthImport>; profile?: "research-long-v1" }
 }
 const turnMs = 35_000
 const wait = <T>(read: () => Promise<T | undefined>, ms: number, failure: string) => waitFor(read, ms, failure)
@@ -25,7 +27,7 @@ const optional = <T>(read: () => Promise<T | undefined>, ms: number) =>
     throw error
   })
 
-export async function runArm(arm: ArmName, options: BenchmarkOptions) {
+export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestratorPair = false) {
   let started: number | undefined
   let elapsedMs: number | null = null
   let hostEvidence: Awaited<ReturnType<typeof collectSessionEvidence>> | null = null
@@ -36,10 +38,13 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
   const evidence = startWorkbench(workbench)
   const factory = arm === "alg" ? startFactory(join(scratch, "unused-factory"), false) : undefined
   const model = options.native ? nativeModel(options.native.model) : { providerID: "paired-benchmark", id: "fixture" }
+  const rootAgent = orchestratorPair && arm === "alg" ? "orchestrator" : owner
   let skill: Awaited<ReturnType<typeof registerSkill>> | undefined
   const observerOptions = { id: model.id, classify, stale: researchObservation.staleEvidenceRef,
     correction: researchObservation.correctionEvidenceRef, skill: () => skill?.witness }
-  const native = options.native ? (await import("./native-observer.ts")).startNativeObserver(observerOptions) : undefined
+  const native = options.native ? (await import("./native-observer.ts")).startNativeObserver({
+    ...observerOptions, profile: options.native.profile,
+  }) : undefined
   const scripted = native ? undefined : startTransport({ ...observerOptions, seed: options.seed, decide: scriptedTurn })
   const transport = native ?? scripted!
   const hosts: Host[] = []
@@ -47,6 +52,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
   let initial: Turn | undefined, independent: Turn | undefined, final: Turn | undefined
   let phase = "prepare", failure: string | undefined
   let sessionId: string | undefined, checkerId: string | undefined, hostPid: number | undefined
+  let rootIdentity: {
+    expectedAgent: typeof rootAgent; observedAgent: string | null
+    projectMatches: boolean; modelMatches: boolean; topLevel: boolean; matches: boolean
+  } | null = null
   let mcp: Record<string, string> = {}
   let nativeCatalog: { oauth: boolean; modelAvailable: boolean } | null = null
   let plugin: string | null = null, tokens: number | null = null
@@ -61,14 +70,18 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
   let compactionRows: { id: string; reason: string; status: string; hasStale: boolean; hasCorrection: boolean; sha256: string | null }[] = []
 
   try {
+    const fixture = orchestratorPair ? await fixtureProject(scratch, "project") : undefined
     const project = await prepareHost(scratch, { model, providerUrl: scripted?.url,
-      providers: native ? nativeProviderConfig(options.context ?? contextWindow, model.id) : undefined,
+      providers: native ? nativeProviderConfig(options.context ?? contextWindow, model.id, options.native?.profile) : undefined,
       evidenceUrl: evidence.endpoint, checkerUrl: evidence.checkerEndpoint,
       skill: { name: researchCase.skillName, content: researchCase.skillContent },
-      bundle: arm === "alg" ? options.bundle : undefined, context: options.context })
+      bundle: arm === "alg" ? options.bundle : undefined, context: options.context, rootAgent })
     if (native) {
       phase = "native_credential"
-      await stageNativeCredential(project.settings.env, options.native?.authPath)
+      if (options.native?.authImport)
+        await importNativeCredential(options.binary, project.settings.env, options.native.authImport)
+      else
+        await stageNativeCredential(project.settings.env, options.native?.authPath)
     }
     phase = "discover_skill"
     let host = await startHost(options.binary, project.directory, project.settings)
@@ -100,13 +113,23 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
       }, 6000, "Native OAuth model catalog unavailable")
     }
     phase = "create_session"
-    const root = await host.client.session.create({ location, model, agent: owner, title: "Research investigation" }, requestOptions())
+    const root = await host.client.session.create({ location, model, agent: rootAgent, title: "Research investigation" }, requestOptions())
+    if (fixture) {
+      const projectMatches = root.projectID === fixture.id
+      const modelMatches = root.model?.id === model.id && root.model.providerID === model.providerID
+      const topLevel = !root.parentID
+      rootIdentity = { expectedAgent: rootAgent, observedAgent: root.agent ?? null, projectMatches, modelMatches, topLevel,
+        matches: root.agent === rootAgent && projectMatches && modelMatches && topLevel }
+      if (!rootIdentity.matches) throw new Error("Root session identity mismatch")
+    }
     sessionId = root.id
     if (native) {
       native.bindRoot(root.id)
       await wait(async () => native.ready(host.info.pid) ? true : undefined, 5000, "Native observer unavailable")
     }
     const listPlugin = async () => (await host.client.plugin.list({ location }, requestOptions())).data.find(p => p.id === pluginId)
+    if (orchestratorPair && arm === "build" && await listPlugin())
+      throw new Error("Preview present in the Build control")
     factory?.bindProject(root.projectID)
     await optional(async () => {
       const status = (await host.client.mcp.list({ location }, requestOptions())).data
@@ -216,7 +239,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
     }] : [])
     verdictReady = true
   } catch (error) {
-    failure = phase + (error instanceof Error && /^(Expected isolated|OpenCode |Unexpected checker|Installed preview|Host (turn|response)|Preview present)/.test(error.message) ? ": " + error.message : "")
+    failure = phase + (error instanceof Error && /^(Expected isolated|OpenCode |Unexpected checker|Root session identity mismatch|Installed preview|Host (turn|response)|Preview present)/.test(error.message) ? ": " + error.message : "")
   } finally {
     transport.releaseSummary()
     if (elapsedMs === null && started !== undefined) elapsedMs = performance.now() - started
@@ -245,6 +268,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions) {
     observation, hostEvidence, tokenSource: hostEvidence?.completeRecordedTokens != null ? "host_messages" :
       tokens !== null ? "provider_events" : null,
     failure: failure ?? null, model, hostPid: hostPid ?? null, sessionId: sessionId ?? null, checkerId: checkerId ?? null,
+    ...(orchestratorPair && { rootIdentity }),
     plugin, mcp, nativeCatalog, skill: skill ? { sha256: skill.sha256, sourceSha256: skill.sourceSha256,
       successfulNativeSkillCalls: activated, rootProviderRequestsWithSkill: delivered.map(request => request.id) } : null,
     correctionMessageId, initialAnswerId: initial?.id ?? null, checkerAnswerId: independent?.id ?? null,

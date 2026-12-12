@@ -12,7 +12,8 @@ import { wireTextParts } from "./skill-delivery.ts"
 import { calculatedFieldCount, investigationSchema } from "./input-usage.ts"
 
 export const nativeObserverID = "paired-benchmark-native-observer"
-const endpoint = "https://chatgpt.com/backend-api/codex/responses"
+// OpenCode 2 selects the Responses route based on the active OAuth method.
+const responseEndpoints = new Set(["https://chatgpt.com/backend-api/codex/responses", "https://api.openai.com/v1/responses"])
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
 export const nativeSummaryHash = (text: string) => createHash("sha256").update(normalize(text)).digest("hex")
 const hasText = (text: string, witness: string | undefined) => !!witness?.trim() && normalize(text).includes(normalize(witness))
@@ -176,7 +177,8 @@ export function startNativeObserver(options: {
           if ((options.profile === "handoff-v1" || options.profile === "learned-transfer-v1") &&
               input.kind !== "primary" && input.kind !== "compaction")
             return fail("NATIVE_HANDOFF_GENERATION_KIND_BLOCKED")
-          if (input.kind === "compaction" && role !== "root") return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
+          if (input.kind === "compaction" && role !== "root" && options.profile !== "research-long-v1")
+            return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
           const allowedTools = options.allowedTools?.[role]
           const requireTools = options.profile !== "learned-transfer-v1" || input.kind === "primary"
           if ((allowedTools && input.tools.some(tool => !allowedTools.includes(tool))) ||
@@ -197,7 +199,7 @@ export function startNativeObserver(options: {
           const startedAtMs = performance.now()
           const row: NativeObservation = {
             id: requests.length + 1, kind, role, phase: options.classify(input.messages, requests.length + 1).phase,
-            sessionID: input.sessionID, startedAtMs, dispatchAtMs: null, finishedAtMs: null,
+            sessionID: input.sessionID, startedAtMs, startedAtEpochMs: Date.now(), dispatchAtMs: null, finishedAtMs: null,
             ...(options.profile && { agent: input.agent }),
             requestBytes: input.bytes, responseBytes: null, httpStatus: null, media: null, usage: null, summaryResponseSha256: null,
             stale: text.includes(options.stale), correction: text.includes(options.correction),
@@ -207,7 +209,7 @@ export function startNativeObserver(options: {
             calculatedFieldCount: calculatedFieldCount(input.messages),
           }
           requests.push(row)
-          if (kind === "summary" && row.stale && !row.correction && !pending && !released) {
+          if (role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
             pending = row
             await gate
           }
@@ -358,7 +360,8 @@ async function setup(ctx: Plugin.Context) {
   if (ctx.app.version !== "2.3.2" || typeof control !== "string" ||
       !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(control) || typeof key !== "string" ||
       !/^[a-f0-9]{48}$/.test(key) || typeof id !== "string" ||
-      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1" && profile !== "learned-transfer-v1"))
+      (profile !== undefined && profile !== "discovery-v1" && profile !== "handoff-v1" && profile !== "learned-transfer-v1" &&
+        profile !== "research-long-v1"))
     throw new Error("NATIVE_OBSERVER_OPTIONS_INVALID")
   nativeModel("openai/" + id)
 
@@ -388,7 +391,7 @@ async function setup(ctx: Plugin.Context) {
     registrations.push(await ctx.session.hook("experimental.ws.handshake", () => deny("NATIVE_WEBSOCKET_BLOCKED")))
     registrations.push(await ctx.session.hook("http.request", async input => {
       const { request } = input
-      if (!check(input) || request.url !== endpoint || request.method !== "POST" ||
+      if (!check(input) || !responseEndpoints.has(request.url) || request.method !== "POST" ||
           !request.headers.has("authorization") || request.headers.has("content-encoding"))
         return deny("NATIVE_OAUTH_RESPONSES_REQUIRED")
       let parsed: ReturnType<typeof nativeBody>

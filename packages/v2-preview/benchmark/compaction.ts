@@ -9,6 +9,8 @@ export type RequestObservation = {
   role: "root" | "checker" | "other"
   phase: string | null
   startedAtMs: number
+  /** Sample wall time for joins with OpenCode's persisted timestamps. Durations use the monotonic clock. */
+  startedAtEpochMs?: number
   finishedAtMs: number | null
   stale: boolean
   oldSummary: boolean
@@ -25,6 +27,11 @@ export type RequestObservation = {
   scriptOutcome?: string
   summaryResponseSha256?: string | null
   summaryReturnsStale?: boolean
+}
+
+export function hostRequestTime(row: RequestObservation, origin: number) {
+  // Older saved observations only contain process-relative time.
+  return row.startedAtEpochMs ?? origin + row.startedAtMs
 }
 
 export type CompactionWitness = {
