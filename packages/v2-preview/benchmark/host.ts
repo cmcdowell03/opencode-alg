@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { SessionMessageInfo } from "@opencode/client"
 import { owner, requestOptions, startHost, transcript } from "../acceptance/host.ts"
@@ -45,6 +45,10 @@ export async function prepareHost<Agent extends typeof owner | "orchestrator" = 
   await mkdir(dirname(skillFile), { recursive: true })
   await writeFile(skillFile, options.skill.content, { flag: "wx" })
   const env = await isolate(join(root, "host"))
+  // OpenCode resolves the fixture's project identity through Git. Windows
+  // isolation deliberately excludes inherited user PATH entries.
+  const git = Bun.which("git")
+  if (git) env.PATH = [dirname(git), env.PATH].join(delimiter)
   delete env.OPENCODE_DISABLE_PROJECT_CONFIG
   delete env.OPENCODE_DISABLE_FILEWATCHER
 

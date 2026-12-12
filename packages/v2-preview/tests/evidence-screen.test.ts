@@ -108,6 +108,10 @@ test("graph review binds an owner response to one verified challenge, never an i
     answer.text = JSON.stringify({ sources, challenge })
     const native = (await f.read())!
     expect(native.proof).not.toBe(citation.proof)
+    // The challenge is additional reasoning, never a replacement calculation.
+    const control = evidenceScreen(f.policy, f.original, owner, citation)!
+    expect(control.value.results[1]?.applied).toBe(6)
+    expect(evidenceScreen(f.policy, f.original, owner, native)?.value).toEqual(control.value)
     const open = (revision: number, review?: object) => screenJournal({ directory, runId: "graph-test" }, f.policy,
       owner, ["same"], { decision_revision: revision, procedurePin: { sha256: "approval" },
         decision: { next_action: "check" }, decisionSources: { sources: [], review } } as unknown as V2InvestigationView)
