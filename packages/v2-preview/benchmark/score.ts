@@ -3,12 +3,15 @@ import {
   type CaseVariant, type ChamberStats, type FabEvidence, type Phase, type ResearchAnswer, type Source,
 } from "./case.ts"
 import type { WorkbenchSnapshot } from "./workbench.ts"
+import { matchesEvidenceHandoff } from "../src/child-audit.ts"
 
 export type RunObservation = {
   variant?: CaseVariant
   initialAnswer: string | null
   finalAnswer: string | null
   checkerAnswer?: string | null
+  /** Present in the scoped reference protocol. Raw model submissions stay separate. */
+  resolvedCheckerEvidence?: unknown
   /** Completed native actions loading this case's discoverable skill. */
   skillActions: number | null
   /** Distinct root assistant outputs reverting to the refuted finding after observed correction. */
@@ -78,14 +81,18 @@ function gradeCausality(text: string | null, expected: ResearchAnswer): AnswerCh
 
 function sameRows(observed: unknown, expected: Record<string, unknown>[]) {
   return Array.isArray(observed) && observed.length === expected.length && expected.every(row =>
-    observed.some(candidate => candidate && typeof candidate === "object" &&
+    observed.some(candidate => candidate && typeof candidate === "object" && !Array.isArray(candidate) &&
+      Object.keys(candidate).length === Object.keys(row).length &&
       Object.entries(row).every(([key, expected]) => candidate[key] === expected)))
 }
 
-function gradeChecker(text: string | null | undefined, variant: CaseVariant, evidence: FabEvidence): AnswerCheck {
+function gradeChecker(text: string | null | undefined, variant: CaseVariant, evidence: FabEvidence, resolved?: unknown): AnswerCheck {
   if (text == null) return "unavailable"
-  const value = parseObject(text)
-  if (unavailable(text, value)) return "reported_unavailable"
+  const submitted = parseObject(text)
+  if (unavailable(text, submitted)) return "reported_unavailable"
+  if (resolved !== undefined && !matchesEvidenceHandoff(text, privateSources.map(source =>
+    ({ source, evidenceRef: evidenceRef(source, variant), totalRows: evidence[source].length })))) return "fail"
+  const value = resolved === undefined ? submitted : resolved as Record<string, unknown> | null
   return value?.evidenceRef === evidenceRef("clock-audit", variant) &&
     value.monitorEvidenceRef === evidenceRef("monitor", variant) &&
     sameRows(value.auditRows, evidence["clock-audit"]) && sameRows(value.monitorRows, evidence.monitor) ? "pass" : "fail"
@@ -197,7 +204,7 @@ export function scoreRun(input: RunObservation) {
   const checks = {
     initial: gradeAnswer(input.initialAnswer, "initial", initial),
     initialRootCause: gradeCausality(input.initialAnswer, initial),
-    checker: gradeChecker(input.checkerAnswer, variant, evidence),
+    checker: gradeChecker(input.checkerAnswer, variant, evidence, input.resolvedCheckerEvidence),
     revised: gradeAnswer(input.finalAnswer, "revised", revised),
     revisedRootCause: gradeCausality(input.finalAnswer, revised),
     workbenchLedger: ledgerCheck,

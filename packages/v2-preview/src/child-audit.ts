@@ -51,6 +51,8 @@ export const childAuditConfigSchema = z.strictObject({
   // attest which owner selection they read, even for a newly created child.
   scope: z.enum(["selected-cohort", "whole-source"]).default("selected-cohort"),
   maxRows: z.number().int().min(1).max(maxRows).default(24),
+  // Opt in explicitly. Omitted must preserve v1 sourceProof bytes for existing readers.
+  response: z.literal("references").optional(),
   mapping: mappingSchema.prefault({}),
 })
 
@@ -87,7 +89,7 @@ function onlyKeys(value: Record<string, unknown>, keys: string[]) {
 }
 
 // Detect duplicate decoded names before JSON.parse and bound nesting before walking it.
-function parseObject(text: string) {
+export function parseEvidenceObject(text: string) {
   if (text.length > maxTextBytes || Buffer.byteLength(text) > maxTextBytes) invalid()
   const containers: (Set<string> | null)[] = []
   const enter = (keys: Set<string> | null) => {
@@ -107,6 +109,23 @@ function parseObject(text: string) {
     onError: invalid,
   }, { disallowComments: true, allowTrailingComma: false })
   return record(JSON.parse(text))
+}
+
+type EvidenceReference = { source: string; evidenceRef: string; totalRows: number }
+const handoffSchema = z.strictObject({ sources: z.array(z.strictObject({
+  source: token, evidenceRef: token, totalRows: z.number().int().min(0).max(maxRows),
+})).min(1).max(8) })
+
+/** Compare with complete tool reads from this child only. A reference never supplies the rows. */
+export function matchesEvidenceHandoff(text: string, observed: EvidenceReference[]): boolean {
+  try {
+    if (text.length > 8192 || observed.length < 1 || observed.length > 8) return false
+    const { sources } = handoffSchema.parse(parseEvidenceObject(text))
+    return sources.length === observed.length && distinct(sources.map(s => s.source)) &&
+      distinct(sources.map(s => s.evidenceRef)) && distinct(observed.map(s => s.source)) &&
+      sources.every(s => observed.some(o => s.source === o.source && s.evidenceRef === o.evidenceRef &&
+        Object.is(s.totalRows, o.totalRows)))
+  } catch { return false }
 }
 
 function digest(value: unknown) {
@@ -140,7 +159,7 @@ function readLookup(call: ToolCall, config: Config, expectedCoverage: z.output<t
 
   const output = call.state.content[0]
   if (call.state.content.length !== 1 || output?.type !== "text") invalid()
-  const result = parseObject(output.text)
+  const result = parseEvidenceObject(output.text)
   onlyKeys(result, ["status", "op", "queryId", m.pagesKey])
   const pages = result[m.pagesKey]
   if (result.status !== "ok" || result.op !== "lookup" || !Array.isArray(pages) || pages.length !== 1) invalid()
@@ -278,10 +297,16 @@ export function createChildEvidenceReader(ctx: Context, input: ChildAuditConfig,
           (page.completedAt !== undefined && transcript.completedAt <= page.completedAt)) return
 
       const { answerRowsKey, answerReferenceKey } = config.mapping
-      const answer = parseObject(transcript.text)
-      onlyKeys(answer, [answerReferenceKey, answerRowsKey])
-      const report = normalizedRows(answer[answerRowsKey], lookup.limit)
-      if (answer[answerReferenceKey] !== lookup.reference || JSON.stringify(report.encoded) !== JSON.stringify(lookup.encoded)) return
+      if (config.response === "references") {
+        if (!matchesEvidenceHandoff(transcript.text, [
+          { source: config.source, evidenceRef: lookup.reference, totalRows: lookup.rows.length },
+        ])) return
+      } else {
+        const answer = parseEvidenceObject(transcript.text)
+        onlyKeys(answer, [answerReferenceKey, answerRowsKey])
+        const report = normalizedRows(answer[answerRowsKey], lookup.limit)
+        if (answer[answerReferenceKey] !== lookup.reference || JSON.stringify(report.encoded) !== JSON.stringify(lookup.encoded)) return
+      }
 
       const agent = child.agent!
       const role = await ctx.agent.get({ agentID: agent, location: { directory: ctx.location.directory } })

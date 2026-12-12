@@ -1,5 +1,5 @@
 import { summaryHash, type RequestObservation } from "./compaction.ts"
-import { calculatedFieldCount, investigationSchema } from "./input-usage.ts"
+import { calculatedFieldCount, investigationSchema, screenDelivery } from "./input-usage.ts"
 
 export const maxProviderCalls = 36
 export const maxProviderBytes = 192 * 1024
@@ -57,6 +57,7 @@ export function startTransport(options: {
         receipt.tools = (body.tools ?? []).flatMap(tool => tool.function?.name ?? tool.name ?? [])
         receipt.investigationSchema = investigationSchema(body.tools)
         receipt.calculatedFieldCount = calculatedFieldCount(body.messages)
+        receipt.groupedScreen = screenDelivery(body.messages)
         const content = body.messages.map(message => textOf(message.content))
         const text = content.join("\n")
         const summary = content.some(value => summarySignature.test(value))

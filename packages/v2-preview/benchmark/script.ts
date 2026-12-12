@@ -130,7 +130,8 @@ export function scriptedTurn({ messages, tools, summary }: TurnInput): Completio
     return typeof latest.nextCursor === "string" ? [{ source, limit: 24, cursor: latest.nextCursor }] : []
   })
   if (needs.length) return { tool: lookupTool, args: { pages: needs } }
-  if (phase === "checker") return { text: JSON.stringify({ auditRows: data["clock-audit"], evidenceRef: refs.get("clock-audit"), monitorRows: data.monitor, monitorEvidenceRef: refs.get("monitor") }) }
+  if (phase === "checker") return { text: JSON.stringify({ sources: sources.map(source =>
+    ({ source, evidenceRef: refs.get(source), totalRows: data[source].length })) }) }
   if (phase === "revision") {
     const correction = messages.flatMap(message => {
       const text = textOf(message.content)

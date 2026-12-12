@@ -51,8 +51,11 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
       evidence: order.every(arm => {
         const requests = arms[arm].requests.filter(row => row.kind === "ordinary")
         const root = requests.filter(row => row.role === "root"), checker = requests.filter(row => row.role === "checker")
-        return hasScopedEvidenceTools(root, checker) &&
-          arms[arm].decision.governedFactoryRequests === 0
+        const installed = root.filter(row => row.tools.includes("alg_investigation"))
+        return hasScopedEvidenceTools(root, checker) && !checker.some(row => row.tools.includes("alg_investigation")) &&
+          (arm === "build" ? !installed.length : installed.length > 0 && installed.every(row =>
+            row.investigationSchema?.actions?.every(action =>
+              ["diagnostics", "create", "status", "set_next_measurement", "procedure", "record_finding", "render_report"].includes(action))))
       }),
     }
     const overlap = order.every(arm => arms[arm].compaction.status === "OBSERVED")
@@ -64,12 +67,18 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
     const measured = !order.some(arm => arms[arm].failure) && Object.values(parity).every(Boolean) &&
       score.comparable
     const sciencePassed = score.build.science === "pass" && score.alg.science === "pass"
-    const qualified = measured && overlap && durable && savedWhileHeld && sciencePassed
+    const groupedCounts = {
+      initial: arms.alg.requests.some(r => r.role === "root" && r.phase === "initial" && r.groupedScreen === "base"),
+      revised: arms.alg.requests.some(r => r.role === "root" && r.phase === "revision" && r.groupedScreen === "conditional") &&
+        !arms.alg.requests.some(r => r.role === "root" && r.phase === "revision" && r.groupedScreen === "base"),
+      isolated: [...arms.build.requests, ...arms.alg.requests.filter(r => r.role !== "root")].every(r => !r.groupedScreen),
+    }
+    const qualified = measured && overlap && durable && savedWhileHeld && sciencePassed && Object.values(groupedCounts).every(Boolean)
     const correctness = { build: score.build.science, alg: score.alg.science }
     const raceQualified = measured && overlap
     const pass = options.native ? measured : null
-    return { schema: 1, mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
-      qualified, measured, raceQualified, correctness, durableDecisionObserved: !!durable, mechanicsOnly: !options.native, runtime, order, parity, overlap, seed: options.seed, upstreamSeed: null,
+    return { schema: 2, protocol: "scoped-reference-v1", mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
+      qualified, measured, raceQualified, correctness, groupedCounts, durableDecisionObserved: !!durable, mechanicsOnly: !options.native, runtime, order, parity, overlap, seed: options.seed, upstreamSeed: null,
       limits: { ...(options.native ? limitsFor(options.native.profile) : { calls: maxProviderCalls, requestBytes: maxProviderBytes }),
         ...(options.native?.profile && { profile: options.native.profile }),
         context: options.context ?? contextWindow },

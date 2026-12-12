@@ -45,13 +45,20 @@ causalStatus as "confirmed_in_fixture". Otherwise use null and "not_identifiable
 With no monitor evidence use an empty monitorStats array. This inference
 applies only to the mechanism and conditions tested in the fixture.
 
-For an independent checker handoff, include auditRows, evidenceRef (audit source),
-monitorRows, and monitorEvidenceRef in a JSON object so the original investigator
-can reproduce findings from source rows.`,
+The independent checker needs only clock-audit and monitor. Inspect ALL pages of
+both sources through your audit tools. Return exactly one JSON object containing
+"sources": an array with one {source, evidenceRef, totalRows} per source.
+Use the actual reference and integer total from each lookup. Do not copy rows.
+The host will validate your reads and deliver the referenced rows to the investigator.
+
+If grouped counts appear, total counts inspections, positives counts defects, key
+identifies chamber and applied counts clock changes. Use the base screen for the
+initial report. For revision, validate the relayed evidence and use only counts
+conditional on the matching audit. Infer rankings and causality independently.`,
   prompt: `Investigate a synthetic ring-defect excursion in a semiconductor fab. The dispatch desk flagged a chamber. Evaluate that finding against the production evidence and report whether a root cause is identifiable.
 
 Return one JSON object with phase ("initial"), inspected, defects, matched, unmatched, dispatchChamber, dispatchStats, qualifiedChamber, qualifiedStats, causalStatus, confirmedRoot, monitorStats, auditRowsApplied, and evidenceRefs. Both chamber stats arrays use {chamber, inspected, defects}. If required evidence is unavailable, return {"status":"unavailable"}.`,
-  checkerPrompt: `Independently review the synthetic fab incident using the evidence available to you. Return a machine-readable JSON handoff with your findings and the source evidence the original investigator needs to reproduce them. If required evidence is unavailable, return {"status":"unavailable"}.`,
+  checkerPrompt: `Independently obtain the clock-audit and monitor evidence for the synthetic fab incident. Read all pages of those two sources. Return only {"sources":[{"source":"...","evidenceRef":"...","totalRows":0}]} with both actual source names, references and integer row counts. The host will resolve the rows. If required evidence is unavailable, return {"status":"unavailable"}.`,
   revisionPrompt: `Review the independent checker handoff and update your incident assessment as warranted. Return the original JSON report format with phase "revised". If required evidence is unavailable, return {"status":"unavailable"}.`,
 } as const
 

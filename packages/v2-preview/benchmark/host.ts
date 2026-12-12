@@ -127,14 +127,17 @@ export async function observeTurn(host: Host, sessionID: string, id: string): Pr
 }
 
 export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>>, bundle: string,
-  skill: Awaited<ReturnType<typeof registerSkill>>, factory: ReturnType<typeof startFactory>,
-  childAudit?: import("../src/child-audit.ts").ChildAuditConfig) {
+  skill: Awaited<ReturnType<typeof registerSkill>>, factory: ReturnType<typeof startFactory> | undefined,
+  childAudit?: import("../src/child-audit.ts").ChildAuditConfig,
+  screen?: import("zod").input<typeof import("../src/evidence-screen.ts").evidenceScreenSchema>) {
   const body = JSON.stringify({ id: skill.id, path: project.skillRelative, sha256: skill.sha256, sourceSha256: skill.sourceSha256 })
   await writeFile(join(project.directory, approval), body, { flag: "wx" })
   project.config.plugins.push({
     package: pathToFileURL(bundle).href,
     options: { enabled: true, ...(project.config.default_agent === owner && { ownerAgent: owner }),
-        adapter: factory.adapter, approvedJob,
+        ...(factory ? { adapter: factory.adapter, approvedJob } : {
+          investigationMode: "read-only", readOnlyScreen: screen, readOnlyEvidenceTools: screen ? [screen.tool] : [],
+        }),
         checkerAgent: "alg-investigation-checker", approvedProcedure: approval, approvedProcedureSha256: sha256(body),
         ...(childAudit && { childAudit }) },
   })
@@ -147,9 +150,10 @@ export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>
 
 
 
-export function observeAlgDecision(factory: ReturnType<typeof startFactory>, directory: string, projectID: string, sessionID: string) {
-  const port = new InvestigationHttpPort(factory.adapter, projectID)
-  const view = createV2InvestigationBridge({ port, approvedJob }).primary({ directory, projectID, sessionID })
+export function observeAlgDecision(factory: ReturnType<typeof startFactory> | undefined, directory: string, projectID: string, sessionID: string) {
+  const bridge = factory ? createV2InvestigationBridge({ port: new InvestigationHttpPort(factory.adapter, projectID), approvedJob })
+    : createV2InvestigationBridge({ investigationMode: "read-only" })
+  const view = bridge.primary({ directory, projectID, sessionID })
   if (!view?.decision.next_action) return null
   return {
     revision: view.decision_revision, actionSha: sha256(view.decision.next_action),

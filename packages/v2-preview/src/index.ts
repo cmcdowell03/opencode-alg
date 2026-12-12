@@ -17,6 +17,7 @@ import { EvidenceFindingSchema, EvidenceReadStore, type EvidenceReadView } from 
 import { registerReportCommand, renderCalculatedReport, renderInvestigationReport } from "./structured-report.ts"
 import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit.ts"
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
+import { screenJournal, evidenceScreenSchema } from "./evidence-screen.ts"
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson } from "../../../src/persistence.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
@@ -49,6 +50,7 @@ const configSchema = z.object({
   turnRouting: turnRoutingSchema,
   ...methodConfig,
   readOnlyCacheSourceBytes: z.boolean().default(false),
+  readOnlyScreen: evidenceScreenSchema.optional(),
   readOnlyEvidenceTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
   readOnlyReviewResidualTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16).default([]),
@@ -328,6 +330,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
   }
   if (!readOnly && (config.readOnlyEvidenceTools.length || config.readOnlyCacheSourceBytes)) throw new Error("READ_ONLY_CONFIGURATION_UNQUALIFIED")
+  if (config.readOnlyScreen && (!config.enabled || !readOnly || !config.approvedProcedure ||
+      !config.readOnlyEvidenceTools.includes(config.readOnlyScreen.tool))) throw new Error("READ_ONLY_SCREEN_UNQUALIFIED")
   const runtimeSha256 = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex")
   const directory = await canonicalDirectory(ctx.location.directory)
   const host = new InvestigationHost(ctx, directory, config.ownerAgent, config.checkerAgent,
@@ -403,6 +407,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
 
   function journal(ownerSessionId: string): WorkerJournal {
     return new WorkerJournal(directory, ctx.location.project.id, ownerSessionId)
+  }
+
+  function counts(owner: Session, view?: V2InvestigationView | null) {
+    return screenJournal(journal(owner.id), config.readOnlyScreen!, config.ownerAgent,
+      [owner.projectID, runtimeSha256, config.approvedProcedureSha256!], view)
   }
 
   // A session can change primary agents. Keep one immutable owner across both investigation
@@ -960,6 +969,16 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           })
           if (view instanceof ReusedDecision) return { investigationMode: "read-only", work: null,
             decision_revision: view.view.decision_revision, outcome: "reused", reason: view.reason }
+          if (config.readOnlyScreen && view.procedurePin) {
+            // A failed optional snapshot cannot turn a committed decision into a failed write.
+            try {
+              const recent = await ctx.session.context({ sessionID: owner.id })
+              const fresh = await host.owner(call)
+              await assertReadOnlyTool(fresh, TOOL)
+              await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
+              if (await selectedProcedure(view, false)) await counts(fresh, view).save(recent)
+            } catch { return { ...investigation(view), ...(graphLoop && { outcome: "recorded" }), screen: "unavailable" } }
+          }
           return { ...investigation(view), ...(graphLoop && { outcome: "recorded" }) }
         }
         // Link to facts that were available *before* this write. A later audit
@@ -1302,6 +1321,21 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             request.system.push({ type: "text", text: "Skill activation recorded. Approval rechecked for this request. Use the supplied procedure directly." })
           }
           if (!compacting) compactProcedureReads(request, current, runtimeSha256)
+          if (!compacting && config.readOnlyScreen && request.tools?.[config.readOnlyScreen.tool]) {
+            await assertReadOnlyTool(owner, config.readOnlyScreen.tool)
+            const text = await counts(owner, view).project(await historyForTurn())
+            const index = request.messages.map(m => m.role).lastIndexOf("user")
+            if (text && index >= 0) {
+              const fresh = await host.owner(request)
+              await assertReadOnlyTool(fresh, TOOL)
+              await assertReadOnlyTool(fresh, config.readOnlyScreen.tool)
+              const approved = await selectedProcedure(bridge?.primary(scope(fresh)), false)
+              if (approved && isDeepStrictEqual(pinOfProcedure(approved), pinOfProcedure(current)) &&
+                  bridge?.primary(scope(fresh))?.revision === view?.revision) {
+                request.messages.splice(index, 0, { role: "user", content: [{ type: "text", text }] })
+              }
+            }
+          }
           if (bridge) calculationPolicy = parseCalculationPolicy(current.content)
           if (calculationPolicy) {
             const evidence = await evidenceFor(owner, history, compacting, current)

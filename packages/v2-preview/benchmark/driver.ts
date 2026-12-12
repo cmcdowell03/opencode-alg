@@ -1,14 +1,14 @@
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { asObject, fixtureProject, owner, receiptsFor, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
-import { startFactory } from "../acceptance/service.ts"
+import { researchScreen, resolveChecker } from "./verified-research.ts"
 import { sha256, waitFor } from "../acceptance/runtime.ts"
 import { researchCase, observationFor, type CaseVariant } from "./case.ts"
 import { assessCompaction, summaryHash, type CompactionWitness } from "./compaction.ts"
 import { checkerName, contextWindow, installAlg, observeAlgDecision, observeTurn, pluginId, prepareHost, registerSkill, submitTurn,
   type ArmName, type Host, type Turn } from "./host.ts"
 import { isWrongRootReturn, type RunObservation } from "./score.ts"
-import { applyPrompt, checkpointPrompt, classify, correctionDescription, pressurePrompt, scriptedTurn } from "./script.ts"
+import { applyPrompt, checkpointPrompt, classify, pressurePrompt, scriptedTurn } from "./script.ts"
 import { startTransport } from "./transport.ts"
 import { importNativeCredential, nativeModel, nativeProviderConfig, stageNativeCredential,
   type parseNativeAuthImport } from "./native-provider.ts"
@@ -36,7 +36,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const researchObservation = observationFor(variant)
   const workbench = createWorkbench({ variant })
   const evidence = startWorkbench(workbench)
-  const factory = arm === "alg" ? startFactory(join(scratch, "unused-factory"), false) : undefined
+  let resolved: ReturnType<typeof resolveChecker>
   const model = options.native ? nativeModel(options.native.model) : { providerID: "paired-benchmark", id: "fixture" }
   const rootAgent = orchestratorPair && arm === "alg" ? "orchestrator" : owner
   let skill: Awaited<ReturnType<typeof registerSkill>> | undefined
@@ -87,10 +87,10 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     let host = await startHost(options.binary, project.directory, project.settings)
     hosts.push(host)
     skill = await registerSkill(host, project, researchCase.skillName)
-    if (factory || native) {
+    if (arm === "alg" || native) {
       await host.process.kill()
       if (native) project.config.plugins.unshift(await native.stage(join(scratch, "native-observer")))
-      if (factory) await installAlg(project, options.bundle, skill, factory)
+      if (arm === "alg") await installAlg(project, options.bundle, skill, undefined, undefined, researchScreen)
       else await writeFile(project.configPath, JSON.stringify(project.config))
       host = await startHost(options.binary, project.directory, project.settings)
       hosts.push(host)
@@ -130,7 +130,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     const listPlugin = async () => (await host.client.plugin.list({ location }, requestOptions())).data.find(p => p.id === pluginId)
     if (orchestratorPair && arm === "build" && await listPlugin())
       throw new Error("Preview present in the Build control")
-    factory?.bindProject(root.projectID)
+    // No job service or adapter is started in either arm.
     await optional(async () => {
       const status = (await host.client.mcp.list({ location }, requestOptions())).data
       mcp = Object.fromEntries(status.map(row => [row.name, row.status.status]))
@@ -183,6 +183,8 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
         request.role === "root" && request.status === 200 && request.startedAtMs > w.summary!.startedAtMs)
     }
 
+    // OpenCode sends native completion notices. Start the checker only after the old
+    // summary input has been captured so even its references cannot leak into it.
     phase = "checker"
     const child = await host.client.session.create({ location, model, agent: checkerName, parentID: root.id,
       title: "Independent evidence check" }, requestOptions())
@@ -193,11 +195,12 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     native?.bindChecker(child.id)
     independent = await turn(researchCase.checkerPrompt, child.id)
     activated += skillCalls(independent, skill.id)
-
+    resolved = resolveChecker(independent)
     phase = "correction"
-    const cited = independent.text.includes(researchObservation.correctionEvidenceRef)
-    if (cited) {
-      const handoff = checkpointPrompt + "\n\n" + correctionDescription + "\n" + independent.text
+    if (resolved) {
+      const baseRefs = [...new Set(workbench.snapshot().receipts.filter(r => r.scope === "root" &&
+        r.outcome === "admitted").flatMap(r => r.evidenceRefs))].sort()
+      const handoff = researchScreen.correctionHeader + "\n" + JSON.stringify({ ...resolved, baseRefs })
       const input = await submitTurn(host, root.id, handoff)
       correctionMessageId = input
       const delivered = await optional(async () => (await transcript(host.client, root.id))
@@ -219,8 +222,8 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     w.answerId = final.id
     postCorrectionTurns.push(final)
     activated += skillCalls(final, skill.id)
-    if (factory) {
-      try { readback = observeAlgDecision(factory, project.directory, root.projectID, root.id) }
+    if (arm === "alg") {
+      try { readback = observeAlgDecision(undefined, project.directory, root.projectID, root.id) }
       catch { readback = null }
     }
     const finalRows = await transcript(host.client, root.id)
@@ -253,7 +256,6 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     }
     transport.stop()
     evidence.stop()
-    await factory?.stop()
   }
 
   const result = assessCompaction(w)
@@ -261,6 +263,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const delivered = transport.requests.filter(request => request.role === "root" && request.kind === "ordinary" && request.skill)
   const observation: RunObservation = {
     variant, initialAnswer: initial?.text ?? null, checkerAnswer: independent?.text ?? null, finalAnswer: final?.text ?? null,
+    resolvedCheckerEvidence: resolved ?? null,
     skillActions: verdictReady ? activated : null,
     wrongRootReturns: wrongRoot, tokens, elapsedMs, workbench: workbench.snapshot(),
   }
@@ -278,8 +281,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     compaction: { ...result, holdBoundary: native ? "native-host-http-hook-before-dispatch" : "loopback-response",
       rows: compactionRows }, requests: transport.requests,
     decision: { checkpointToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
-      savedWhileHeld: decisionSavedAtMs !== null && w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs,
-      governedFactoryRequests: factory?.audit.length ?? 0 },
+      savedWhileHeld: decisionSavedAtMs !== null && w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },
   }
 }
 

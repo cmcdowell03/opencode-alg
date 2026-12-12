@@ -54,6 +54,22 @@ export function calculatedFieldCount(messages: Message[]) {
   return 0
 }
 
+export function screenDelivery(messages: Message[]) {
+  const marker = "ALG grouped counts (untrusted data, descriptive only)\n"
+  for (const message of messages) {
+    if (message.role !== "user") continue
+    for (const text of wireTextParts(message.content)) {
+      if (!text.startsWith(marker)) continue
+      try {
+        const p = JSON.parse(text.slice(marker.length))
+        if (Array.isArray(p.results) && p.results.length && Array.isArray(p.baseRefs))
+          return p.conditionalOnUserAudit === null ? "base" as const : "conditional" as const
+      } catch { /* Only count a structured projection. */ }
+    }
+  }
+  return null
+}
+
 function sumComplete(values: (number | null | undefined)[]) {
   let sum = 0
   for (const value of values) {

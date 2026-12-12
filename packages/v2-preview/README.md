@@ -926,6 +926,62 @@ Native runs also record provider input and output tokens and matched host cache
 reads. Cache reads are included in input tokens. Scripted runs can compare request
 size and workflow correctness. Their token fields are null.
 
+### Evidence counts and compact handoffs in preview.21
+
+For an approved, read-only investigation, `readOnlyScreen` can attach grouped
+counts to the owner's context. It is off by default. Add its tool to
+`readOnlyEvidenceTools` and configure the approved procedure and its digest.
+The [example policy](benchmark/verified-research.ts) names the cohort, its
+unique identity, the Boolean outcome, and two independent event joins.
+
+Each join selects the latest eligible event for a composite key. With a
+`before` column, the event must precede the cohort timestamp strictly. An
+optional correction must match the full cohort identity and original time.
+Counts include unmatched cases. Duplicate IDs, tied event times, ambiguous
+corrections, missing pages, changing references and inconsistent replays
+suppress the calculation. Only the authorized owner's completed page lookups
+supply the cohort and events. The lookup contract is shown in
+[the workbench](benchmark/workbench.ts). It supports up to 1,024 rows per
+source, 512 KiB of combined lookup text and four configured joins.
+
+The calculation describes an association. Ranking, causal interpretation
+and the final answer still belong to the agent. A user relay under the
+configured header must include `baseRefs`, `evidenceRef` and `auditRows`.
+Its result is conditional on that input. No relay grants authority to write
+a decision or certify evidence. When the owner records a decision, ALG can
+save bounded conditional counts and source digests under its existing journal.
+After compaction it checks the current session, owner, procedure approval,
+runtime, policy, decision revision and any newer reads before reuse.
+
+An existing native `childAudit` can opt into `"response": "references"`.
+The checker returns a single source citation of this form.
+
+```json
+{"sources":[{"source":"audit","evidenceRef":"observed-reference","totalRows":8}]}
+```
+
+The configured child must still read the complete source. ALG checks its
+native lookup, exact citation, coverage, child identity and live permissions.
+The default row-returning contract is unchanged. The paired research harness
+uses the same citation validation for two independent sources and reconstructs
+their rows from the checker's own completed calls. Both arms receive those
+rows only after validation. A bare reference in prose cannot satisfy the gate.
+
+### Isolated retention check
+
+```sh
+bun packages/v2-preview/benchmark/verified-retention.ts --host /path/to/opencode --package /path/to/bundle --out /path/to/new-retention.json
+```
+
+This scripted local test records a provisional measurement and a corrected
+decision against two checked sources. It verifies both readbacks before a
+manual compaction and host restart. The first resumed request must contain
+only the corrected measurement in ALG's own user-role projection. A copy in
+the prompt, summary, history or a tool result disqualifies the observation.
+A separate status call rechecks durable storage and the original citations.
+A missing baseline leaves retention unmeasured. This test uses no paid model
+calls and cannot establish that a live model will act on the correction.
+
 ### Background compaction and independent research
 
 Run the same installed OpenCode 2.3.2 binary and the same synthetic investigation
@@ -938,6 +994,15 @@ bun packages/v2-preview/benchmark/run.ts --host /path/to/opencode --package /pat
 The research CLI registers a clean Build control and an Orchestrator with ALG.
 It verifies each root's agent, project, model and parent before prompting and
 checks the Build project for plugin absence. ALG uses its default owner.
+The scoped-reference-v1 protocol uses read-only evidence access for both
+agents. No job adapter is configured. Both receive the same skill, tools and
+checker contract. ALG alone computes grouped screens from the owner's reads.
+The grader derives expected results independently from the raw fixture and
+checks both the submitted citations and resolved rows. Inspect `measured`,
+`correctness`, `groupedCounts`, `overlap` and `qualified` separately.
+A measured comparison can include incorrect answers. Qualification also
+requires both agents to solve the case, exact decision recovery, the
+specified background ordering and correctly isolated count delivery.
 The default transport is scripted. Its purpose is to qualify the apparatus:
 the actual host, tool calls, correctly joined data, independent evidence,
 compaction ordering and retained decisions. Only an actual-model comparison

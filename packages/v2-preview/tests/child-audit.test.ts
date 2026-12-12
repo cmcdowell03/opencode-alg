@@ -141,6 +141,28 @@ describe("native child audit", () => {
     expect(reread?.origin.sourceProof).toBe(evidence?.origin.sourceProof)
   })
 
+  test("compact citations require opt-in, exact source coverage and a live authorized child", async () => {
+    const f = fixture()
+    const ref = { source: config.source, evidenceRef: f.page.evidenceRef, totalRows: rows.length }
+    const reader = f.open({ ...config, response: "references" })
+    const resolve = () => reader.resolve(f.notice, f.progress)
+    f.answer.content = [textPart({ sources: [ref] })]
+    expect(await f.resolve()).toBeUndefined()
+    const verified = await resolve()
+    expect(verified?.data.auditRows).toEqual(rows)
+    for (const wrong of [{ ...ref, totalRows: 1 }, { ...ref, evidenceRef: "other" },
+      { ...ref, source: "wrong" }, { ...ref, rows }]) {
+      f.answer.content = [textPart({ sources: [wrong] })]
+      expect(await resolve()).toBeUndefined()
+    }
+    f.answer.content = [textPart({ sources: [ref] })]
+    f.page.rows[0]!.correctedMinute++
+    f.updateOutput()
+    expect(await reader.resolve(verified!.origin, f.progress)).toBeUndefined()
+    f.onPermission(() => { throw new Error("revoked") })
+    expect(await resolve()).toBeUndefined()
+  })
+
   test("qualifies only native completed notices for the configured agent", () => {
     const f = fixture()
     for (const metadata of [
