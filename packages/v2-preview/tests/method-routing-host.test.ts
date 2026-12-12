@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, readFile, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { Plugin } from "@opencode/plugin"
@@ -98,6 +98,13 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     detach,
     callResult,
     history,
+    idle: (sessionID: string) => hooks.get("experimental.idle")?.({ sessionID } as SessionContext),
+    answer(id: string) {
+      const time = created()
+      append(id, { type: "assistant", agent: "build" as never, id: ("msg_end_" + sequence) as never, time,
+        model: { id: "test", providerID: "offline" } as never, finish: "stop",
+        content: [{ type: "text", text: "Private direct response" }] })
+    },
     replace: (id: string, rows: NativeRow[]) => histories.set(id, rows),
     blockSourcePath: () => { sourceAllowed = false },
     allowSourcePath: () => { sourceAllowed = true },
@@ -141,6 +148,41 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   }
 }
 type Host = Awaited<ReturnType<typeof host>>
+
+test("idle capture is idempotent across restart, keeps direct answers as leads and binds only reviewed sources", () =>
+  isolated(async (directory, attach) => {
+    const records = async () => Promise.all((await readdir(directory, { recursive: true }))
+      .filter(name => /(^|[\\/])experience-[a-f0-9]{64}\.json$/.test(name))
+      .map(async name => JSON.parse(await readFile(join(directory, name), "utf8"))))
+    const opts = { experienceCapture: true, turnRouting: undefined }
+    const h = await attach(directory, opts)
+    const id = "private-incident"
+    h.user(id, genuineUnmatched)
+    await h.call(id, "create")
+    h.markdown(id, "private.md", "Private content.")
+    h.answer(id)
+    h.blockSourcePath()
+    await h.idle(id)
+    expect(await records()).toHaveLength(0)
+    h.allowSourcePath()
+    await Promise.all([h.idle(id), h.idle(id)])
+    expect((await records()).map(r => r.kind)).toEqual(["lead"])
+    const history = h.history(id)
+    await h.detach()
+    const next = await attach(directory, opts)
+    next.replace(id, history)
+    await next.idle(id)
+    expect((await records()).map(r => r.kind)).toEqual(["lead"])
+    expect((await next.call(id, "method_save", { expected_decision_revision: 0, finding_id: "claim", candidate: parent })).ok).toBe(false)
+    const fields = { expected_decision_revision: 0, finding: { id: "claim", interpretation: "Private finding",
+      support: ["private.md"], counterevidence: [] } }
+    expect((await next.call(id, "record_finding", fields)).ok).toBe(true)
+    await next.idle(id)
+    expect((await records()).map(r => r.kind).sort()).toEqual(["finding", "lead"])
+    expect(JSON.stringify(await records())).not.toMatch(/private|claim|response|content/i)
+    expect(await next.call(id, "method_save", { expected_decision_revision: 0, finding_id: "claim", candidate: parent }))
+      .toMatchObject({ ok: true, observed_origin: true })
+  }), ioTimeoutMs)
 
 test("shadow preserves owner input, retrieval supplies exact binding IDs after restart and honors withdrawal", () =>
   isolated(async (directory, attach) => {

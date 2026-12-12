@@ -58,6 +58,7 @@ export type LearnedTransferHostOptions = {
   /** Public baseline only. Preserve the original transfer pilot's owner and pressure protocol. */
   assessment?: "direct" | "pressure"
   graphMemory?: "shadow" | "references"
+  experienceStudy?: true
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -172,7 +173,7 @@ function scriptedCheckpoint(index: number) {
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
   const installed = arm !== "build"
-  const owner = options.assessment && installed ? "orchestrator" : buildAgent
+  const owner = options.experienceStudy || (options.assessment && installed) ? "orchestrator" : buildAgent
   const native = options.model !== undefined
   const started = performance.now()
   const deadline = started + (native ? caps.armMs : 90_000)
@@ -212,6 +213,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         (options.authImport && options.credential !== undefined) ||
         (options.assessment && arm !== "build" && arm !== "alg-off") ||
         (options.graphMemory && (!options.assessment || arm !== "alg-off")) ||
+        (options.experienceStudy && (arm !== "source" || options.assessment !== undefined)) ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -286,6 +288,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
+      ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
       readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: !options.assessment, methodRecipes: [],
       methodRetrieval: arm === "alg-on",
     } }] : []
@@ -432,7 +435,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
-    ...(options.assessment && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
+    ...((options.assessment || options.experienceStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
       // Never persist an arbitrary model-provided name, argument or skill body.
       outsideScope: toolCalls(rootRows ?? []).filter(call => !allowed.includes(call.name)).map(call => ({
         tool: call.name === "skill" ? "skill" : "other", completed: call.state.status === "completed",

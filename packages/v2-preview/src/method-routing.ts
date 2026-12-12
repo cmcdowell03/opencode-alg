@@ -7,6 +7,7 @@ import type { DeliveryHistory } from "./delivery.ts"
 import type { EvidenceReadStore, EvidenceReadView } from "./evidence-reads.ts"
 import { publishReceipt, readReceipt, withPreparedReceipt } from "./journal.ts"
 import { TOOL } from "./host.ts"
+import type { ReadOnlyDecisionSources } from "../core/investigation.ts"
 import type { OpportunityOmissionReason } from "./learning-diagnostic.ts"
 import { MethodMemory, methodCandidateSchema, methodLineageSchema, methodRecipePinSchema } from "./method-memory.ts"
 import {
@@ -23,6 +24,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 
 export const methodConfig = {
   methodLearning: z.boolean().default(false),
+  experienceCapture: z.boolean().default(false),
   methodRetrieval: z.boolean().default(true),
   methodRecipes: z.array(methodRecipePinSchema).max(16).default([]),
 }
@@ -84,6 +86,7 @@ type MethodInput = z.output<z.ZodObject<typeof methodInputs>> & { finding_id?: s
 type Evidence = { store: EvidenceReadStore; evidence: EvidenceReadView; authorize(): Promise<void> }
 type Call = {
   owner: Owner
+  experience?: { project: string; revision: number; review?: ReadOnlyDecisionSources["review"] }
   decisionRevision?: number
   activeDecision: boolean
   history: () => Promise<DeliveryHistory>
@@ -209,6 +212,7 @@ function nativeDecision(history: DeliveryHistory, ordinary = false) {
 
 function decisionReceipts(history: DeliveryHistory, runtimeSha256: string, revision: number | undefined) {
   const findings = new Set<string>()
+  const failed = new Map<string, Set<string>>()
   let opened = false
   let inspected = 0
   for (const row of history) {
@@ -225,7 +229,14 @@ function decisionReceipts(history: DeliveryHistory, runtimeSha256: string, revis
       if (part.state.content.length !== 1 || content?.type !== "text" || content.text.length > maxMethodDecisionReceiptChars) continue
       try {
         const receipt = JSON.parse(content.text)
-        if (receipt?.ok !== true || receipt.runtimeSha256 !== runtimeSha256) continue
+        if (receipt?.runtimeSha256 !== runtimeSha256) continue
+        if (receipt.ok === false && action === "record_finding" && !part.state.metadata?.truncated &&
+            (receipt.error === "UNSUPPORTED_OR_INVALID_ACTION" || receipt.error === "EVIDENCE_READ_UNVERIFIED_REFERENCE")) {
+          const calls = failed.get(receipt.error) ?? new Set<string>()
+          calls.add(part.id)
+          failed.set(receipt.error, calls)
+        }
+        if (receipt.ok !== true) continue
         if (action === "record_finding" && receipt.decision_revision === revision &&
             (receipt.outcome === "recorded" || receipt.outcome === "reused") &&
             receipt.finding_status === "supported" && typeof receipt.finding_id === "string") findings.add(receipt.finding_id)
@@ -233,7 +244,7 @@ function decisionReceipts(history: DeliveryHistory, runtimeSha256: string, revis
       } catch { /* Incomplete native results convey no write authority. */ }
     }
   }
-  return { findings, opened }
+  return { findings, opened, failures: [...failed].filter(([, ids]) => ids.size > 1).map(([reason]) => reason) }
 }
 
 function ownerDecision(history: DeliveryHistory, owner: Owner, ordinary = false) {
@@ -290,6 +301,55 @@ export class MethodRouting {
 
   private continuationPath(owner: Owner, cut: string) {
     return this.path(owner.id, "method-cut-" + fingerprint(cut) + ".json")
+  }
+
+  /** Local observations have no proposal, approval or execution authority. */
+  private async experience(call: Call, incident: string, kind: "lead" | "finding" | "refused" | "declined" | "review",
+    target: unknown, read = false) {
+    if (!call.experience) return false
+    const row = { version: 1, kind, revision: call.experience.revision,
+      ...(kind === "refused" && Array.isArray(target) && { reason: target[0] }),
+      ...(kind === "review" && { disposition: call.experience.review?.disposition, reviewKind: call.experience.review?.kind }),
+      scope: fingerprint([call.experience.project, call.owner.id, incident]), evidence: fingerprint(target) }
+    const path = this.path(call.owner.id, "experience-" + fingerprint(row) + ".json")
+    await call.authorize()
+    if (read) return isDeepStrictEqual(row, await readReceipt(path, z.unknown(), 512))
+    return publishReceipt(path, row)
+  }
+
+  // Called at idle and before a cut. Reconcile from source receipts after a missed callback.
+  async capture(call: Call) {
+    if (!call.experience || call.decisionRevision === undefined) return
+    await call.authorize()
+    const native = ownerDecision(await call.history(), call.owner, true)
+    const { review } = call.experience
+    if (review) await this.experience(call, review.proof, "review", review)
+    if (!native?.prompt || !native.current.length) return
+    const { current, prompt } = native
+    const log = decisionReceipts(current, this.runtimeSha256, call.decisionRevision)
+    if (!log) return
+    const observed = await call.evidence(current)
+    const calls = new Set(current.flatMap(m => m.type === "assistant" && !m.retry ?
+      m.content.flatMap(p => p.type === "tool" && p.state.status === "completed" && !p.executed ? [p.id] : []) : []))
+    const sources = observed.evidence.sources.filter(s => s.status === "inspected" && calls.has(s.callId))
+    if (!sources.length) return
+    for (const source of sources) await call.authorizeSource(source.tool, source.path)
+    await observed.authorize()
+    if ((await observed.store.view()).revision !== observed.evidence.revision) return
+    const proof = sources.map(s => [s.tool, s.path, s.sha256, s.receipt])
+    for (const reason of log.failures) await this.experience(call, prompt.id, "refused", [reason, proof])
+    let supported = false
+    for (const finding of observed.evidence.findings) {
+      if (finding.status !== "supported" || !log.findings.has(finding.id)) continue
+      const verified = await inspectReferences(call, observed, finding.support.map(r => r.id), current)
+      if (!verified.length) continue
+      await this.experience(call, prompt.id, "finding", finding)
+      supported = true
+    }
+    if (!supported && current.some(row => row.type === "assistant" && !row.retry && row.finish === "stop" &&
+        row.time.completed && row.content.some(part => part.type === "text" && part.text.trim()))) {
+      await this.experience(call, prompt.id, "lead", proof)
+    }
   }
 
   private async context(call: Pick<Call, "owner" | "history" | "decisionRevision" | "activeDecision">) {
@@ -479,12 +539,13 @@ export class MethodRouting {
     if (!context) throw new Error("METHOD_REQUIRES_NATIVE_DECISION")
     const { scope, current, selection } = context
 
-    async function finding(id: string) {
+    const finding = async (id: string) => {
       const observed = await call.evidence(current)
       const entry = observed.evidence.findings.find(row => row.id === id)
       if (!entry || entry.status !== "supported") throw new Error("METHOD_REQUIRES_SUPPORTED_FINDING")
       const rows = await inspectReferences(call, observed, entry.support.map(row => row.id), current)
-      return { sessionId: call.owner.id, findingId: id,
+      const captured = await this.experience(call, scope.incidentId, "finding", entry, true).catch(() => false)
+      return { sessionId: call.owner.id, findingId: id, captured,
         provenanceSha256: fingerprint({ finding: entry, rows: rows.map(({ data: _data, ...source }) => source) }) }
     }
 
@@ -496,10 +557,12 @@ export class MethodRouting {
       if (lineage && !(await this.memory.listEvidence(scope, lineage.priorMethodDigest)).some(row => row.kind === "suggested")) {
         throw new Error("METHOD_LINEAGE_NOT_SUGGESTED")
       }
-      const origin = await finding(input.finding_id!)
+      const { captured, ...origin } = await finding(input.finding_id!)
+      await call.authorize()
       const method = await this.memory.saveCandidate(input.candidate!, origin, lineage)
       if (!method) throw new Error("METHOD_SAVE_UNAVAILABLE")
-      return { method, method_state: method.implementation ? "saved_implementation" : "saved_idea" }
+      return { method, method_state: method.implementation ? "saved_implementation" : "saved_idea",
+        ...(captured && { observed_origin: true }) }
     }
 
     const methodDigest = input.method_digest!
@@ -527,6 +590,7 @@ export class MethodRouting {
       const event = origin ? { kind: "used" as const, findingId: origin.findingId,
         provenanceSha256: origin.provenanceSha256 } : { kind: "declined" as const }
       if (!await this.memory.recordEvidence(scope, methodDigest, event)) throw new Error("METHOD_FEEDBACK_UNAVAILABLE")
+      if (!origin) await this.experience(call, scope.incidentId, "declined", methodDigest).catch(() => false)
       return { method_digest: methodDigest, method_state: origin ? "reported_use" : "declined",
         ...(origin && { finding_id: origin.findingId, finding_provenance_sha256: origin.provenanceSha256 }) }
     }

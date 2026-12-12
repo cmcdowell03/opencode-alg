@@ -327,6 +327,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const graphLoop = config.graphLoop
   if (config.graphMemory && (!graphLoop || !readOnly || !config.enabled)) throw new Error("GRAPH_MEMORY_REQUIRES_READ_ONLY_GRAPH")
   const graphReview = !!config.readOnlyScreen?.nativeChecker?.graphReview
+  if (config.experienceCapture && !config.methodLearning) throw new Error("EXPERIENCE_CAPTURE_REQUIRES_METHOD_LEARNING")
   const directCheckpoint = !!config.readOnlyScreen && (!graphLoop || graphReview)
   const turnRouting = config.turnRouting
   if ((config.methodLearning && (!readOnly || !graphLoop || !config.enabled)) ||
@@ -537,6 +538,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     const agent = owner.agent!
     return {
       owner: { id: owner.id, agent },
+      ...(config.experienceCapture && view && { experience: { project: owner.projectID, revision: view.decision_revision,
+        review: view.decisionSources?.review } }),
       decisionRevision: view?.decision_revision,
       activeDecision: !!view && view.decisionSources?.reportDecision?.decision.disposition !== "resolved",
       history,
@@ -1264,6 +1267,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const historyForTurn = () => ownerHistory ??= freshHistory()
       const route = await participation?.route(request, historyForTurn, { ownerAgent: config.ownerAgent, runtimeSha256, compacting })
       const view = methods || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
+      if (methods && config.experienceCapture && compacting && view)
+        await methods.capture(methodCall(owner, view, historyForTurn)).catch(() => {})
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
         ? await methods.prepare(request, methodCall(owner, view, historyForTurn), compacting).catch((): Action[] => [])
         : []
@@ -1584,6 +1589,14 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       }))
     }
     if (continuation) registrations.push(await ctx.session.hook("experimental.idle", event => continuation.onIdle(event)))
+    if (methods && bridge && config.experienceCapture) registrations.push(await ctx.session.hook("experimental.idle", async event => {
+      if (disposed) return
+      try {
+        const owner = await host.owner({ sessionID: event.sessionID, agent: config.ownerAgent as NonNullable<Session["agent"]> })
+        const view = bridge.primary(scope(owner))
+        if (view) await methods.capture(methodCall(owner, view))
+      } catch { /* The next idle or compaction can reconcile the same committed evidence. */ }
+    }))
     if (bridge && (config.approvedProcedure || (readOnly && config.readOnlyEvidenceTools.length))) registrations.push(await ctx.tool.hook("execute.after", async event => {
       if (disposed || event.agent !== config.ownerAgent || event.status !== "completed") return
       if (readOnly && config.readOnlyEvidenceTools.includes(event.tool)) {
