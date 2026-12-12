@@ -128,6 +128,7 @@ export function startNativeObserver(options: {
   id: string; classify: (messages: Message[], requestId: number) => Pick<RequestObservation, "role" | "phase">
   stale: string; correction: string; skill: () => string | undefined
   profile?: NativeProfile
+  deferSummaryHold?: boolean
   allowedTools?: { root: readonly string[]; checker: readonly string[] }
   requiredTools?: { root: readonly string[]; checker: readonly string[] }
   allowedAgents?: { root: string; checker: string }
@@ -142,6 +143,7 @@ export function startNativeObserver(options: {
   let root: string | undefined, checker: string | undefined, problem: string | null = null
   let requestBytes = 0, responseBytes = 0, outputTokens = 0, outstanding = 0
   const readyPids = new Set<number>()
+  let armed = !options.deferSummaryHold
   let released = false
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -211,7 +213,7 @@ export function startNativeObserver(options: {
             ...screenDelivery(input.messages),
           }
           requests.push(row)
-          if (role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
+          if (armed && role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
             pending = row
             await gate
           }
@@ -271,6 +273,7 @@ export function startNativeObserver(options: {
       return { package: pathToFileURL(directory).href, options: pluginOptions }
     },
     requests, held: () => pending, releaseSummary,
+    armSummaryHold() { armed = true },
     observeApplied: (_summary: string) => { /* The summary witness comes from the held provider response. */ },
     bindRoot(sessionID: string) { if (root) throw new Error("Native observer root already bound"); root = sessionID },
     bindChecker(sessionID: string) { if (checker || sessionID === root) throw new Error("Invalid native observer checker"); checker = sessionID },

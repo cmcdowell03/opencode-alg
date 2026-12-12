@@ -43,7 +43,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const observerOptions = { id: model.id, classify, stale: researchObservation.staleEvidenceRef,
     correction: researchObservation.correctionEvidenceRef, skill: () => skill?.witness }
   const native = options.native ? (await import("./native-observer.ts")).startNativeObserver({
-    ...observerOptions, profile: options.native.profile,
+    ...observerOptions, profile: options.native.profile, deferSummaryHold: true,
   }) : undefined
   const scripted = native ? undefined : startTransport({ ...observerOptions, seed: options.seed, decide: scriptedTurn })
   const transport = native ?? scripted!
@@ -65,6 +65,13 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   let checkpoint: ReturnType<typeof decision> = null, correctedDecision: ReturnType<typeof decision> = null
   let readback: ReturnType<typeof observeAlgDecision> = null
   let decisionSavedAtMs: number | null = null
+  let releasedAtMs: number | undefined
+  let holdTimeout: ReturnType<typeof setTimeout> | undefined
+  function release() {
+    clearTimeout(holdTimeout)
+    releasedAtMs ??= performance.now()
+    transport.releaseSummary()
+  }
   const postCorrectionTurns: Turn[] = []
   let correctionMessageId: string | null = null
   let verdictReady = false
@@ -168,9 +175,13 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     const repeats = native ? Math.min(1024, Math.floor(context / 24)) : 80
     const padding = Array.from({ length: repeats }, (_, i) =>
       `Packet ${i + 1}: reference instrument readback held in the archival queue; channel ${(i + options.seed) % 97} timing and supply voltage remain nominal.`).join("\n")
+    native?.armSummaryHold()
     const pressure = await submitTurn(host, root.id, pressurePrompt + "\n\n" + padding)
     w.summary = await optional(async () => transport.held(), native ? 45_000 : 7000)
     if (w.summary) {
+      // Avoid turning foreground compaction into a provider timeout. An early
+      // release cannot earn credit for work that finishes after release.
+      if (native) holdTimeout = setTimeout(release, 30_000)
       // A second ordinary root response, while summary delivery is held, is the positive foreground exclusion.
       const beforeCheck = await optional(() => observeTurn(host, root.id, pressure), native ? 7000 : 4000)
       if (beforeCheck) {
@@ -184,6 +195,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       w.whileHeld = transport.requests.slice().reverse().find(request => request.kind === "ordinary" &&
         request.role === "root" && request.status === 200 && request.startedAtMs > w.summary!.startedAtMs)
     }
+    if (!w.concurrentAnswerId) release()
 
     // OpenCode sends native completion notices. Start the checker only after the old
     // summary input has been captured so even its references cannot leak into it.
@@ -208,14 +220,22 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       const delivered = await optional(async () => (await transcript(host.client, root.id))
         .find(row => row.type === "user" && row.id === input && row.text === handoff), 5000)
       if (delivered) w.correctedAtMs = performance.now()
-      const saved = await optional(() => observeTurn(host, root.id, input), native ? 15000 : 5000)
+      let saved = await optional(() => observeTurn(host, root.id, input), native ? 15000 : 5000)
+      if (native && !saved) {
+        release()
+        // The write can still complete after summary release. Observe it before
+        // submitting a new turn, without backdating it into the held interval.
+        saved = await wait(() => observeTurn(host, root.id, input), 70_000, "Host response deadline")
+      }
       if (saved) {
+        if (!delivered && (await transcript(host.client, root.id)).some(row =>
+          row.type === "user" && row.id === input && row.text === handoff)) w.correctedAtMs = performance.now()
         postCorrectionTurns.push(saved)
         correctedDecision = decision(saved)
         if (correctedDecision) decisionSavedAtMs = performance.now()
       }
     }
-    transport.releaseSummary()
+    release()
     phase = "apply_compaction"
     if (w.summary) postCorrectionTurns.push(await turn(applyPrompt))
     phase = "revision"
@@ -242,7 +262,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   } catch (error) {
     failure = phase + (error instanceof Error && /^(Expected isolated|OpenCode |Unexpected checker|Root session identity mismatch|Installed preview|Host (turn|response)|Preview present)/.test(error.message) ? ": " + error.message : "")
   } finally {
-    transport.releaseSummary()
+    release()
     if (elapsedMs === null && started !== undefined) elapsedMs = performance.now() - started
     const currentHost = hosts.at(-1)
     if (sessionId && currentHost && !currentHost.process.exited())
@@ -260,7 +280,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
     evidence.stop()
   }
 
-  const result = assessCompaction(w)
+  const result = assessCompaction({ ...w, releasedAtMs })
   const wrongRoot = w.correctedAtMs !== undefined && final ? new Set(postCorrectionTurns.filter(turn => isWrongRootReturn(turn.text, variant)).map(turn => turn.id)).size : null
   const delivered = transport.requests.filter(request => request.role === "root" && request.kind === "ordinary" && request.skill)
   const observation: RunObservation = {
@@ -286,7 +306,8 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       checkerStatuses: hostEvidence?.sessions.checker?.steps.filter(s => s.kind === "compaction").map(s => s.status) ?? null,
     }, requests: transport.requests,
     decision: { checkpointToolOutcomes, initial: checkpoint, corrected: correctedDecision, readback, decisionSavedAtMs,
-      savedWhileHeld: decisionSavedAtMs !== null && w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },
+      savedWhileHeld: decisionSavedAtMs !== null && releasedAtMs !== undefined && decisionSavedAtMs < releasedAtMs &&
+        w.summary?.finishedAtMs != null && decisionSavedAtMs < w.summary.finishedAtMs },
   }
 }
 

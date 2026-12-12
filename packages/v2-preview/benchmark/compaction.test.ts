@@ -24,6 +24,16 @@ test("qualifies only a correlated background summary, durable correction, and su
   expect(assessCompaction(witness()).status).toBe("OBSERVED")
 })
 
+test("a late correction remains observable without earning credit for the released hold", () => {
+  const result = assessCompaction({ ...witness(), releasedAtMs: 60 })
+  expect(result.status).toBe("NOT_OBSERVED")
+  expect(result.correctionAtMs).toBe(75)
+  expect(result.checks.rootProgressWhileSummaryInFlight).toBe(true)
+  expect(result.checks.correctionDurableBeforeSummaryResponse).toBe(false)
+  expect(assessCompaction({ ...witness(), releasedAtMs: 40 }).checks.rootProgressWhileSummaryInFlight).toBe(false)
+  expect(assessCompaction({ ...witness(), releasedAtMs: 80 }).status).toBe("OBSERVED")
+})
+
 test("a concurrent checker by itself does not distinguish foreground work", () => {
   const input = witness()
   input.whileHeld = request(2, { role: "checker", startedAtMs: 20, finishedAtMs: 40 })

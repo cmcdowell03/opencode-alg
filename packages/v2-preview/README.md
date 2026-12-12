@@ -1011,6 +1011,11 @@ a stale screen, an empty investigation action list or an answer digest
 mismatch cannot qualify. Earlier receipts lack these digests. A provider
 limit can interrupt a turn, so check the host's root and checker compaction
 statuses separately from the final answer and timing witness.
+The native observer arms its hold at the pressure turn. Earlier summaries
+pass through. If no concurrent answer is observed, the harness releases the
+summary immediately after that probe. A 30-second ceiling also releases a
+held native summary. Late corrections are checked against their own turn
+before queuing another prompt and receive no credit for the held interval.
 The default transport is scripted. Its purpose is to qualify the apparatus:
 the actual host, tool calls, correctly joined data, independent evidence,
 compaction ordering and retained decisions. Only an actual-model comparison

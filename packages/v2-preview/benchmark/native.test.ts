@@ -43,9 +43,9 @@ test("stdin OAuth import keeps only the active OpenAI row and required fields", 
   expect(() => parseNativeAuthImport(JSON.stringify([row]), 100_000)).toThrow("too close to expiry")
 })
 
-async function fixture(profile?: "research-long-v1") {
+async function fixture(profile?: "research-long-v1", deferSummaryHold = false) {
   const observer = startNativeObserver({
-    profile,
+    profile, deferSummaryHold,
     id: model.id, classify: messages => ({
       phase: messages.some(message => String(message.content).includes("revise")) ? "revision" : null, role: "other",
     }), stale: "stale-evidence", correction: "corrected-evidence", skill: () => "skill payload",
@@ -114,6 +114,23 @@ test("long research counts the bound checker's own summary without using it as t
     expect(f.observer.usage()).toBe(65)
     await expect(f.request("compaction", "stale-evidence", "unknown").admission).rejects.toThrow()
     expect(f.observer.failure()).toBe("NATIVE_UNBOUND_SESSION")
+  } finally { await f.stop() }
+})
+
+test("early root compaction cannot block the checkpoint before the pressure test starts", async () => {
+  const f = await fixture("research-long-v1", true)
+  try {
+    const early = f.request("compaction", "stale-evidence")
+    await early.admission
+    await f.response(early.input, "pre-checkpoint summary")
+    expect(f.observer.held()).toBeUndefined()
+    f.observer.armSummaryHold()
+    const pressure = f.request("compaction", "stale-evidence")
+    await admissionReady(() => f.observer.held())
+    expect(f.observer.held()?.id).toBe(2)
+    f.observer.releaseSummary()
+    await pressure.admission
+    await f.response(pressure.input, "pressure summary")
   } finally { await f.stop() }
 })
 

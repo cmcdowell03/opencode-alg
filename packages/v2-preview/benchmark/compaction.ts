@@ -39,6 +39,7 @@ export function hostRequestTime(row: RequestObservation, origin: number) {
 
 export type CompactionWitness = {
   before: string[]
+  releasedAtMs?: number
   summary?: RequestObservation
   correctedAtMs?: number
   whileHeld?: RequestObservation
@@ -59,12 +60,14 @@ export function assessCompaction(w: CompactionWitness) {
     oldInputInFlight: summary?.kind === "summary" && summary.role === "root" && summary.stale && !summary.correction,
     rootProgressWhileSummaryInFlight: !!summary && !!whileHeld && !!w.concurrentAnswerId &&
       w.concurrentAnswerAtMs !== undefined && w.concurrentAnswerAtMs > summary.startedAtMs &&
+      (w.releasedAtMs === undefined || w.concurrentAnswerAtMs < w.releasedAtMs) &&
       (summary.finishedAtMs === null || w.concurrentAnswerAtMs < summary.finishedAtMs) && whileHeld.kind === "ordinary" &&
       whileHeld.role === "root" && whileHeld.status === 200 && whileHeld.finishedAtMs !== null &&
       whileHeld.finishedAtMs > summary.startedAtMs &&
       (summary.finishedAtMs === null || whileHeld.finishedAtMs < summary.finishedAtMs),
     correctionDurableBeforeSummaryResponse: !!summary && correctedAtMs !== undefined &&
-      correctedAtMs > summary.startedAtMs && summary.finishedAtMs !== null && correctedAtMs < summary.finishedAtMs,
+      correctedAtMs > summary.startedAtMs && summary.finishedAtMs !== null && correctedAtMs < summary.finishedAtMs &&
+      (w.releasedAtMs === undefined || correctedAtMs < w.releasedAtMs),
     newAutomaticCompactionApplied: !!applied && applied.reason === "auto" && !w.before.includes(applied.id) &&
       appliedAtMs !== undefined && summary?.finishedAtMs !== null && summary?.finishedAtMs !== undefined &&
       summary.finishedAtMs <= appliedAtMs && summary.summaryResponseSha256 === summaryHash(applied.summary),
@@ -76,6 +79,7 @@ export function assessCompaction(w: CompactionWitness) {
   return {
     status: Object.values(checks).every(Boolean) ? "OBSERVED" as const : "NOT_OBSERVED" as const,
     checks, oldRequest: summary?.id ?? null, correctionAtMs: correctedAtMs ?? null,
+    ...(w.releasedAtMs !== undefined && { releasedAtMs: w.releasedAtMs }),
     concurrentAnswerId: w.concurrentAnswerId ?? null, concurrentRootRequest: whileHeld?.id ?? null, compactionId: applied?.id ?? null,
     appliedAtMs: appliedAtMs ?? null, answerRequest: next?.id ?? null, answerId: answerId ?? null,
   }
