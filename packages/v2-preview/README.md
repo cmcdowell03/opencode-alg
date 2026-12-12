@@ -5,6 +5,12 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
+For the next proposed iteration, see the [benchmark protocol](benchmark/generalization-protocol.md),
+[learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
+The measured [preview.26 results](evidence/context-preview26.md) cover paired
+checks. Graph-loop method learning and the native paired checker still
+require separate configurations.
+
 ## Build a portable plugin
 
 Use Bun 1.3.14 and npm. From the repository root, install the locked development
