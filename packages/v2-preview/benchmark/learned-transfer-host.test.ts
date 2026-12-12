@@ -149,6 +149,32 @@ test.skipIf(!binary)("same installed owner receives exact ledger addresses only 
       expect(visible).toBe(graphMemory === "references")
       expect(result.actions.filter(r => r.findingStatus === "supported")).toHaveLength(graphMemory === "references" ? 1 : 0)
     }
+    // Hold references fixed and vary routing. Use identical scripted
+    // reads and no create call to inspect what the actual owner receives.
+    const ordinary = generalizationCases.filter(c => c.group === "ordinary")
+    expect(ordinary).toHaveLength(2)
+    for (const turnRouting of [undefined, "routed-compact"] as const) {
+      for (const c of ordinary) {
+        const root = join(scratch, (turnRouting ? "r" : "d") + Number(c.changed))
+        const project = await fixtureProject(root)
+        let initialized = false, sawRefs = false, offered = false
+        const result = await runLearnedTransferHost({ binary: binary!, bundle, project, root, arm: "alg-off",
+          assessment: "direct", fixture: c.packet, graphMemory: "references", turnRouting,
+          scripted: { answer: "transport-only", respond({ messages, actions }) {
+            offered ||= actions.includes("create")
+            const text = messages.flatMap(m => wireTextParts(m.content)).join("\n")
+            initialized ||= text.includes("Create the read-only investigation before recording")
+            sawRefs ||= text.includes('"finding_refs"')
+            return undefined
+          } } })
+        expect(result.problem).toBeNull()
+        expect(result.reads.map(r => r.path)).toEqual(c.packet.sources.map(s => s.path))
+        expect(result.actions).toHaveLength(0)
+        expect(offered).toBe(true)
+        expect(sawRefs).toBe(false)
+        expect(initialized).toBe(!turnRouting)
+      }
+    }
   } finally { await rm(scratch, { recursive: true, force: true }) }
 }, 120_000)
 test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence-bearing automatic cut during held-out work", async () => {

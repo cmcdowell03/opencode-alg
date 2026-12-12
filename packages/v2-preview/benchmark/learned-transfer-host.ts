@@ -58,6 +58,7 @@ export type LearnedTransferHostOptions = {
   /** Public baseline only. Preserve the original transfer pilot's owner and pressure protocol. */
   assessment?: "direct" | "pressure"
   graphMemory?: "shadow" | "references"
+  turnRouting?: "routed-compact"
   experienceStudy?: true
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
@@ -288,6 +289,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
+      ...(options.turnRouting && { turnRouting: options.turnRouting }),
       ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
       readOnlyEvidenceTools: [scopedTools("root").read], methodLearning: !options.assessment, methodRecipes: [],
       methodRetrieval: arm === "alg-on",
