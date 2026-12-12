@@ -47,6 +47,8 @@ export const reportDecisionSchema = z.strictObject({
 }).refine(decision => decision.disposition !== "resolved" || decision.missingEvidence.length === 0)
 
 const decisionSourcesSchema = z.strictObject({
+  review: z.strictObject({ proof: z.string().regex(/^[a-f0-9]{64}$/), sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
+    disposition: z.enum(["revise", "reject", "unresolved"]), kind: z.enum(["relay", "challenge"]) }).optional(),
   sources: z.array(z.strictObject({
     id: z.string().regex(/^[a-f0-9]{64}$/),
     reference: z.string().min(1).max(1024),
@@ -468,7 +470,7 @@ export function createV2InvestigationBridge(options: V2InvestigationOptions) {
         if (readOnly) {
           // A source-free update is a question. Clear any binding inherited from the previous revision.
           delete checkpointScope.v2_decision_sources
-          if (sources && (sources.sources.length || sources.calculationProof)) checkpointScope.v2_decision_sources = sources
+          if (sources && (sources.sources.length || sources.calculationProof || sources.review)) checkpointScope.v2_decision_sources = sources
         }
         // The checkpoint head is the sole publication point for the decision and its approval.
         await store.updateCheckpoint({

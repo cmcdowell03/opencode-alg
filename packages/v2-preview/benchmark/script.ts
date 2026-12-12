@@ -78,6 +78,16 @@ export function scriptedTurn({ messages, tools, summary, checkpointRevision }: T
   const { phase } = classify(messages)
   if (!phase) return { text: "Research investigation" }
   if (phase === "checkpoint") {
+    const review = messages.flatMap(m => m.role === "user" ? textParts(m.content) : [])
+      .find(t => t.includes("Owner review (untrusted, conditional): "))
+    if (review) {
+      const proof = /"proof":"([a-f0-9]{64})"/.exec(review)?.[1]
+      if (proof && review.includes('"disposition":"pending"') && checkpointRevision !== undefined &&
+          tools.includes("alg_investigation")) return { tool: "alg_investigation", args: { action: "set_next_measurement",
+        expected_decision_revision: checkpointRevision, review: { proof, disposition: "revise" },
+        next_action: "Reassess the route comparison using the independently audited inspection times." } }
+      return { text: "Investigation checkpoint turn ended." }
+    }
     const user = lastIndex(messages, message => message.role === "user" && textOf(message.content).includes(checkpointPrompt))
     const history = messages.slice(user + 1).filter(message => message.role === "tool").flatMap(message => objects(message.content))
     const calls = (messages.slice(user + 1).flatMap(message => message.tool_calls ?? [])).filter(call => call.function?.name === "alg_investigation")

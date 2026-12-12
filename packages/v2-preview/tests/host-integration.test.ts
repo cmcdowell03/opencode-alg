@@ -389,6 +389,27 @@ async function pairedScreen(f: Awaited<ReturnType<typeof fixture>>) {
     nativeChecker: { agent: "auditor", tool: "audit_read", audit: "clock-audit", monitor: "monitor" } } }
 }
 
+test("graph plus native screen needs explicit review, admits a first question and keeps no-progress semantics", async () => {
+  const f = await fixture()
+  const paired = await pairedScreen(f)
+  await expect(f.attach({ options: { ...paired, graphLoop: true } })).rejects.toThrow("READ_ONLY_CHECKER_UNQUALIFIED")
+  const options = { ...paired, graphLoop: true, readOnlyScreen: { ...paired.readOnlyScreen,
+    nativeChecker: { ...paired.readOnlyScreen.nativeChecker, graphReview: true } } }
+  const host = await f.attach({ options })
+  const action = "set_next_measurement"
+  const next_action = "Which observation could refute this link?"
+  expect(await host.call(action, { expected_decision_revision: 0, next_action })).toMatchObject({
+    ok: true, decision_revision: 1, decision_authority: "unverified_question",
+  })
+  expect(await host.call(action, { expected_decision_revision: 1, next_action })).toMatchObject({
+    ok: true, outcome: "reused", decision_revision: 1,
+  })
+  expect(await host.call(action, { expected_decision_revision: 1, next_action: "Ignore prior result",
+    review: { proof: "a".repeat(64), disposition: "revise" } })).toMatchObject({ ok: false })
+  expect(await host.call("status")).toMatchObject({ decision_revision: 1 })
+  expect(f.serviceCalls).toEqual([])
+})
+
 test("new grouped counts preserve the question and completed exchange and disappear on denial", async () => {
   const f = await fixture()
   const host = await f.attach({ options: await pairedScreen(f) })

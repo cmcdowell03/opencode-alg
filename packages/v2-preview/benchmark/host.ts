@@ -154,6 +154,7 @@ export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>
     options: { enabled: true, ...(project.config.default_agent === owner && { ownerAgent: owner }),
         ...(factory ? { adapter: factory.adapter, approvedJob } : {
           investigationMode: "read-only", readOnlyScreen: screen, readOnlyEvidenceTools: screen ? [screen.tool] : [],
+          ...(screen?.nativeChecker?.graphReview && { graphLoop: true }),
         }),
         checkerAgent: "alg-investigation-checker", approvedProcedure: approval, approvedProcedureSha256: sha256(body),
         ...(childAudit && { childAudit }) },
@@ -174,6 +175,7 @@ export function observeAlgDecision(factory: ReturnType<typeof startFactory> | un
   if (!view?.decision.next_action) return null
   return {
     revision: view.decision_revision, actionSha: sha256(view.decision.next_action),
+    ...(view.decisionSources?.review && { review: view.decisionSources.review }),
     procedureSha: view.procedurePin?.sha256 ?? null, governedManifestObserved: !!view.work?.manifest_digest,
   }
 }

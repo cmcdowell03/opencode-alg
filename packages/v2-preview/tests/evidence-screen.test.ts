@@ -51,7 +51,7 @@ const nativePolicy = evidenceScreenSchema.parse({ ...researchScreen, nativeCheck
   agent: checkerName, tool: "audit_lookup_pages", audit: "clock-audit", monitor: "monitor",
 } })
 
-function nativeFixture() {
+function nativeFixture(integrated = false) {
   const { history, turn, relay } = fixture()
   const directory = process.cwd()
   const session = { id: "parent", agent: owner, projectID: "project", location: { directory } }
@@ -66,13 +66,15 @@ function nativeFixture() {
     return { ...m, id: "lookup" + i, time: { created, completed: created + 4 },
       content: m.content.map(p => ({ ...p, id: "audit" + i, time: { created, ran: created + 1, completed: created + 3 } })) }
   })
-  const answer = { ...turn.rows.at(-1), time: { created: 80, completed: 88 } }
+  const final = turn.rows.at(-1)
+  if (final?.type !== "assistant") throw new Error("invalid answer")
+  const answer = { ...final, time: { created: 80, completed: 88 } }
   const childRows = [prompt, ...source, answer, { type: "idle", id: "idle", time: { created: 90 }, outcome: "succeeded" }]
   const notice = { id: "notice", type: "synthetic", time: { created: 91 }, text: "Untrusted body",
     metadata: { agent: checkerName, childID: child.id, source: "subagent", state: "completed" } }
   const saved = { type: "assistant", agent: owner, content: [{ type: "tool", name: "alg_investigation", id: "first",
-    time: { completed: 10 }, state: { status: "completed", input: { action: "set_next_measurement" },
-      content: [{ type: "text", text: JSON.stringify({ ok: true, runtimeSha256: runtime, decision_revision: 1 }) }] } }] }
+    time: { completed: 10 }, state: { status: "completed", input: { action: "set_next_measurement", expected_decision_revision: 0 },
+      content: [{ type: "text", text: JSON.stringify({ ok: true, outcome: "recorded", runtimeSha256: runtime, decision_revision: 1 }) }] } }] }
   const base = history.map(m => m.type !== "assistant" ? m : { ...m,
     content: m.content.map(p => ({ ...p, time: { completed: 5 } })) })
   const original = [...base, saved, notice] as unknown as DeliveryHistory
@@ -85,10 +87,50 @@ function nativeFixture() {
     permission: { async assert() {} },
     agent: { async get() { return { location: { directory }, data: { mode: "subagent", id: checkerName, permissions } } } },
   } as unknown as Parameters<typeof nativeScreenRelay>[0]
+  const policy = integrated ? { ...nativePolicy, nativeChecker: { ...nativePolicy.nativeChecker!, graphReview: true as const } } : nativePolicy
   const read = (context = original, revision = 1, locator?: Parameters<typeof nativeScreenRelay>[6]) =>
-    nativeScreenRelay(ctx, session as Parameters<typeof nativeScreenRelay>[1], nativePolicy, context, revision, runtime, locator)
-  return { read, child, childRows, permissions, original, notice, saved, turn }
+    nativeScreenRelay(ctx, session as Parameters<typeof nativeScreenRelay>[1], policy, context, revision, runtime, locator)
+  return { read, child, childRows, permissions, original, notice, saved, turn, answer, policy }
 }
+
+test("graph review binds an owner response to one verified challenge, never an intervening revision", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "integrated-"))
+  try {
+    const f = nativeFixture(true)
+    const answer = f.answer.content.find(p => p.type === "text")!
+    const sources = JSON.parse(answer.text).sources
+    const citation = (await f.read())!
+    expect(citation.challenge).toBeUndefined()
+    const challenge = { rationale: "The corrected time changes the ordering.", evidence: ["foreign"] }
+    answer.text = JSON.stringify({ sources, challenge })
+    await expect(f.read()).rejects.toThrow()
+    challenge.evidence = [sources[0].evidenceRef]
+    answer.text = JSON.stringify({ sources, challenge })
+    const native = (await f.read())!
+    expect(native.proof).not.toBe(citation.proof)
+    const open = (revision: number, review?: object) => screenJournal({ directory, runId: "graph-test" }, f.policy,
+      owner, ["same"], { decision_revision: revision, procedurePin: { sha256: "approval" },
+        decision: { next_action: "check" }, decisionSources: { sources: [], review } } as unknown as V2InvestigationView)
+    const pending = open(1)
+    await pending.save(f.original, native)
+    const cut = [{ type: "compaction", id: "cut", status: "completed" }] as unknown as DeliveryHistory
+    const restored = await f.read(cut, 1, await open(1).locatorAfterCut(cut))
+    expect(await open(1).project(cut, restored)).toContain('"applied":6')
+    await expect(pending.resolution(f.original, native, { proof: citation.proof, disposition: "revise" })).rejects.toThrow()
+    const linked = await pending.resolution(f.original, native, { proof: native.proof, disposition: "revise" })
+    expect(linked.kind).toBe("challenge")
+    const unrelated = open(2)
+    await unrelated.save(f.original, native)
+    expect(await unrelated.project(f.original, native)).toBeUndefined()
+    expect(await unrelated.locatorAfterCut(cut)).toBeUndefined()
+    const correct = open(2, linked)
+    await correct.save(f.original, native)
+    expect(await correct.project(f.original, native)).toContain('"applied":6')
+    expect(await unrelated.project(f.original, native)).toBeUndefined()
+    f.saved.content[0]!.state.input.expected_decision_revision = 1
+    await expect(f.read()).rejects.toThrow()
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 
 test("a single native completion reconstructs both sources from actual reads and rejects crossed transcripts", async () => {
   const f = nativeFixture()
