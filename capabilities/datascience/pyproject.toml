@@ -2,7 +2,7 @@
 name = "opencode-alg-data-science"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
-dependencies = ["duckdb==1.4.0", "pyarrow==21.0.0"]
+dependencies = ["duckdb==1.4.0", "pyarrow==23.0.1"]
 
 [tool.uv]
 package = false

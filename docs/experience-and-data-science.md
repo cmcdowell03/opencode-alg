@@ -64,7 +64,7 @@ uv sync --frozen --no-dev --project capabilities/datascience
 bun run data-science -- 'D:/alg-environments/datascience/Scripts/python.exe' 'D:/my-project' 'D:/requests/profile.json'
 ```
 
-Runtime is exactly DuckDB 1.4.0 and PyArrow 21.0.0. The CLI never installs dependencies. A dedicated subprocess, stripped of ambient database/cloud credentials, has a 30-second deadline. The parent reports generic rejected-operation diagnostics so Arrow errors cannot leak source values. This local entrypoint is not a managed MCP installation. Optional receipt-owned enable/disable/doctor/uninstall is available via `bun run datascience -- <command> --project <absolute-project> [--python <absolute-prepared-python>]`. Enable never writes `mcp.*` and never starts a server.
+Runtime is exactly DuckDB 1.4.0 and PyArrow 23.0.1. The CLI never installs dependencies. A dedicated subprocess, stripped of ambient database/cloud credentials, has a 30-second deadline. The parent reports generic rejected-operation diagnostics so Arrow errors cannot leak source values. This local entrypoint is not a managed MCP installation. Optional receipt-owned enable/disable/doctor/uninstall is available via `bun run datascience -- <command> --project <absolute-project> [--python <absolute-prepared-python>]`. Enable never writes `mcp.*` and never starts a server.
 
 Preview/profile/validate request:
 
