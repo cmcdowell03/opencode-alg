@@ -1005,6 +1005,47 @@ uses the same citation validation for two independent sources and reconstructs
 their rows from the checker's own completed calls. Both arms receive those
 rows only after validation. A bare reference in prose cannot satisfy the gate.
 
+### Deliver a paired check on the native wake
+
+Preview.25 can use the notification that OpenCode already sends to a parent
+when a checker finishes. For an approved paired screen with the graph loop
+off, add a `nativeChecker` object inside `readOnlyScreen` like this one.
+
+```json
+{
+  "agent": "research-checker",
+  "tool": "audit_lookup_pages",
+  "audit": "clock-audit",
+  "monitor": "monitor"
+}
+```
+
+Enable this only for two complete sources whose **rows may be shared with
+the owner**. Keep the native lookup tool exclusive to the checker. Its
+subagent role needs explicit grants for that action and `tool.use`. The
+owner still needs the configured read-only screen tool. The sources use
+the page contract above and the checker returns both citations in one
+`sources` array. The notification text supplies no evidence.
+
+After completing the owner reads and recording a next step, create one
+child of that owner. Set `metadata.algScreen` on the child to an object
+with `checkpoint` (the successful write's tool call ID), `revision` (its
+`decision_revision`) and `baseRefs` (the owner's complete source references).
+The [research driver](benchmark/driver.ts) shows the call. Allow the host
+to wake the parent and wait for that turn to finish. Do not submit a
+second correction prompt. Without this option the explicit relay remains
+available.
+
+ALG checks parent, project, role, timing, grants, prior checkpoint, pages
+and citations. It attaches the configured correction header and evidence
+to the request at the notice. Only the owner can record a revised decision.
+The screen journal keeps counts, digests and a child locator. After a cut
+it reopens the original child under current permissions and matches the
+evidence digest before restoring the data. It omits the original instruction
+on recovery. A missing child or a second, failed or inconsistent notice
+cannot supply a verified correction. This mode handles one checker per
+active evidence window. It does not merge competing investigations.
+
 ### Isolated retention check
 
 ```sh
@@ -1070,6 +1111,12 @@ groups root request IDs by first checkpoint, intervening work and visible
 correction. The intervening requests count toward the total.
 `checkpointToolOutcomes` and `correctedToolOutcomes` track calls on the
 two requested turns. The independent readback still checks what persisted.
+The [preview.25 handoff comparison](evidence/native-handoff-preview25.md)
+uses the native wake for ALG and the explicit relay for stock Build.
+The grader reconstructs the handoff separately from the checker transcript
+and compares it to the evidence on the actual checkpoint requests. Check
+`handoff.handoffVerified` on the ALG arm alongside the answer, grouped
+counts, checker coverage and decision readback.
 
 Preview.22 matches the digest of the exact count block on the answer-producing
 request against an independent calculation. Missing or duplicate blocks,
