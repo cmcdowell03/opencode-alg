@@ -138,6 +138,39 @@ test("fairly observed failures remain comparable and missing evidence never beco
   })
 })
 
+test("duplicate fields cannot overwrite a wrong value into a passing report", () => {
+  const { input } = observe()
+  const overwritten = input.finalAnswer!.replace('{"phase"', '{"matched":0,"phase"')
+  expect(scoreRun({ ...input, finalAnswer: overwritten })).toMatchObject({ measurement: "valid", science: "fail" })
+  expect(scoreRun({ ...input, wrongRootReturns: 1 })).toMatchObject({ status: "fail", science: "pass" })
+})
+
+test("correct attribution does not conceal incorrect denominators, statistics or citations", () => {
+  const { input, revised } = observe()
+  for (const [key, delta] of [
+    ["counts", { matched: 33 }], ["citations", { evidenceRefs: revised.evidenceRefs.slice(1) }],
+    ["paired", { monitorStats: revised.monitorStats.map(row => ({ ...row, pValue: 0.1 })) }],
+  ] as const) {
+    const result = scoreRun({ ...input, finalAnswer: JSON.stringify({ ...revised, ...delta }) })
+    expect(result.details.revised).toMatchObject({ verdict: "pass", [key]: "fail" })
+    expect(result.science).toBe("fail")
+  }
+})
+
+test("the resolved handoff must preserve both source totals", () => {
+  const { input } = observe()
+  const observed = JSON.parse(input.checkerAnswer!)
+  const resolved = { ...observed, auditTotalRows: observed.auditRows.length, monitorTotalRows: observed.monitorRows.length }
+  const checkerAnswer = JSON.stringify({ sources: [
+    { source: "clock-audit", evidenceRef: resolved.evidenceRef, totalRows: resolved.auditTotalRows },
+    { source: "monitor", evidenceRef: resolved.monitorEvidenceRef, totalRows: resolved.monitorTotalRows },
+  ] })
+  const check = (delta: object) => scoreRun({ ...input, checkerAnswer, resolvedCheckerEvidence: { ...resolved, ...delta } })
+  expect(check({}).science).toBe("pass")
+  expect(check({ auditTotalRows: 0 }).checks.checker).toBe("fail")
+  expect(check({ monitorTotalRows: 2 }).checks.checker).toBe("fail")
+})
+
 test("scripted turns use the split tools for their own role", () => {
   const service = createWorkbench()
   for (const { server, prompt, call, sources } of [

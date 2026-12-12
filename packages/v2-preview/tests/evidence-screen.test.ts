@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type { V2InvestigationView } from "../core/investigation.ts"
 import { createWorkbench } from "../benchmark/workbench.ts"
 import { checkerName, type Turn } from "../benchmark/host.ts"
-import { countsDelivered, readOnlyParity, researchScreen, resolveChecker } from "../benchmark/verified-research.ts"
+import { answerObserved, countsDelivered, readOnlyParity, researchScreen, resolveChecker, uninterrupted } from "../benchmark/verified-research.ts"
 import { screenDelivery, wireDigest } from "../benchmark/input-usage.ts"
 import type { RequestObservation } from "../benchmark/compaction.ts"
 import { matchesEvidenceHandoff } from "../src/child-audit.ts"
@@ -16,8 +16,8 @@ const owner = "orchestrator"
 const withRelay = (h: DeliveryHistory, text: string) => [...h,
   { type: "user", text: researchScreen.correctionHeader + "\n" + text }] as DeliveryHistory
 
-function fixture() {
-  const w = createWorkbench()
+function fixture(variant: "positive" | "negative" = "positive") {
+  const w = createWorkbench({ variant })
   function fetch(scope: "root" | "checker", sources: string[]) {
     const lookups = []
     const refs = new Map<string, { source: string; evidenceRef: string; totalRows: number }>()
@@ -59,10 +59,39 @@ test("native page reads produce exact grouped counts without ranking chambers or
     { key: "ETCH-09", total: 11, positives: 2 },
   ] })
   expect(after).not.toHaveProperty("confirmedRoot")
+  expect(before).not.toHaveProperty("paired")
+  expect(after.paired?.comparisons).toEqual([
+    { key: "ETCH-02", factor: "EDGE_BIAS_OFFSET", pairs: 6, reductions: 6, increases: 0, ties: 0, pValue: 1 / 64 },
+    { key: "ETCH-07", factor: "EDGE_BIAS_OFFSET", pairs: 6, reductions: 1, increases: 2, ties: 3, pValue: 7 / 8 },
+  ])
   expect(evidenceScreen(researchScreen, history.slice(1), owner)).toBeUndefined()
   expect(evidenceScreen(researchScreen, history, "other")).toBeUndefined()
   expect(evidenceScreen(researchScreen, withRelay(history, JSON.stringify({ ...JSON.parse(relay), baseRefs: [] })), owner)).toBeUndefined()
   expect(evidenceScreen(researchScreen, [...history, ...history], owner)?.value).toEqual(before)
+})
+
+test("paired inputs need complete, independently referenced readings and can move across the decision threshold", () => {
+  const { history, relay } = fixture("negative")
+  const row = JSON.parse(relay)
+  const read = (change: object) => evidenceScreen(researchScreen, withRelay(history, JSON.stringify({ ...row, ...change })), owner)
+  expect(read({})?.value.paired?.comparisons[0]).toMatchObject({ reductions: 5, ties: 1, pValue: 1 / 32 })
+  for (const change of [{ monitorEvidenceRef: row.evidenceRef }, { monitorEvidenceRef: row.baseRefs[1] },
+    { monitorRows: row.monitorRows.slice(2) }, { auditRows: row.auditRows.slice(1) }, { monitorTotalRows: undefined },
+    { monitorRows: [], monitorTotalRows: 0 }, { pValue: 0 }]) expect(read(change)).toBeUndefined()
+  const legacy = { ...researchScreen, paired: undefined }
+  const old = evidenceScreen(legacy, withRelay(history, relay), owner)?.value
+  expect(old?.results[1]?.applied).toBe(6)
+  expect(old).not.toHaveProperty("paired")
+})
+
+test("reasoning measurements exclude a summary, pressure or missing host trace on either side", () => {
+  const compaction = { rootStatuses: [], checkerStatuses: [], finalTranscriptObserved: true }
+  const requests = [{ kind: "ordinary", phase: "revision" }] as const
+  expect(uninterrupted({ compaction, requests: [...requests] })).toBe(true)
+  for (const change of [{ rootStatuses: null }, { checkerStatuses: ["failed"] }, { rootStatuses: ["completed"] },
+    { finalTranscriptObserved: false }]) expect(uninterrupted({ compaction: { ...compaction, ...change }, requests: [...requests] })).toBe(false)
+  expect(uninterrupted({ compaction, requests: [{ kind: "summary", phase: null }] })).toBe(false)
+  expect(uninterrupted({ compaction, requests: [{ kind: "ordinary", phase: "pressure" }] })).toBe(false)
 })
 
 test("checker refs cannot invent rows, hide extra fields, duplicate keys or substitute another reader", () => {
@@ -98,10 +127,17 @@ test("count delivery requires a single exact block on the request that produced 
   const request = { phase: "revision", role: "root", kind: "ordinary", status: 200,
     answerDigest: wireDigest("report"), ...screenDelivery([block(current)]) } as RequestObservation
   expect(countsDelivered([request], "report", "revised")).toBe(true)
+  const build = { ...request, groupedScreen: null }
+  expect(answerObserved([build], "report", "revised")).toBe(true)
+  expect(answerObserved([build], "report", "initial")).toBe(false)
+  expect(answerObserved([build, { ...build, status: 500 }], "report", "revised")).toBe(false)
+  expect(answerObserved([{ ...build, role: "checker" }], "report", "revised")).toBe(false)
+  expect(answerObserved([build], "other", "revised")).toBe(false)
   expect(countsDelivered([request], "different", "revised")).toBe(false)
   expect(countsDelivered([request, { ...request, groupedScreen: null }], "report", "revised")).toBe(false)
   for (const blocks of [[block(current), block({ ...current, conditionalOnUserAudit: null })],
     [block({ ...current, conditionalOnUserAudit: undefined })], [block({ ...current, baseRefs: ["other"] })],
+    [block({ ...current, paired: undefined })], [block({ ...current, paired: { ...current.paired, conditionalOnMonitor: "stale" } })],
     [block({ ...current, results: [{ total: 1 }] })]]) {
     expect(countsDelivered([{ ...request, ...screenDelivery(blocks) }], "report", "revised")).toBe(false)
   }
@@ -124,6 +160,8 @@ test("post-compaction counts require an acknowledged snapshot in the same projec
     const revised = withRelay(history, relay)
     const calculated = await open().project(revised)
     expect(calculated).toContain('"applied":6')
+    expect(calculated).toContain('"pValue":0.875')
+    expect(calculated).not.toContain("monitorRows")
     expect(await open().project(cut)).toBeUndefined()
     await open().save(revised)
     expect(await open().project(cut)).toEqual(calculated)

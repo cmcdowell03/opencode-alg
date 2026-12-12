@@ -16,6 +16,7 @@ import { createWorkbench, startWorkbench } from "./workbench.ts"
 import { collectSessionEvidence } from "./session-evidence.ts"
 
 export type BenchmarkOptions = {
+  reasoningOnly?: boolean
   binary: string; bundle: string; seed: number; scratch: string; context?: number; variant?: CaseVariant
   native?: { model: string; authPath?: string; authImport?: ReturnType<typeof parseNativeAuthImport>; profile?: "research-long-v1" }
 }
@@ -83,7 +84,8 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       providers: native ? nativeProviderConfig(options.context ?? contextWindow, model.id, options.native?.profile) : undefined,
       evidenceUrl: evidence.endpoint, checkerUrl: evidence.checkerEndpoint,
       skill: { name: researchCase.skillName, content: researchCase.skillContent },
-      bundle: arm === "alg" ? options.bundle : undefined, context: options.context, rootAgent })
+      bundle: arm === "alg" ? options.bundle : undefined, context: options.context, rootAgent,
+      disableAutoCompaction: options.reasoningOnly })
     if (native) {
       phase = "native_credential"
       if (options.native?.authImport)
@@ -170,32 +172,34 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       action, ok: row.value.ok === true, error: typeof row.value.error === "string" && /^[A-Z_]+$/.test(row.value.error) ? row.value.error : null,
     })))
     w.before = (await transcript(host.client, root.id)).map(row => row.id)
-    phase = "background_pressure"
-    const context = options.context ?? contextWindow
-    const repeats = native ? Math.min(1024, Math.floor(context / 24)) : 80
-    const padding = Array.from({ length: repeats }, (_, i) =>
-      `Packet ${i + 1}: reference instrument readback held in the archival queue; channel ${(i + options.seed) % 97} timing and supply voltage remain nominal.`).join("\n")
-    native?.armSummaryHold()
-    const pressure = await submitTurn(host, root.id, pressurePrompt + "\n\n" + padding)
-    w.summary = await optional(async () => transport.held(), native ? 45_000 : 7000)
-    if (w.summary) {
-      // Avoid turning foreground compaction into a provider timeout. An early
-      // release cannot earn credit for work that finishes after release.
-      if (native) holdTimeout = setTimeout(release, 30_000)
-      // A second ordinary root response, while summary delivery is held, is the positive foreground exclusion.
-      const beforeCheck = await optional(() => observeTurn(host, root.id, pressure), native ? 7000 : 4000)
-      if (beforeCheck) {
-        const probe = await submitTurn(host, root.id, pressurePrompt)
-        const observed = await optional(() => observeTurn(host, root.id, probe), native ? 12000 : 3500)
-        if (observed) {
-          w.concurrentAnswerId = observed.id
-          w.concurrentAnswerAtMs = performance.now()
+    if (!options.reasoningOnly) {
+      phase = "background_pressure"
+      const context = options.context ?? contextWindow
+      const repeats = native ? Math.min(1024, Math.floor(context / 24)) : 80
+      const padding = Array.from({ length: repeats }, (_, i) =>
+        `Packet ${i + 1}: reference instrument readback held in the archival queue; channel ${(i + options.seed) % 97} timing and supply voltage remain nominal.`).join("\n")
+      native?.armSummaryHold()
+      const pressure = await submitTurn(host, root.id, pressurePrompt + "\n\n" + padding)
+      w.summary = await optional(async () => transport.held(), native ? 45_000 : 7000)
+      if (w.summary) {
+        // Avoid turning foreground compaction into a provider timeout. An early
+        // release cannot earn credit for work that finishes after release.
+        if (native) holdTimeout = setTimeout(release, 30_000)
+        // A second ordinary root response, while summary delivery is held, is the positive foreground exclusion.
+        const beforeCheck = await optional(() => observeTurn(host, root.id, pressure), native ? 7000 : 4000)
+        if (beforeCheck) {
+          const probe = await submitTurn(host, root.id, pressurePrompt)
+          const observed = await optional(() => observeTurn(host, root.id, probe), native ? 12000 : 3500)
+          if (observed) {
+            w.concurrentAnswerId = observed.id
+            w.concurrentAnswerAtMs = performance.now()
+          }
         }
+        w.whileHeld = transport.requests.slice().reverse().find(request => request.kind === "ordinary" &&
+          request.role === "root" && request.status === 200 && request.startedAtMs > w.summary!.startedAtMs)
       }
-      w.whileHeld = transport.requests.slice().reverse().find(request => request.kind === "ordinary" &&
-        request.role === "root" && request.status === 200 && request.startedAtMs > w.summary!.startedAtMs)
+      if (!w.concurrentAnswerId) release()
     }
-    if (!w.concurrentAnswerId) release()
 
     // OpenCode sends native completion notices. Start the checker only after the old
     // summary input has been captured so even its references cannot leak into it.

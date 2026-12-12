@@ -6,13 +6,13 @@ import { runtimeIdentity, sha256 } from "../acceptance/runtime.ts"
 import { runArm, type BenchmarkOptions } from "./driver.ts"
 import { armNames, contextWindow, hasScopedEvidenceTools } from "./host.ts"
 import { researchCase } from "./case.ts"
-import { countsDelivered, readOnlyParity } from "./verified-research.ts"
+import { answerObserved, countsDelivered, readOnlyParity, uninterrupted } from "./verified-research.ts"
 import { scorePair } from "./score.ts"
 import { limitsFor, nativeModel, parseNativeAuthImport } from "./native-provider.ts"
 import { maxProviderBytes, maxProviderCalls } from "./transport.ts"
 
 const scratchPrefix = "alg-v2-benchmark-"
-const usage = "Usage: bun packages/v2-preview/benchmark/run.ts --host <native OpenCode 2.3.2> --package <staged bundle directory> --out <new JSON file> [--seed <integer>] [--variant positive|negative] [--order build-first|alg-first] [--native-model openai/<id> --allow-model-calls [--auth-stdin | --auth-file <OpenCode OAuth file>] [--context <tokens>] [--long-session]]"
+const usage = "Usage: bun packages/v2-preview/benchmark/run.ts --host <native OpenCode 2.3.2> --package <staged bundle directory> --out <new JSON file> [--seed <integer>] [--variant positive|negative] [--order build-first|alg-first] [--reasoning-only | --long-session] [--native-model openai/<id> --allow-model-calls [--auth-stdin | --auth-file <OpenCode OAuth file>] [--context <tokens>]]"
 
 async function readAuthStdin() {
   if (process.stdin.isTTY) throw new Error("--auth-stdin requires piped JSON")
@@ -43,6 +43,12 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
     const runtimeUnchanged = JSON.stringify(runtime) === JSON.stringify(await runtimeIdentity(options.binary, options.bundle, version))
     const score = scorePair(arms.build.observation, arms.alg.observation)
     const parity = {
+      ...(options.reasoningOnly && { uninterrupted: order.every(arm => uninterrupted(arms[arm])) }),
+      answers: order.every(arm => {
+        const { requests, observation } = arms[arm]
+        return answerObserved(requests, observation.initialAnswer, "initial") &&
+          answerObserved(requests, observation.finalAnswer, "revised")
+      }),
       model: arms.build.model.id === arms.alg.model.id && arms.build.model.providerID === arms.alg.model.providerID,
       skill: !!arms.build.skill && arms.build.skill.sha256 === arms.alg.skill?.sha256 &&
         arms.build.skill.sourceSha256 === arms.alg.skill.sourceSha256,
@@ -64,17 +70,20 @@ export async function runBenchmark(options: Omit<BenchmarkOptions, "scratch"> & 
       readback.actionSha === corrected.actionSha && readback.procedureSha === arms.alg.skill?.sha256
     const measured = !order.some(arm => arms[arm].failure) && Object.values(parity).every(Boolean) &&
       score.comparable
-    const sciencePassed = score.build.science === "pass" && score.alg.science === "pass"
+    const answersPassed = order.every(arm => score[arm].status === "pass" && score[arm].checks.wrongRootReturns === "pass")
     const groupedCounts = {
       initial: countsDelivered(arms.alg.requests, arms.alg.observation.initialAnswer, "initial", options.variant),
       revised: countsDelivered(arms.alg.requests, arms.alg.observation.finalAnswer, "revised", options.variant),
       isolated: [...arms.build.requests, ...arms.alg.requests.filter(r => r.role !== "root")].every(r => !r.groupedScreen),
     }
-    const qualified = measured && overlap && durable && savedWhileHeld && sciencePassed && Object.values(groupedCounts).every(Boolean)
+    const controls = measured && durable && answersPassed && Object.values(groupedCounts).every(Boolean)
+    const qualified = !options.reasoningOnly && controls && overlap && savedWhileHeld
+    const reasoningQualified = !!options.reasoningOnly && controls
     const correctness = { build: score.build.science, alg: score.alg.science }
-    const raceQualified = measured && overlap
-    const pass = options.native ? measured : null
-    return { schema: 3, protocol: "scoped-reference-v2", mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
+    const raceQualified = !options.reasoningOnly && measured && overlap
+    const pass = qualified || reasoningQualified
+    return { schema: 4, protocol: options.reasoningOnly ? "scoped-reasoning-v1" : "scoped-reference-v3",
+      reasoningQualified, mode: options.native ? "native-openai-oauth" : "scripted-transport", pass,
       qualified, measured, raceQualified, correctness, groupedCounts, durableDecisionObserved: !!durable, mechanicsOnly: !options.native, runtime, order, parity, overlap, seed: options.seed, upstreamSeed: null,
       limits: { ...(options.native ? limitsFor(options.native.profile) : { calls: maxProviderCalls, requestBytes: maxProviderBytes }),
         ...(options.native?.profile && { profile: options.native.profile }),
@@ -94,7 +103,7 @@ if (import.meta.main) {
   if (process.argv.slice(2).join(" ") === "--help") { console.log(usage); process.exit(0) }
   const args = process.argv.slice(2)
   const flags = new Map<string, string>()
-  const switches = new Set(["--allow-model-calls", "--auth-stdin", "--long-session"])
+  const switches = new Set(["--allow-model-calls", "--auth-stdin", "--long-session", "--reasoning-only"])
   const allowed = new Set(["--host", "--package", "--out", "--seed", "--variant", "--order", "--native-model", "--auth-file", "--context", ...switches])
   for (let i = 0; i < args.length; i++) {
     const key = args[i]!
@@ -118,9 +127,10 @@ if (import.meta.main) {
     nativeModel(id)
     native = { model: id, authPath: authPath ? resolve(authPath) : undefined }
   }
-  if (flags.has("--long-session")) {
-    if (!native) throw new Error(usage)
-    native.profile = "research-long-v1"
+  const reasoningOnly = flags.has("--reasoning-only")
+  if (flags.has("--long-session") && (!native || reasoningOnly)) throw new Error(usage)
+  if (reasoningOnly || flags.has("--long-session")) {
+    if (native) native.profile = "research-long-v1"
     context = 32768
   }
   if (flags.has("--context")) {
@@ -131,12 +141,13 @@ if (import.meta.main) {
   if (native && authStdin) native.authImport = await readAuthStdin()
   const out = await open(resolve(destination), "wx")
   try {
-    const result = await runBenchmark({ binary, bundle: pkg, seed, context, native, variant,
+    const result = await runBenchmark({ binary, bundle: pkg, seed, context, native, variant, reasoningOnly,
       reverse: order === "alg-first", orchestratorPair: true })
     await out.writeFile(JSON.stringify(result, null, 2) + "\n")
     await out.sync()
     console.log(JSON.stringify({ mode: result.mode, measured: result.measured, qualified: result.qualified, overlap: result.overlap,
+      reasoningQualified: result.reasoningQualified, correctness: result.correctness,
       build: result.arms.build.failure, alg: result.arms.alg.failure }))
-    process.exitCode = (result.mode === "native-openai-oauth" ? result.measured : result.qualified) ? 0 : 1
+    process.exitCode = result.pass ? 0 : 1
   } finally { await out.close() }
 }

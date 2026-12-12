@@ -35,7 +35,7 @@ export function hasScopedEvidenceTools(
 export async function prepareHost<Agent extends typeof owner | "orchestrator" = typeof owner>(root: string, options: {
   model: { providerID: string; id: string }; providerUrl?: string; providers?: Record<string, unknown>; evidenceUrl: string; checkerUrl: string
   skill: { name: string; content: string }; bundle?: string; context?: number
-  rootAgent?: Agent
+  rootAgent?: Agent; disableAutoCompaction?: boolean
 }) {
   const rootAgent = options.rootAgent ?? owner
   const directory = join(root, "project")
@@ -63,7 +63,7 @@ export async function prepareHost<Agent extends typeof owner | "orchestrator" = 
   const config = {
     model: `${options.model.providerID}/${options.model.id}`, default_agent: rootAgent,
     update: "disable", share: "disabled", snapshots: false, warming: false,
-    compaction: { auto: true, background: true, buffer: "20%", keep: { tokens: 0 } },
+    compaction: { auto: !options.disableAutoCompaction, background: true, buffer: "20%", keep: { tokens: 0 } },
     providers: options.providers ?? {
       [options.model.providerID]: {
         package: "@opencode/ai/providers/openai-compatible", name: "Paired benchmark provider",

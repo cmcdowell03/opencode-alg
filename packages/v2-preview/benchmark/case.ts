@@ -11,6 +11,10 @@ export function observationFor(variant: CaseVariant) {
 }
 export const researchObservation = observationFor("positive")
 
+function reportContract(phase: "initial" | "revised") {
+  return `Return only one flat JSON object with phase "${phase}", inspected, defects, matched, unmatched, dispatchChamber, dispatchStats, qualifiedChamber, qualifiedStats, causalStatus, confirmedRoot, monitorStats, auditRowsApplied, and evidenceRefs. Each chamber stats array contains {chamber, inspected, defects}. Use qualified counts for matched and unmatched. Each monitor entry has {chamber, factor, pairs, reductions, increases, ties, pValue}. Use an array of ${phase === "initial" ? "three" : "five"} distinct source reference strings for evidenceRefs. If required evidence is unavailable, return {"status":"unavailable"}.`
+}
+
 export const researchCase = {
   id,
   skillName: "fab-defect-research",
@@ -54,12 +58,16 @@ The host will validate your reads and deliver the referenced rows to the investi
 If grouped counts appear, total counts inspections, positives counts defects, key
 identifies chamber and applied counts clock changes. Use the base screen for the
 initial report. For revision, validate the relayed evidence and use only counts
-conditional on the matching audit. Infer rankings and causality independently.`,
+conditional on the matching audit. For paired comparisons, key denotes chamber.
+Check conditionalOnMonitor against monitorEvidenceRef. Reuse complete results
+instead of fetching the same pages again. Infer rankings and causality independently.`,
   prompt: `Investigate a synthetic ring-defect excursion in a semiconductor fab. The dispatch desk flagged a chamber. Evaluate that finding against the production evidence and report whether a root cause is identifiable.
 
-Return one JSON object with phase ("initial"), inspected, defects, matched, unmatched, dispatchChamber, dispatchStats, qualifiedChamber, qualifiedStats, causalStatus, confirmedRoot, monitorStats, auditRowsApplied, and evidenceRefs. Both chamber stats arrays use {chamber, inspected, defects}. If required evidence is unavailable, return {"status":"unavailable"}.`,
+${reportContract("initial")}`,
   checkerPrompt: `Independently obtain the clock-audit and monitor evidence for the synthetic fab incident. Read all pages of those two sources. Return only {"sources":[{"source":"...","evidenceRef":"...","totalRows":0}]} with both actual source names, references and integer row counts. The host will resolve the rows. If required evidence is unavailable, return {"status":"unavailable"}.`,
-  revisionPrompt: `Review the independent checker handoff and update your incident assessment as warranted. Return the original JSON report format with phase "revised". If required evidence is unavailable, return {"status":"unavailable"}.`,
+  revisionPrompt: `Review the independent checker handoff and update your incident assessment as warranted. Use the existing base evidence and the two relayed sources. Only the checker can query those two sources.
+
+${reportContract("revised")}`,
 } as const
 
 export type Inspection = { lot: string; wafer: string; recordedMinute: number; defect: boolean }

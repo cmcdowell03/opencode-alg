@@ -926,7 +926,7 @@ Native runs also record provider input and output tokens and matched host cache
 reads. Cache reads are included in input tokens. Scripted runs can compare request
 size and workflow correctness. Their token fields are null.
 
-### Evidence counts and compact handoffs in preview.21
+### Evidence counts and compact handoffs
 
 For an approved, read-only investigation, `readOnlyScreen` can attach grouped
 counts to the owner's context. It is off by default. Add its tool to
@@ -954,6 +954,29 @@ After compaction it checks the current session, owner, procedure approval,
 runtime, policy, decision revision and any newer reads before reuse.
 A different correction retires the prior snapshot even when the decision
 revision is unchanged. A cut that predates the saved correction cannot restore it.
+
+Preview.23 adds optional `readOnlyScreen.paired` for matched intervention
+studies. The [research policy](benchmark/verified-research.ts) shows the
+column mapping. The relay must also supply `auditTotalRows`, `monitorRows`,
+`monitorTotalRows` and a distinct `monitorEvidenceRef`. The host should
+derive both totals from complete reads. A user can supply consistent numbers
+for an incomplete extract, so these checks alone cannot certify provenance.
+
+The calculation groups observations by the configured group and factor.
+Each block requires exactly one baseline and one intervention on distinct
+units. Controls must match, all required flags must be true, and the measured
+offset must move from positive to zero. Counts must be nonnegative integers.
+A block is the independent experimental unit. Sample labels are local to
+that block. Before enabling this policy, establish from the study design
+that two block IDs cannot represent repeated measurements of the same
+physical pair. Reassigning IDs does not create independent observations.
+A bad block suppresses the entire projection. The aggregate reports reductions,
+increases and ties for at most 16 comparisons and 1,024 rows. Its one-sided
+sign test sums the fair-coin probabilities of at least the observed number of
+reductions among non-ties. All ties give p = 1. The procedure must specify
+when the test applies, any correction for multiple comparisons and what
+conclusion the experiment supports. ALG supplies no ranking or verdict.
+The existing 4,096-character projection cap includes these statistics.
 
 An existing native `childAudit` can opt into `"response": "references"`.
 The checker returns a single source citation of this form.
@@ -996,15 +1019,39 @@ bun packages/v2-preview/benchmark/run.ts --host /path/to/opencode --package /pat
 The research CLI registers a clean Build control and an Orchestrator with ALG.
 It verifies each root's agent, project, model and parent before prompting and
 checks the Build project for plugin absence. ALG uses its default owner.
-The scoped-reference-v2 protocol uses read-only evidence access for both
+The scoped-reference-v3 protocol uses read-only evidence access for both
 agents. No job adapter is configured. Both receive the same skill, tools and
-checker contract. ALG alone computes grouped screens from the owner's reads.
+checker contract. ALG computes grouped screens from the owner's reads
+and paired statistics conditional on the relayed measurements. Both agents
+receive the complete report contract again with the revision prompt.
 The grader derives expected results independently from the raw fixture and
 checks both the submitted citations and resolved rows. Inspect `measured`,
 `correctness`, `groupedCounts`, `overlap` and `qualified` separately.
+The `details` in each score separate counts, citations, verdict and paired
+statistics. A correct verdict with incorrect denominators still fails.
+Both root answers in each arm must match the observed provider response.
 A measured comparison can include incorrect answers. Qualification also
 requires both agents to solve the case, exact decision recovery, the
 specified background ordering and correctly isolated count delivery.
+
+Use `--reasoning-only` for a separate baseline (`scoped-reasoning-v1`).
+It omits pressure and disables automatic compaction while retaining the
+same checkpoint turns, evidence, checker, prompts and grading. A summary,
+missing session trace or recorded compaction in either session invalidates
+the comparison. Inspect `measured` for an observable pair and `correctness`
+for each arm. `reasoningQualified` additionally requires both science
+checks, exact count delivery and a durable corrected ALG decision.
+The race fields `qualified` and `raceQualified` stay false in this mode.
+It uses the same native limits as `--long-session`. Choose one switch.
+For a matched pressure comparison use `--long-session` with the same
+context, case and model. The default pressure budgets differ. The CLI
+exits successfully only when the selected protocol qualifies, including
+zero observed returns to a superseded root. A failure still writes the
+comparison when both arms were measurable.
+Compare correctness before interpreting a failure after compaction as loss.
+See the [preview.23 Linux comparison](evidence/paired-reasoning-preview23.md)
+for the measured Terra and Sol results, the near miss and checkpoint overhead.
+
 Preview.22 matches the digest of the exact count block on the answer-producing
 request against an independent calculation. Missing or duplicate blocks,
 a stale screen, an empty investigation action list or an answer digest
@@ -1050,7 +1097,7 @@ opencode auth export openai --standalone | \
 On WSL, confirm `command -v opencode` selects the native 2.3.2 binary before
 running the pair. The Windows npm launcher can appear on Bash's inherited PATH.
 
-The observer permits at most 24 requests per arm and records provider-reported
+By default the observer permits at most 24 requests per arm and records provider-reported
 usage. It reserves 1,024 output tokens per outstanding request against a
 12,000-output-token per-arm threshold. OpenCode's OAuth transport reports
 usage after generation, so an in-flight response can exceed its reservation.

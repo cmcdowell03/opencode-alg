@@ -6,6 +6,7 @@ import { publishReceipt, readReceipt } from "./journal.ts"
 import { z } from "zod"
 import { parseEvidenceObject } from "./child-audit.ts"
 import { groupedLatest } from "./evidence-aggregate.ts"
+import { pairedCounts, pairedPolicy, pairedResults } from "./paired-counts.ts"
 import type { DeliveryHistory } from "./delivery.ts"
 
 const name = z.string().regex(/^[\w.-]{1,80}$/)
@@ -21,13 +22,20 @@ export const evidenceScreenSchema = z.strictObject({
   tool: name, cohort: name, cohortId: keys, outcome: name,
   screens: z.record(name, screen),
   correctionHeader: z.string().min(1).max(512).optional(),
+  paired: pairedPolicy.optional(),
 }).refine(p => {
   const screens = Object.values(p.screens)
-  return screens.length > 0 && screens.length <= 4 && screens.some(s => !!s.correction) === !!p.correctionHeader &&
+  return (!p.paired || !!p.correctionHeader) && screens.length > 0 && screens.length <= 4 &&
+    screens.some(s => !!s.correction) === !!p.correctionHeader &&
     screens.every(s => !s.correction || p.cohortId.every(key => s.correction!.match.includes(key)))
 })
 type Policy = z.output<typeof evidenceScreenSchema>
 const rows = z.array(z.record(name, z.union([z.string().max(4096), z.number(), z.boolean(), z.null()]))).max(1024)
+const auditRelay = z.object({ auditRows: rows, evidenceRef: ref, baseRefs: z.array(ref).min(1).max(5) })
+const pairedRelay = auditRelay.extend({
+  auditTotalRows: z.number().int(), monitorTotalRows: z.number().int().positive(), monitorRows: rows, monitorEvidenceRef: ref,
+}).strict().refine(r => r.auditRows.length === r.auditTotalRows && r.monitorRows.length === r.monitorTotalRows &&
+  r.monitorEvidenceRef !== r.evidenceRef && !r.baseRefs.includes(r.monitorEvidenceRef))
 const pageSchema = z.strictObject({
   source: name, evidenceRef: ref, totalRows: z.number().int().min(0).max(1024),
   rows, offset: z.number().int().nonnegative(), nextCursor: z.string().min(1).max(512).nullable(),
@@ -111,8 +119,9 @@ export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: 
     const relays = history.flatMap(m => header && m.type === "user" && m.text.startsWith(header + "\n")
       ? [m.text.slice(header.length + 1)] : [])
     if (relays.length > 1) return
-    const relay = relays.length ? z.object({ auditRows: rows, evidenceRef: ref,
-      baseRefs: z.array(ref).min(1).max(5) }).parse(parseEvidenceObject(relays[0]!)) : undefined
+    const raw = relays.length ? parseEvidenceObject(relays[0]!) : undefined
+    const monitor = policy.paired && raw ? pairedRelay.parse(raw) : undefined
+    const relay = monitor ?? (raw && auditRelay.parse(raw))
     const baseRefs = [...sources.values()].map(s => s.evidenceRef).sort()
     if (relay && (!isDeepStrictEqual([...relay.baseRefs].sort(), baseRefs) || baseRefs.includes(relay.evidenceRef))) return
     const results = Object.entries(policy.screens).map(([id, { events, correction, ...options }]) => {
@@ -122,7 +131,10 @@ export function evidenceScreen(policy: Policy, history: DeliveryHistory, owner: 
       if (counts.groups.some(g => !ref.safeParse(g.key).success)) throw new Error("Unsafe group key")
       return { id, ...counts }
     })
-    const value = { baseRefs, conditionalOnUserAudit: relay?.evidenceRef ?? null, results }
+    const paired = policy.paired && monitor ? {
+      conditionalOnMonitor: monitor.monitorEvidenceRef, comparisons: pairedCounts(policy.paired, monitor.monitorRows),
+    } : undefined
+    const value = { baseRefs, conditionalOnUserAudit: relay?.evidenceRef ?? null, results, ...(paired && { paired }) }
     return JSON.stringify(value).length <= 4096 ? {
       value, sourceHash: digest([...sources.values()].sort((a, b) => a.source.localeCompare(b.source))),
       relayHash: relays.length ? digest(relays[0]) : null,
@@ -136,6 +148,7 @@ const savedScreen = z.strictObject({
   results: z.array(z.strictObject({ id: name, total: count, positives: count, matched: count, unmatched: count,
     applied: count, groups: z.array(z.strictObject({ key: ref, total: count, positives: count })).max(64),
   })).min(1).max(4),
+  paired: z.strictObject({ conditionalOnMonitor: ref, comparisons: pairedResults }).optional(),
 })
 const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex")
 
