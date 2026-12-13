@@ -34,11 +34,22 @@ answer. Preview.36 excludes incomplete review histories from new lessons
 and separates an ungraded proposal from a missed review. A complete review
 history can still contain a mistaken judgment.
 
-**Next decision.** Can independent review correct a spontaneous error
-without approving an unrequested claim or losing a correct answer?
+**Update after preview.39.** The [claims study](../packages/v2-preview/evidence/decision-claims.md)
+stopped on the third assignment of preview.37. On the nine remaining
+assignments with preview.38, Build passed two of three questions. Both ALG
+arms restored all 19 required facts. Recovery alone passed zero of three.
+Review failed two and stopped before answering the third. The owner lost a
+correct revision after a second objection. Another answer had the right
+conclusions but the checker approved an invalid field identifier.
+Preview.39 changes the final guidance and reports lost corrections.
+The local regression tests passed. Live benefit remains unmeasured.
 
-1. Record which conclusions the user requested, excluded or left ambiguous
-   separately from which conclusions the available evidence supports.
+**Next decision.** Can independent review preserve a correct revision when
+challenged again, correct a spontaneous error and enforce the user's exact
+output requirements? Hold transfer and efficiency experiments until then.
+
+1. Record which conclusions the user requested, excluded or left ambiguous.
+   Separately track which conclusions the available evidence supports.
    For structured tasks, take scope from the declared task contract. For
    free text, require the reviewer to justify each asserted conclusion
    against the current request. Treat unclear scope as unresolved. A
@@ -48,10 +59,14 @@ without approving an unrequested claim or losing a correct answer?
    fixed, then vary proof of execution while holding the request fixed.
    Protect legitimate corrections after a new observation. Keep broken
    attempts in the denominator even if a later proposal is supported.
+   Include a second mistaken challenge, a genuine evidence gap, and a
+   correct conclusion with an invalid value inside a collection. Check
+   owner delivery and independent support separately. Diagnose refusals
+   using the first failed observer condition. Never replay a spent session.
 3. Freeze fresh, independently checked cases. Compare Build, recovery
    alone and recovery with review. Require a linked check for every
    eligible decision, a verified repair of a naturally wrong first draft,
-   zero false approvals, zero correct drafts made worse and zero lost
+   zero false approvals, zero lost initial or corrected drafts and zero lost
    comparator successes. Show costs and paired results per independent
    problem. A win without a check earns no checker credit.
 4. Once review qualifies, repeat the fresh-session comparison with and

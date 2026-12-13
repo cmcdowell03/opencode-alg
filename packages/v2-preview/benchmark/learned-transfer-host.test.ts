@@ -144,12 +144,17 @@ test("native decision checks are isolated, owner-bound, final-only, serial, capp
   const primary = parseNativeRequest([checkUser])
   const hiddenContent = parseNativeRequest([checkSystem, checkWithImage])
   const tools = parseNativeRequest([checkSystem, checkUser], { tools: [{ type: "function", name: "inspect" }] })
-  for (const mode of ["disabled", "profile", "early", "pressure", "wrong-kind", "wrong-owner", "hidden", "tools",
-    "unmatched", "overlap", "twice"]) {
+  const blocked = {
+    disabled: "DISABLED", profile: "PROFILE", early: "NO_OWNER_TURN", pressure: "PHASE",
+    "wrong-kind": "KIND", "wrong-owner": "OWNER", hidden: "ISOLATION", tools: "TOOLS",
+    overlap: "OVERLAP", twice: "LIMIT", header: "HEADER", unmatched: null,
+  }
+  for (const [mode, reason] of Object.entries(blocked)) {
     const observer = startNativeObserver({
       id: "fixture", profile: mode === "profile" ? "handoff-v1" : "learned-transfer-v1",
       stale: "", correction: "", skill: () => undefined, ...(mode !== "disabled" && { decisionCompletion: true }),
-      classify: messages => ({ role: "root", phase: mode === "pressure" ? "pressure-1" :
+      classify: (messages, id) => ({ role: "root", phase: mode === "pressure" ? "pressure-1" :
+        mode === "header" && id > 1 ? "decision-check" :
         hasDecisionCheckHeader(messages, true) ? "decision-check" : "final" }),
     })
     try {
@@ -169,7 +174,7 @@ test("native decision checks are isolated, owner-bound, final-only, serial, capp
         expect(await finish(1)).toBe(204)
       }
       const generate = { ...(mode === "tools" ? tools : mode === "hidden" ? hiddenContent :
-        mode === "unmatched" ? primary : check),
+        mode === "unmatched" || mode === "header" ? primary : check),
         sessionID: mode === "wrong-owner" ? "other" : "owner", kind: mode === "wrong-kind" ? "primary" : "generate" }
       const admitted = mode === "overlap" || mode === "twice"
       expect(await rpc("/begin", generate)).toBe(admitted ? 200 : 409)
@@ -185,6 +190,8 @@ test("native decision checks are isolated, owner-bound, final-only, serial, capp
         expect(learnedTransferRequestMetrics(observer.requests, true, null).usage.total).toBe(60)
         expect(await rpc("/begin", generate)).toBe(409)
       }
+      expect(observer.failure()).toBe(reason ? "NATIVE_DECISION_CHECK_" + reason : "NATIVE_AUXILIARY_GENERATION_BLOCKED")
+      expect(observer.requests).toHaveLength(mode === "twice" ? 4 : mode === "overlap" ? 2 : mode === "early" ? 0 : 1)
     } finally { observer.stop() }
   }
 })

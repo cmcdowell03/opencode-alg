@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.36, see [review coverage after compaction](evidence/decision-scope.md),
+For preview.39, see [request scope and evidence](evidence/decision-claims.md),
+[review coverage after compaction](evidence/decision-scope.md),
 [earlier review and transfer results](evidence/decision-milestones.md),
 [study design](benchmark/decision-milestones.md),
 [checked decisions](evidence/decision-completion.md),
@@ -182,12 +183,14 @@ Repeated identical results prompt the owner to finish or identify a gap.
 The checker gets a separate generation on the same model, without owner
 history, tools or saved methods. It checks assumptions, contradictions,
 missing evidence, method fit, alternatives and response format. Its verdict
-must cite an exact source passage. A challenge identifies the disputed
-source and issue. The owner can investigate and submit one revision.
-Two attempts per native user turn include failed checks. ALG limits each
-packet to 12 KiB, a proposal to 6 KiB and the wait to 60 seconds. The
-provider may bill each attempt. A crash with an unresolved reservation
-prevents replay for that turn.
+must quote 8–256 characters from a supplied source. A scope challenge
+instead quotes the current request (source 0). The owner can investigate
+and submit one revision. Two attempts per native user turn include failed
+checks. Each check gets one generation with a 1,536-token limit that may
+include reasoning. ALG limits the packet to 12 KiB, the proposal to 6 KiB,
+the verdict text to 4 KiB and the wait to 60 seconds. The provider may
+bill each attempt. A crash with an unresolved reservation prevents replay
+for that turn.
 
 The owner controls its final message. A missing check, invalid quote,
 changed answer or stale evidence earns no verification credit. A supported
@@ -196,7 +199,6 @@ answer can still be wrong. The idle receipt under
 to its proposal, evidence and review. The new receipts contain hashes and
 fixed classifications. Normal host history can contain full tool arguments.
 
-Preview.35 names the tool and both required fields in the owner's instructions.
 Call `alg_investigation` with `action` set to `"check_decision"` and the
 entire proposed answer, including citations, in a single `proposal` string.
 An invalid call can report a fixed `action_issue` or `proposal_issue`
@@ -206,6 +208,35 @@ The `scope` challenge distinguishes excluded questions from
 questions with insufficient evidence. Retest the disputed claim against
 the current request and sources. Revise only when warranted. Keeping a
 correct answer after a mistaken challenge earns no verification credit.
+After the last objection the owner still has to decide what the evidence
+supports. Disagreement alone does not create an evidence gap.
+
+#### Tell the checker which conclusions belong in an answer
+
+Presence in a response format alone does not mean the user requested a
+decision. For example, authorization and actual execution require different
+evidence. For ordinary questions the checker assigns each conclusion to
+a numbered clause from the current request. ALG verifies that the clause
+exists and records scope coverage. The model still judges relevance,
+nested claims and completeness in prose. Invalid reviews can report a
+fixed `review_issue` of `json`, `verdict`, `quote` or `scope`.
+
+For a stronger check on a JSON object, optionally declare its top-level
+fields on the first line of the user message. Put the question below it.
+
+```text
+ALG-Scope {"eligible":"Was this job authorized?","ran":{"excluded":"omitted"}}
+Was this job authorized? Use omitted for anything else. Consult rule.md. Return a JSON object with fields eligible and ran.
+```
+
+Here `eligible` needs a reference to the clause containing the exact
+question. The value of `ran` must be the literal string `omitted` with
+an exclusion reference. Missing or extra fields, including containers,
+prevent support. A `null` entry leaves scope unresolved and prevents
+support until the user clarifies. Each text anchor must occur within one
+clause. The checker accepts up to 12 fields and 128 request clauses.
+Only the current user's header counts. It grants no permissions, changes
+no defaults and cannot establish the truth of the answer.
 
 Preview.31 recognizes direct English decision questions and explicit
 instructions such as “Inspect only” and “Do not use tools.” It defers

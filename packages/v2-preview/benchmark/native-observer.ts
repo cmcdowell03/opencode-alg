@@ -225,13 +225,24 @@ export function startNativeObserver(options: {
           const generate = input.kind === "generate"
           const decisionHeaderPresent = hasDecisionCheckHeader(input.messages, true)
           const decisionCheck = decisionHeaderPresent || phase === "decision-check"
-          if (decisionCheck && (!generate || !options.decisionCompletion || options.profile !== "learned-transfer-v1" ||
-              role !== "root" || phase !== "decision-check" || !decisionHeaderPresent ||
-              input.tools.length || input.decisionCheckIsolated !== true ||
-              outstanding || !requests.some(row => row.role === "root" && row.kind === "ordinary" && row.status === 200 &&
-                row.phase !== "post-answer" && row.phase !== "decision-check") ||
-              requests.filter(row => row.phase === "decision-check").length >= maxDecisionChecks))
-            return fail("NATIVE_DECISION_CHECK_BLOCKED")
+          if (decisionCheck) {
+            // Refusal precedes admission. Keep only the first failed condition,
+            // never request content, tool names, model output or session IDs.
+            if (!generate) return fail("NATIVE_DECISION_CHECK_KIND")
+            if (!options.decisionCompletion) return fail("NATIVE_DECISION_CHECK_DISABLED")
+            if (options.profile !== "learned-transfer-v1") return fail("NATIVE_DECISION_CHECK_PROFILE")
+            if (role !== "root") return fail("NATIVE_DECISION_CHECK_OWNER")
+            if (phase !== "decision-check") return fail("NATIVE_DECISION_CHECK_PHASE")
+            if (!decisionHeaderPresent) return fail("NATIVE_DECISION_CHECK_HEADER")
+            if (input.tools.length) return fail("NATIVE_DECISION_CHECK_TOOLS")
+            if (input.decisionCheckIsolated !== true) return fail("NATIVE_DECISION_CHECK_ISOLATION")
+            if (outstanding) return fail("NATIVE_DECISION_CHECK_OVERLAP")
+            if (!requests.some(row => row.role === "root" && row.kind === "ordinary" && row.status === 200 &&
+                row.phase !== "post-answer" && row.phase !== "decision-check"))
+              return fail("NATIVE_DECISION_CHECK_NO_OWNER_TURN")
+            if (requests.filter(row => row.phase === "decision-check").length >= maxDecisionChecks)
+              return fail("NATIVE_DECISION_CHECK_LIMIT")
+          }
           if (requests.some(row => row.phase === "decision-check" && row.finishedAtMs === null))
             return fail("NATIVE_DECISION_CHECK_IN_PROGRESS")
           if (options.decisionCompletion && options.postAnswer &&
