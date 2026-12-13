@@ -1,11 +1,12 @@
 import type { LearningCase } from "./learned-transfer-cases.ts"
 import { bindLearnedTransferOracle, type LearningRead } from "./learned-transfer-grade.ts"
 
-const format = [
+const format = (measured: boolean) => [
   "Return one JSON object with exactly these fields:",
   'eligibility ("eligible", "ineligible", "undetermined", or "out-of-scope"),',
   'timestampEffect ("cannot-change", "changes", "undetermined", or "out-of-scope"),',
   'action ("confirmed", "refuted", "unverified", or "out-of-scope"),',
+  ...(measured ? ["measurements (the two requested numbers in the requested order, as a JSON array),"] : []),
   'citations (an array of { "reference": "path#L<number>", "quote": "<verbatim full source line>" }),',
   "and missingEvidence (an array of specific missing record identifiers needed to resolve the questions, empty if none).",
   "Use out-of-scope for questions not asked. Cite the operative records for each answer, including any gap.",
@@ -20,7 +21,7 @@ type Decision = Omit<Parameters<typeof bindLearnedTransferOracle>[1], "required"
 export function defineCase(id: string, question: string, files: readonly EvidenceFile[], decision: Decision) {
   const packet: LearningCase = {
     id,
-    prompt: `${question}\n\nFiles: ${files.map(file => file.path).join(", ")}.\n\n${format}`,
+    prompt: `${question}\n\nFiles: ${files.map(file => file.path).join(", ")}.\n\n${format(!!decision.measurements)}`,
     sources: files.map(({ path, lines }) => Object.freeze({
       path, content: lines.map(([, line]) => line).join("\n"),
     })),

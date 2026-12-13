@@ -175,3 +175,38 @@ the maximum is 144 calls and 90,000 output tokens. Use the same claims
 criteria. Do not pool runtime versions or claim the absent dispatch-full
 comparison was completed. The archive contrast stays paired. The limited
 dispatch is a standalone exclusion probe on this runtime.
+
+## Adjudication on preview.39
+
+Use `--suite adjudication` for one new study with the
+[four packets](adjudication-cases.json). Check the [derivations](adjudication-validation.md)
+independently before live issue. Freeze the roster, text, keys, harness,
+runtime and scripted results. Reverse both contrasts from claims. First
+add the execution question while holding records constant. Then remove
+the event proof while holding the request and eligibility constant.
+Use the same rotated Build, recovery and review arms, manual handoff,
+isolation, budgets and stop rules as claims. Require the same strict
+fields plus a pair of numeric results in `measurements` from every arm.
+Each question defines its unit and order. Grade both numbers exactly at
+the stated precision. A verdict alone misses shortcuts such as allowing
+one worker to do two jobs at once or summing overlapping probabilities.
+Even exact outputs cannot establish the model's internal reasoning. No
+suggested drafts or scope headers, learned methods or personal projects.
+No reissue or pooling across versions. There are four comparisons from
+two independent problems, with at most 192 model requests across 12 sessions.
+
+Require every scripted grade, complete ALG recovery, exact supported
+delivery and matching field roles on every scripted review before live
+issue. Scripted success cannot earn a live repair. Count all issued
+sessions, including refusals and incomplete calls. Report a lost correction
+when an incorrect first draft is followed by a correct revision and an
+incorrect delivery. Keep factual errors separate from a value that violates
+an explicit format constraint. Both fail the strict grade.
+
+Apply the original claim criteria unchanged. Require a first wrong draft
+linked to an isolated challenge, a passing correction with independent
+support, and exact user delivery. Require all other reviews to resolve
+with no lost correct drafts, false supports, lost comparator successes
+or missing assignments. Compare all arms on the same external checks.
+Report a gate failure even if the review arm wins more pairs. No promotion,
+context reduction or superiority claim follows from these development cases.

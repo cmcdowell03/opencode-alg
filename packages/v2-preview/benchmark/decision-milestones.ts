@@ -12,7 +12,8 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
-import { claimPairs, remainingPairs, replication, scopePairs, verifyRemainingPrior } from "./decision-replication.ts"
+import { pairedStudies, replication, verifyRemainingPrior } from "./decision-replication.ts"
+import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
@@ -81,16 +82,16 @@ async function main() {
   const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
     study: {type: "string"}, "prior-study": {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
+  const paired = v.suite && Object.hasOwn(pairedStudies, v.suite) ? v.suite as keyof typeof pairedStudies : undefined
   assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" ||
-    v.suite === "replicate" || v.suite === "scope" || v.suite === "claims" || v.suite === "remaining" || v.suite === "admission") &&
+    v.suite === "replicate" || paired || v.suite === "admission") &&
     (v.mode === "qualify" || v.mode === "live"))
   const priorStudy = v["prior-study"]
   assert.ok(v.suite === "remaining" ? priorStudy : priorStudy === undefined, "--prior-study is required only for remaining")
   const replica = v.suite === "replicate" ? await replication() : undefined
-  const remaining = v.suite === "remaining" ? await remainingPairs() : undefined
-  const priorClaims = remaining ? await verifyRemainingPrior(await realpath(priorStudy!), remaining) : undefined
-  const scope = remaining ?? (v.suite === "scope" ? await scopePairs() : v.suite === "claims" ? await claimPairs() :
-    v.suite === "admission" ? admissionProbes() : undefined)
+  const pairs = paired && await pairedStudies[paired]()
+  const priorClaims = paired === "remaining" && pairs ? await verifyRemainingPrior(await realpath(priorStudy!), pairs) : undefined
+  const scope = pairs ?? (v.suite === "admission" ? admissionProbes() : undefined)
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
@@ -120,6 +121,7 @@ async function main() {
     await writeOnce(join(dest, "plan.json"), plan)
     const sessions = new Set<string>()
     const results: object[] = []
+    const pairedResults: ScopeGradeRow[] = []
     async function run(id: string, project: LearnedTransferHostOptions["project"],
       options: Pick<LearnedTransferHostOptions, "arm" | "fixture" | "trace" | "scripted" | "decisionFormat" | "checkedSource" | "measuredMethod">,
       {restored, recoveryOnly}: {restored?: string, recoveryOnly?: boolean} = {}) {
@@ -152,6 +154,7 @@ async function main() {
       }, {recoveryOnly: arm === "recovery"})
       const decision = grade(receipt.answer ?? "", receipt.reads)
       const row = {...summary, decision, arm, passed: decision.passed}
+      if (paired) pairedResults.push(row)
       await writeOnce(join(dest, id + ".grade.json"), row)
       results.push(row)
       assert.ok(summary.cut, "No linked manual handoff")
@@ -222,7 +225,12 @@ async function main() {
       }
     }
     assert.deepEqual(await identity(), plan)
-    await writeOnce(join(dest, "report.json"), {live, results})
+    const score = paired ? await scoreScopePairs(pairedResults, paired) : undefined
+    if (!live && score) assert.ok(score.assignments.every(a => !a.issues.length), "Invalid scripted comparison")
+    const comparison = score && {events: score.events, build: score.build, recovery: score.recovery,
+      issues: score.assignments.filter(a => a.issues.length).map(({id, issues}) => ({id, issues})),
+      ...(live && {gate: score.gate})}
+    await writeOnce(join(dest, "report.json"), {live, results, comparison})
     if (!live) await writeOnce(freeze, {plan, qualification: await fileDigest(qualification)})
   } finally { await rm(scratch, {recursive: true, force: true}) }
 }

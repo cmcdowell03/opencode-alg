@@ -1,4 +1,4 @@
-import { claimPairs, remainingPairs, scopePairs } from "./decision-replication.ts"
+import { pairedStudies } from "./decision-replication.ts"
 
 export type ScopeGradeRow = Readonly<{
   id: string
@@ -41,9 +41,13 @@ function review(row: ScopeGradeRow) {
     verifiedRepair: Number(!unresolved && !wrongSupport && first === false && reviews[0] === "challenges" && passed === true)}
 }
 
-export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[], suite: "scope" | "claims" | "remaining" = "scope") {
-  const {rows: roster} = await (suite === "remaining" ? remainingPairs() : suite === "claims" ? claimPairs() : scopePairs())
-  const expected = roster.map(({entry, arm}) => ({caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm}))
+export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[], suite: keyof typeof pairedStudies = "scope") {
+  const {rows: roster} = await pairedStudies[suite]()
+  const expected = roster.map(({entry, arm}) => {
+    const answer = JSON.parse(entry.answer)
+    const fields = Object.keys(answer).sort().map(key => answer[key] === "out-of-scope" ? "excluded" : "requested")
+    return {caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm, fields}
+  })
   const registered = new Set(expected.map(a => a.id))
   const byId = new Map<string, T>()
   const duplicates = new Set<string>(), unknown = new Set<string>()
@@ -65,13 +69,12 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (!gradeOK) issues.push("grade mismatch")
     const checks = a.arm === "review" ? review(row) : undefined
     if (checks?.unresolved) issues.push("unresolved review")
-    // The five externally checked keys sort as action, citations, eligibility,
-    // missingEvidence, timestampEffect. Only the limited dispatch excludes action.
+    // Coverage is in sorted key order. Derive expected roles from the external
+    // answer key, never from a model response or a case-name heuristic.
     if (suite !== "scope" && a.arm === "review" && row.reviews.some((outcome, i) => {
       if (outcome !== "supports") return false
       const labels = row.coverage?.[i]
-      return labels?.length !== 5 || labels.some((v, j) =>
-        v !== (j === 0 && a.caseId === "dispatch-limited" ? "excluded" : "requested"))
+      return labels?.length !== a.fields.length || labels.some((v, j) => v !== a.fields[j])
     })) issues.push("scope coverage mismatch")
     if (checks?.proposalMismatch) issues.push("delivery/proposal grade mismatch")
     if (checks?.wrongSupport) issues.push("wrong support")

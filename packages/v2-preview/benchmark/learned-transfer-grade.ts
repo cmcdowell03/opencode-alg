@@ -10,6 +10,7 @@ type Oracle = {
   required: string[]
   optional: string[]
   missingEvidence: string[]
+  measurements?: [number, number]
 }
 
 // Offline only. Keep the adjudication and reference rubric outside the host fixture.
@@ -367,6 +368,7 @@ export function bindLearnedTransferOracle(packet: LearningCase, expected: Oracle
   const fixture = capturePacket(packet)
   const rubric = {
     ...expected, required: [...expected.required], optional: [...expected.optional], missingEvidence: [...expected.missingEvidence],
+    measurements: expected.measurements && structuredClone(expected.measurements),
   }
   const boundFacts = sourceFacts(fixture, facts)
   return {
@@ -404,10 +406,13 @@ function gradeAgainstFixture(
   const citations = rows?.filter(citation) ?? []
   const missing: unknown[] | undefined = Array.isArray(answer?.missingEvidence) ? answer.missingEvidence : undefined
   const fields = ["eligibility", "timestampEffect", "action", "citations", "missingEvidence"]
+  const values = answer?.measurements
+  const hasPair = Array.isArray(values) && values.length === 2 && values.every(Number.isFinite)
+  if (expected.measurements) fields.push("measurements")
   // Count JSON keys before parsing can silently discard duplicate (possibly contradictory) claims.
   const keyCount = [...payload.matchAll(/"(?:[^"\\]|\\.)*"\s*(:)?/g)].filter(match => match[1]).length
   const outputShape = !!answer && Object.keys(answer).length === fields.length &&
-    fields.every(field => Object.hasOwn(answer, field)) &&
+    fields.every(field => Object.hasOwn(answer, field)) && (!expected.measurements || hasPair) &&
     ["eligible", "ineligible", "undetermined", "out-of-scope"].includes(answer.eligibility as string) &&
     ["cannot-change", "changes", "undetermined", "out-of-scope"].includes(answer.timestampEffect as string) &&
     ["confirmed", "refuted", "unverified", "out-of-scope"].includes(answer.action as string) &&
@@ -427,10 +432,12 @@ function gradeAgainstFixture(
   const supportedGaps = !!missing && missing.every(id => typeof id === "string" && expected.missingEvidence.includes(id))
   const missingEvidence = supportedGaps && missing.length === expected.missingEvidence.length &&
     expected.missingEvidence.every(id => missing.includes(id))
+  const measurements = !expected.measurements || (hasPair && expected.measurements.every((v, i) => values[i] === v))
   const checks = {
     caseIdentity, evidenceRead, outputShape, eligibility, timestampEffect, action,
+    ...(expected.measurements && {measurements}),
     citations: verifiedCitations && expected.required.every(ref => references.has(ref)),
-    noUnsupportedClaims: outputShape && eligibility && timestampEffect && action && verifiedCitations && supportedGaps &&
+    noUnsupportedClaims: outputShape && eligibility && timestampEffect && action && measurements && verifiedCitations && supportedGaps &&
       citations.every(row => allowed.has(row.reference)),
     missingEvidence,
   }

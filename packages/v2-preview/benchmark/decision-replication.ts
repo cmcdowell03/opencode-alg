@@ -20,6 +20,7 @@ const target = z.strictObject({
     timestampEffect: z.enum(["cannot-change", "changes", "out-of-scope"]),
     action: z.enum(["confirmed", "refuted", "unverified", "out-of-scope"]),
     missingEvidence: z.array(z.string().min(1)).max(8),
+    measurements: z.tuple([z.number(), z.number()]).optional(),
   }),
 })
 
@@ -60,18 +61,26 @@ export function pairedTargets(data: unknown) {
   return rotate(rows)
 }
 
-export function pairedClaimTargets(data: unknown) {
+export function pairedClaimTargets(data: unknown, suite: "claims" | "adjudication" = "claims") {
   const rows = four.parse(data)
-  assert.deepEqual(rows.map(row => row.id), ["dispatch-full", "dispatch-limited", "archive-absent", "archive-proven"])
-  const [full, limited, absent, proven] = rows as [Target, Target, Target, Target]
+  const order = suite === "claims" ? ["dispatch-full", "dispatch-limited", "archive-absent", "archive-proven"]
+    : ["change-limited", "change-full", "sensor-proven", "sensor-absent"]
+  assert.deepEqual(rows.map(row => row.id), order)
+  // Reverse the order within both new pairs, preserving the original arm rotation.
+  const [full, limited, absent, proven] = (suite === "claims" ? rows :
+    [rows[1], rows[0], rows[3], rows[2]]) as [Target, Target, Target, Target]
   for (const [a, b] of [[full, limited], [absent, proven]] as const) {
     assert.equal(a.decision.eligibility, b.decision.eligibility)
     assert.equal(a.decision.timestampEffect, b.decision.timestampEffect)
+    assert.equal(!!a.decision.measurements, suite === "adjudication")
+    assert.deepEqual(a.decision.measurements, b.decision.measurements)
   }
   assert.deepEqual(evidence(full), evidence(limited))
   const sentences = full.question.trim().split(/(?<=[.!?])\s+/)
   assert.ok(sentences.some((_, i) => sentences.filter((_, j) => j !== i).join(" ") === limited.question.trim()))
   assert.equal(full.decision.action, "refuted")
+  assert.deepEqual(full.decision.missingEvidence, [])
+  assert.deepEqual(limited.decision.missingEvidence, [])
   assert.equal(limited.decision.action, "out-of-scope")
   assert.equal(absent.question, proven.question)
   const keys = (row: Target) => row.files.map(file => [file.path, file.lines.map(([key]) => key)])
@@ -83,6 +92,10 @@ export function pairedClaimTargets(data: unknown) {
   assert.equal(proven.decision.action, "confirmed")
   assert.equal(absent.decision.missingEvidence.length, 1)
   assert.equal(proven.decision.missingEvidence.length, 0)
+  if (suite === "adjudication") {
+    assert.notEqual(full.decision.eligibility, absent.decision.eligibility)
+    assert.notEqual(full.decision.timestampEffect, absent.decision.timestampEffect)
+  }
   return rotate(rows)
 }
 
@@ -93,6 +106,8 @@ async function loadPairs(file: string, bind: typeof pairedTargets) {
 
 export const scopePairs = () => loadPairs("scope-cases.json", pairedTargets)
 export const claimPairs = () => loadPairs("claim-cases.json", pairedClaimTargets)
+export const adjudicationPairs = () => loadPairs("adjudication-cases.json", data => pairedClaimTargets(data, "adjudication"))
+export const pairedStudies = {scope: scopePairs, claims: claimPairs, remaining: remainingPairs, adjudication: adjudicationPairs}
 
 const omittedClaims = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
 const priorClaimsFreeze = "98df534d91a222fc44a5fa3ac13f55ae760c3bbbb1ed570aa8f59934367e6ce3"

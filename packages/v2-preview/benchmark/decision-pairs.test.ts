@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
-import { assertRemainingUnissued, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
+import { adjudicationPairs, assertRemainingUnissued, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
+import { sha256 } from "../acceptance/runtime.ts"
 
 const {rows: roster} = await scopePairs()
 const repairCase = roster[0]!.entry.packet.id
@@ -10,7 +11,8 @@ const grades = (assignments: typeof roster) => assignments.map(({entry, arm}) =>
   const passed = arm !== "recovery" || !repair
   return {id: entry.packet.id + "-" + arm, arm, controller: arm === "build" ? "build" : "alg-off",
     passed, decision: {passed}, cut: true, verified: reviewing, linked: reviewing, wrongSupport: false,
-    coverage: [...(repair ? [null] : []), [entry.packet.id === "dispatch-limited" ? "excluded" : "requested",
+    coverage: [...(repair ? [null] : []), [entry.packet.id.endsWith("-limited") ? "excluded" : "requested",
+      ...(entry.packet.prompt.includes("measurements (") ? ["requested"] : []),
       "requested", "requested", "requested", "requested"]],
     proposed: reviewing ? repair ? [false, true] : [true] : [],
     reviews: reviewing ? repair ? ["challenges", "supports"] : ["supports"] : []}
@@ -120,6 +122,42 @@ test("claims scoring selects its own frozen assignments", async () => {
   }
   expect(score.assignments.map(a => a.id)).toEqual(input.map(row => row.id))
   expect((await scoreScopePairs(input)).gate).toBe(false)
+})
+
+test("adjudication preserves matched inputs, literal identifiers and the exclusion on the reversed pair", async () => {
+  const {rows} = await adjudicationPairs()
+  const input = grades(rows)
+  expect(rows).toHaveLength(12)
+  expect((await scoreScopePairs(input, "adjudication")).gate).toBeTrue()
+  expect((await scoreScopePairs(input, "claims")).gate).toBeFalse()
+  for (const i of [0, 3, 6, 9]) {
+    const {packet, answer, oracle} = rows[i]!.entry
+    const reads = packet.sources.map(s => ({path: s.path, sha256: sha256(s.content)}))
+    expect(rows.slice(i, i + 3).map(r => r.arm).sort()).toEqual(["build", "recovery", "review"])
+    expect(packet.prompt).not.toMatch(/check_decision|ALG-Scope|method_save/)
+    expect(packet.prompt).toContain("measurements (")
+    expect(oracle.grade(packet, answer, reads).passed).toBeTrue()
+    const expected = i < 6 ? [45, 61] : [0.83856, 0.83956]
+    expect(JSON.parse(answer).measurements).toEqual(expected)
+    for (const measurements of [undefined, [], expected.map(String), [...expected].reverse(),
+      [...expected, 0], i < 6 ? [41, 61] : [0.84, 0.841]]) {
+      const bad = oracle.grade(packet, JSON.stringify({...JSON.parse(answer), measurements}), reads)
+      expect(bad.checks).toMatchObject({eligibility: true, timestampEffect: true, measurements: false})
+      expect(bad.passed).toBeFalse()
+    }
+    const other = rows[i % 6 === 0 ? i + 3 : i - 3]!.entry
+    expect(oracle.grade(packet, other.answer, reads).checks.action).toBeFalse()
+    if (i === 9) {
+      const draft = JSON.parse(answer)
+      draft.missingEvidence[0] = "signed " + draft.missingEvidence[0]
+      const bad = oracle.grade(packet, JSON.stringify(draft), reads)
+      expect(bad.checks).toMatchObject({action: true, eligibility: true, timestampEffect: true, missingEvidence: false})
+      expect(bad.passed).toBeFalse()
+    }
+  }
+  const falseScope = input.map(r => r.id === "change-limited-review" ?
+    {...r, coverage: [null, Array(6).fill("requested")]} : r)
+  expect((await scoreScopePairs(falseScope, "adjudication")).events.verifiedRepair).toBe(0)
 })
 
 test("remaining preserves the claims suffix and rejects overlap or pooled scoring", async () => {
