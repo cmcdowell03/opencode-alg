@@ -862,7 +862,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
 
   async function execute(
     input: z.output<typeof inputSchema>,
-    call: { sessionID: Session["id"]; agent: NonNullable<Session["agent"]>; signal: AbortSignal },
+    call: { sessionID: Session["id"]; agent: NonNullable<Session["agent"]>; messageID: string; id: string; signal: AbortSignal },
     record: (diagnostic: LearningDiagnostic) => void,
   ): Promise<Record<string, unknown>> {
     if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
@@ -877,7 +877,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (!verifier || !bridge || !resume) throw new Error("DECISION_CHECK_DISABLED")
       const owner = await host.owner(call)
       const access = decisionAccess(owner, bridge.primary(scope(owner)), () => !call.signal.aborted)
-      return checkDecision(verifier, resume, access, owner.id, call.agent, input.proposal!)
+      return checkDecision(verifier, resume, access, call, input.proposal!)
     }
     if (isMethodAction(action)) {
       if (!methods || !bridge) throw new Error("METHOD_LEARNING_DISABLED")

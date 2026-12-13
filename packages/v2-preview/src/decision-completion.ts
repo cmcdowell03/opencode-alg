@@ -4,6 +4,7 @@ import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { checkPacket, type decisionChecker } from "./decision-check.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
+import { repeatedSourceReads } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
 import { publishReceipt, readReceipt } from "./journal.ts"
 import type { DeliveryHistory } from "./delivery.ts"
@@ -34,14 +35,14 @@ export function requestsDecision(question: string) {
 // a source refresh or assume that all decision-relevant facts are known.
 function repeated(packet: Decision) {
   const seen = new Set<string>()
-  let repeats = 0
+  let repeats = repeatedSourceReads(packet.history, packet.receipts)
   for (const row of packet.history) {
     if (row.type !== "assistant") continue
     for (const part of row.content) {
       if (part.type !== "tool" || part.executed || part.state.status !== "completed") continue
       const {input, content} = part.state
       const observation = part.name === TOOL && ["status", "method_status", "method_feedback"].includes(String(input.action))
-      if (!observation && !packet.sources.some(s => s.reference.split("#")[0] === input.path)) continue
+      if (!observation) continue
       const key = sha256Json([part.name, input, content])
       if (seen.has(key)) repeats++
       seen.add(key)
@@ -114,12 +115,35 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
   return {direction, ready, repeats}
 }
 
+type ReviewCall = { sessionID: string; agent: string; messageID: string; id: string }
+
+// The host can still be streaming the assistant row that invoked us. Its
+// changing envelope is not evidence. Only exclude our own single running
+// call, checking its identity and input again at every freshness boundary.
+function reviewHistory(rows: DeliveryHistory, call: ReviewCall, proposal: string) {
+  const last = rows.at(-1)
+  if (last?.type !== "assistant" || last.agent !== call.agent || last.id !== call.messageID ||
+      last.error || last.retry || (last.finish && last.finish !== "tool-calls"))
+    throw new Error("DECISION_CALL_STALE")
+  const tools = last.content.filter(p => p.type === "tool")
+  const part = tools[0]
+  if (tools.length !== 1) throw new Error("DECISION_REQUIRES_SINGLE_CALL")
+  if (!part || part.executed || part.name !== TOOL || part.id !== call.id || part.state.status !== "running" ||
+      part.state.input.action !== "check_decision" || part.state.input.proposal !== proposal)
+    throw new Error("DECISION_CALL_MISMATCH")
+  return rows.slice(0, -1)
+}
+
 export async function checkDecision(checker: Checker, recovery: DecisionRecovery, access: DecisionAccess,
-  sessionID: string, agent: string, proposal: string) {
-  const resolve = () => recovery.resolve(agent, false, access, true)
+  call: ReviewCall, proposal: string) {
+  const {sessionID, agent} = call
+  const history = async () => reviewHistory(await access.history(), call, proposal)
+  const resolve = () => recovery.resolve(agent, false, {...access, history}, true)
   const packet = await resolve()
-  if (!packet?.complete || !requestsDecision(packet.question) || !proposal.trim() || Buffer.byteLength(proposal) > 6144)
-    throw new Error("DECISION_EVIDENCE_OR_PROPOSAL_INCOMPLETE")
+  if (!packet) throw new Error("DECISION_CONTEXT_UNAVAILABLE")
+  if (!packet.complete) throw new Error("DECISION_EVIDENCE_INCOMPLETE")
+  if (!requestsDecision(packet.question)) throw new Error("DECISION_NOT_REQUESTED")
+  if (!proposal.trim() || Buffer.byteLength(proposal) > 6144) throw new Error("DECISION_PROPOSAL_INVALID")
   const state = await decisionState(access, packet)
   const proposalSha256 = digest(proposal)
   if (state?.pending || state?.slot === 2 || state?.result?.outcome === "supports" ||
@@ -130,7 +154,8 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   const key = {turn: packet.turn, evidence: packet.evidence, proposalSha256, attempt}
   const recheck = async () => {
     const fresh = await resolve()
-    if (!fresh?.complete || fresh.turn !== packet.turn || fresh.evidence !== packet.evidence)
+    if (!fresh?.complete || fresh.turn !== packet.turn || fresh.evidence !== packet.evidence ||
+        sha256Json(fresh.receipts) !== sha256Json(packet.receipts))
       throw new Error("DECISION_REVIEW_STALE")
   }
   const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt}

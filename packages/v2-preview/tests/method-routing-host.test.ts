@@ -26,7 +26,7 @@ const proofQuestion = "Determine from the execution record whether the controlle
 const genuineUnmatched = "Explain how the operator should reconcile the temperature display with the backup probe."
 type NativeRow = DeliveryHistory[number]
 type Tool = { name: string; input: SessionContext["tools"][string]["input"]; description: string;
-  execute(input: object, call: { sessionID: string; agent: string; signal: AbortSignal }): Promise<{
+  execute(input: object, call: { sessionID: string; agent: string; id: string; messageID: string; signal: AbortSignal }): Promise<{
     content: string; metadata?: { algLearning?: unknown }
   }> }
 type ToolPart = Extract<Extract<NativeRow, { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -100,7 +100,18 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   } as unknown as Plugin.Context)
   async function callResult(id: string, action: string, fields = {}, agent = "build") {
     const input = { action, ...fields }
-    const { content, metadata } = await registered!.execute(input, { sessionID: id, agent, signal: new AbortController().signal })
+    const call = { sessionID: id, agent, id: "call_" + (sequence + 1), messageID: "msg_tool_" + (sequence + 1),
+      signal: new AbortController().signal }
+    if (action === "check_decision") {
+      const time = {created: sequence + 1}
+      append(id, {type: "assistant", id: call.messageID as never, agent: agent as never, time,
+        model: {id: "test", providerID: "offline"} as never, content: [
+          {type: "tool", id: call.id, name: TOOL, time, state: {status: "running", input, metadata: {}}},
+        ]})
+    }
+    const { content, metadata } = await registered!.execute(input, call)
+    if (action === "check_decision")
+      histories.set(id, history(id).filter(row => row.type !== "assistant" || row.id !== call.messageID))
     const output = JSON.parse(content)
     assistant(id, TOOL, input, output, agent)
     return { output, diagnostic: metadata?.algLearning }
@@ -461,6 +472,48 @@ test("decision completion checks the active proposal once per revision and reope
     expect(calls).toBe(2)
   }), ioTimeoutMs)
 
+test("only the exact running review may change its envelope during evidence validation", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    let reviews = 0
+    h.onReview(() => {
+      reviews++
+      return {outcome: "supports", issue: "none", source: 1, quote: "Measurement is 8."}
+    })
+    for (const id of ["stream", "proposal", "parallel", "superseded", "call", "source"]) {
+      h.user(id, "Evaluate new.md.")
+      h.markdown(id, "new.md", "Measurement is 8.")
+      let changes = 0
+      h.onSourcePath(() => {
+        const rows = h.history(id)
+        const row = rows.at(-1)
+        if (row?.type !== "assistant") return
+        const part = row.content[0]
+        if (part?.type !== "tool" || part.state.status !== "running") return
+        changes++
+        if (id === "superseded") return h.user(id, "Evaluate a later request.")
+        if (id === "source") {
+          const previous = rows.at(-2)
+          if (previous?.type !== "assistant") throw new Error("missing fixture")
+          h.replace(id, [...rows.slice(0, -2), {...previous, time: {created: changes + 20}}, row])
+          return
+        }
+        const content = id === "proposal" ? [{...part, state: {...part.state, input: {...part.state.input, proposal: "Changed"}}}] :
+          id === "parallel" ? [part, {...part, name: readTool, id: "additional"}] :
+          id === "call" ? [{...part, id: "different"}] : row.content
+        h.replace(id, [...rows.slice(0, -1), {...row, time: {created: changes + 30}, content}])
+      })
+      const result = await h.call(id, "check_decision", {proposal: "It measured 8."})
+      expect(changes).toBeGreaterThan(0)
+      if (id === "stream") expect(result.outcome).toBe("supports")
+      else if (id === "parallel") expect(result.error).toBe("DECISION_REQUIRES_SINGLE_CALL")
+      else if (id === "superseded") expect(result.error).toBe("DECISION_CALL_STALE")
+      else if (id === "source") expect(result.error).toBe("DECISION_CONTEXT_UNAVAILABLE")
+      else expect(result.error).toBe("DECISION_CALL_MISMATCH")
+    }
+    expect(reviews).toBe(1)
+  }), ioTimeoutMs)
+
 test("checks require authorization, complete evidence and the same decision during generation", () =>
   isolated(async (directory, attach) => {
     const id = "review-race"
@@ -471,7 +524,7 @@ test("checks require authorization, complete evidence and the same decision duri
     const h = await attach(directory, completionOptions)
     h.user(id, "Evaluate new.md and old.md.")
     h.markdown(id, "new.md", "Measurement is 8.")
-    expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
+    expect((await h.call(id, "check_decision", proposed)).error).toBe("DECISION_EVIDENCE_INCOMPLETE")
     h.markdown(id, "old.md", "Cutoff is 7.")
     h.blockSourcePath()
     expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
@@ -484,6 +537,22 @@ test("checks require authorization, complete evidence and the same decision duri
     })
     expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
     expect(calls).toBe(1)
+    expect((await h.request(id)).actions).not.toContain("check_decision")
+  }), ioTimeoutMs)
+
+test("identical observations with distinct receipts trigger guidance only within one decision", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "repeat-bytes"
+    const guidance = async () => JSON.stringify((await h.request(id)).request.system)
+    h.user(id, "Evaluate notes.md.")
+    h.markdown(id, "notes.md", "Measurement is 8.")
+    expect(await guidance()).not.toContain("unchanged information")
+    h.markdown(id, "notes.md", "Measurement is 8.")
+    expect(await guidance()).toContain("unchanged information")
+    h.user(id, "Reassess notes.md.")
+    expect(await guidance()).not.toContain("unchanged information")
+    h.markdown(id, "notes.md", "Measurement is 9.")
     expect((await h.request(id)).actions).not.toContain("check_decision")
   }), ioTimeoutMs)
 
