@@ -27,18 +27,39 @@ lost one Build success. Both ALG arms recovered all required evidence.
 One wrong draft improved after review and one correct draft deteriorated.
 Phase 5 remains open. Leave the context and topology defaults unchanged.
 
-**Next decision.** Can a challenged owner improve a wrong answer while
-preserving correct decisions and the scope of the current request?
-Freeze a new matched comparison before live calls. Use the same recovery
-and evidence path with review on and off, alongside Build. Pair each
-problem with a version that requests an additional conclusion and a version
-that explicitly excludes it. Include unknown but material evidence and
-an immaterial missing field. Grade the original and delivered answers
-separately. Record any correct decision made worse, false support,
-unanswered challenge or missing comparison. Require a verified repair
-with no lost successes before testing savings or promotion. Then restore
-the retrieval comparison on fresh independent cases. The original four
-remain regression cases only.
+**Update after preview.35.** The [paired scope study](../packages/v2-preview/evidence/decision-scope.md)
+yielded one gain over each comparator and three ties. The gain occurred
+without a checker verdict. A separate probe found a supported but incorrect
+answer. Preview.36 excludes incomplete review histories from new lessons
+and separates an ungraded proposal from a missed review. A complete review
+history can still contain a mistaken judgment.
+
+**Next decision.** Can independent review correct a spontaneous error
+without approving an unrequested claim or losing a correct answer?
+
+1. Record which conclusions the user requested, excluded or left ambiguous
+   separately from which conclusions the available evidence supports.
+   For structured tasks, take scope from the declared task contract. For
+   free text, require the reviewer to justify each asserted conclusion
+   against the current request. Treat unclear scope as unresolved. A
+   required output field alone does not establish that a user asked the
+   underlying question. Keep grading keys outside the host.
+2. Test counterexamples offline first. Vary scope while holding records
+   fixed, then vary proof of execution while holding the request fixed.
+   Protect legitimate corrections after a new observation. Keep broken
+   attempts in the denominator even if a later proposal is supported.
+3. Freeze fresh, independently checked cases. Compare Build, recovery
+   alone and recovery with review. Require a linked check for every
+   eligible decision, a verified repair of a naturally wrong first draft,
+   zero false approvals, zero correct drafts made worse and zero lost
+   comparator successes. Show costs and paired results per independent
+   problem. A win without a check earns no checker credit.
+4. Once review qualifies, repeat the fresh-session comparison with and
+   without a learned method against Build. Require a gain on a new
+   problem, preserved prior successes and clean changed-rule and unrelated
+   controls. Keep automatic promotion and context reduction disabled.
+   Reserve broad claims for the preregistered independent-family analysis
+   in the [benchmark protocol](../packages/v2-preview/benchmark/generalization-protocol.md).
 
 ## Sequence and release decisions
 

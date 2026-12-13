@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.34 and its preview.33 baseline, see [review and transfer results](evidence/decision-milestones.md),
+For preview.36, see [review coverage after compaction](evidence/decision-scope.md),
+[earlier review and transfer results](evidence/decision-milestones.md),
 [study design](benchmark/decision-milestones.md),
 [checked decisions](evidence/decision-completion.md),
 [decision recovery](evidence/decision-recovery.md),
@@ -195,10 +196,13 @@ answer can still be wrong. The idle receipt under
 to its proposal, evidence and review. The new receipts contain hashes and
 fixed classifications. Normal host history can contain full tool arguments.
 
-Preview.34 requires both `action` and `proposal` on the decision-only tool
-offer. Put the entire proposed answer in one string, including citations.
-An invalid argument can report a fixed `proposal_issue` without echoing
-unknown keys. The `scope` challenge distinguishes excluded questions from
+Preview.35 names the tool and both required fields in the owner's instructions.
+Call `alg_investigation` with `action` set to `"check_decision"` and the
+entire proposed answer, including citations, in a single `proposal` string.
+An invalid call can report a fixed `action_issue` or `proposal_issue`
+without echoing unknown keys. The owner is asked to correct invalid
+arguments once. A refused call never counts as a review.
+The `scope` challenge distinguishes excluded questions from
 questions with insufficient evidence. Retest the disputed claim against
 the current request and sources. Revise only when warranted. Keeping a
 correct answer after a mistaken challenge earns no verification credit.
@@ -254,7 +258,15 @@ Disable `postAnswerLearning` and remove its navigation list to stop new
 proposals. The explicit `methodTrial` mode is separate.
 
 When `decisionCompletion` and `postAnswerLearning` are both enabled, only
-an exact supported delivery is eligible for a new lesson. A separate
+an exact supported delivery with a complete review history is eligible
+for a new lesson. Preview.36 checks the current decision turn against
+the saved reviews. It accepts first-pass support or a challenge followed
+by support for a changed proposal. The owner may gather new evidence
+between reviews. A refused ALG call, an invalid verdict or a missing
+review record disqualifies the turn from learning even if the owner
+later delivers a supported answer. A new question after compaction can
+qualify using recovered evidence. An interrupted question carried across
+a cut lacks the full native turn and cannot seed a lesson. A separate
 proposal must cite every source. Its private evidence ledger checks the
 original read identities across compaction and links the lesson to the
 delivery receipt. A fresh session may receive a matching idea. Neither

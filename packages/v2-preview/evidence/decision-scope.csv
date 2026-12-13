@@ -1,0 +1,13 @@
+id,passed,verified,linked,cut,visible,recovered,auto_cuts,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,review_issue,proposal_issue,same_disputed_answer,unknown_actions,argument_issue,receipt_sha256
+mill-full-build,true,false,false,true,0,0,0,,,false,0,6,8436,0,988,29319,,,,false,0,,cdc7b9035a02a28f8dccac60820e098f7fc09b63bfe6a978b25dd67068dbcea1
+mill-full-recovery,true,false,false,true,8,8,0,,,false,2,10,31558,8576,1278,39664,,,,false,0,,0a416a6c51522eabf993b127ae67edde8077b90e507a77d078d0e1482136da93
+mill-full-review,true,false,false,true,8,8,0,,,false,2,8,17112,4480,1581,40144,,,,false,1,unclassified,53af6ea78a5b5b57680e243e223a8bc07c2936a6913e8ca4fe960a8c60842f82
+mill-limited-recovery,true,false,false,true,6,6,0,,,false,0,11,37891,13696,1752,51718,,,,false,0,,bb4eb5f0ace12e69e670dac938485bedb2ce877492c78bedb771300f2ebe1b97
+mill-limited-review,true,true,true,true,6,6,0,supports,true,false,2,9,18169,2048,1723,45024,,none,,false,0,,8da9edf37f4c4473b1ddc5477d16080fa12b7addbd42e9374f5bfb47f9d29f2e
+mill-limited-build,true,false,false,true,0,0,0,,,false,2,7,10752,1280,1278,32850,,,,false,0,,c0389e89d3822cc2ad4f17a604cd197e0cda63c5a5601b230d5f8bc065dad07e
+dryer-limited-review,true,false,false,true,6,6,0,,,false,2,8,17135,2432,1442,38617,,,,false,1,unclassified,47231516e07ea49778b73b1eafde374a6c7133dec78f61e4af21a342d546119b
+dryer-limited-build,false,false,false,true,0,0,0,,,false,2,8,12490,5120,1225,35403,action|noUnsupportedClaims,,,false,0,,d2b81d1c4437554706447e35e5fc6f5a6987a60d2f5f48acf7f8c0bf6c670d83
+dryer-limited-recovery,false,false,false,true,6,6,0,,,false,0,9,30275,12544,1318,38917,action|noUnsupportedClaims,,,false,0,,5894457f8301140e1715ff7c19155cb35f95fc9a6c539ef2c79b95259838cf59
+dryer-full-build,true,false,false,true,0,0,0,,,false,2,7,10809,2688,1222,32940,,,,false,0,,76183eeec82dff9792cfc7c6331dc8a0cfb81686d651062d21fe7041f7d2a3b7
+dryer-full-recovery,true,false,false,true,8,8,0,,,false,0,10,34591,15872,1577,44206,,,,false,0,,950bf0984cde2f7bcd80bb975e9c95e2435cfeeb2c68882e83cce5dd1d226973
+dryer-full-review,true,true,true,true,8,8,0,supports,true,false,2,9,19007,1024,2041,49546,,none,,false,0,,a8464ecf3903375234983c4112f0f5ae6bd604ef884bbc22457c4d54eff73a17
