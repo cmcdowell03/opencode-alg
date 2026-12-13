@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.33, see [review and transfer studies](benchmark/decision-milestones.md),
+For preview.34 and its preview.33 baseline, see [review and transfer results](evidence/decision-milestones.md),
+[study design](benchmark/decision-milestones.md),
 [checked decisions](evidence/decision-completion.md),
 [decision recovery](evidence/decision-recovery.md),
 the [post-answer study](evidence/post-answer-learning.md),
@@ -193,6 +194,14 @@ answer can still be wrong. The idle receipt under
 `.opencode/runs/<owner-run>/decision-check/` ties the exact answer hash
 to its proposal, evidence and review. The new receipts contain hashes and
 fixed classifications. Normal host history can contain full tool arguments.
+
+Preview.34 requires both `action` and `proposal` on the decision-only tool
+offer. Put the entire proposed answer in one string, including citations.
+An invalid argument can report a fixed `proposal_issue` without echoing
+unknown keys. The `scope` challenge distinguishes excluded questions from
+questions with insufficient evidence. Retest the disputed claim against
+the current request and sources. Revise only when warranted. Keeping a
+correct answer after a mistaken challenge earns no verification credit.
 
 Preview.31 recognizes direct English decision questions and explicit
 instructions such as “Inspect only” and “Do not use tools.” It defers

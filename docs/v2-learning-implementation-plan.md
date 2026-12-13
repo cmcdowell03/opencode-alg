@@ -20,6 +20,26 @@ the dependent live comparisons unissued. Phase 6 did not meet its entry
 condition. The Phase 7 retry trade lost a prior success, so retain the
 existing topology. The steps below remain the criteria for later trials.
 
+**Update after preview.33.** The [Linux decision studies](../packages/v2-preview/evidence/decision-milestones.md)
+qualified a real procedure and demonstrated delivery in fresh sessions.
+The four industrial comparisons produced no improvement from retrieval and
+lost one Build success. Both ALG arms recovered all required evidence.
+One wrong draft improved after review and one correct draft deteriorated.
+Phase 5 remains open. Leave the context and topology defaults unchanged.
+
+**Next decision.** Can a challenged owner improve a wrong answer while
+preserving correct decisions and the scope of the current request?
+Freeze a new matched comparison before live calls. Use the same recovery
+and evidence path with review on and off, alongside Build. Pair each
+problem with a version that requests an additional conclusion and a version
+that explicitly excludes it. Include unknown but material evidence and
+an immaterial missing field. Grade the original and delivered answers
+separately. Record any correct decision made worse, false support,
+unanswered challenge or missing comparison. Require a verified repair
+with no lost successes before testing savings or promotion. Then restore
+the retrieval comparison on fresh independent cases. The original four
+remain regression cases only.
+
 ## Sequence and release decisions
 
 | Phase | Decision | Default while measuring |
