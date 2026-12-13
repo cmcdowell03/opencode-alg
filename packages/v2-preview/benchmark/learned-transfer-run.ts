@@ -20,6 +20,7 @@ import { wireToolObjects } from "./method-transfer-script.ts"
 import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, usesDiagnosticSource, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
+import { delivered } from "./decision-recovery-run.ts"
 
 const load = async (path: string) => JSON.parse(await readFile(path, "utf8"))
 type Plan = Awaited<ReturnType<typeof transferProtocol>>
@@ -280,7 +281,11 @@ export async function verifiedProposal(source: Receipt, project: {directory: str
   const candidate = await memory.getCandidate(proposal.method)
   if (!candidate || finding?.status !== "supported" || finding.interpretation !== candidate.applicability ||
       sha256Json(finding) !== proof.finding || finding.support.length !== proof.links.length ||
-      proof.links.length !== source.reads.length || new Set(proof.links.map(r => r.id)).size !== proof.links.length) return
+      proof.links.length !== (proof.delivery ? fixture.sources.length : source.reads.length) ||
+      new Set(proof.links.map(r => r.id)).size !== proof.links.length) return
+  if (proof.delivery && (!fixture.sources.every(s => finding.support.some(ref => ref.path === s.path)) ||
+      !await delivered(project, source, proof.delivery))) return
+  if (source.checks && !proof.delivery) return
   for (const ref of finding.support) {
     const content = fixture.sources.find(s => s.path === ref.path)?.content
     const link = proof.links.find(r => r.id === ref.id)

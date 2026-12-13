@@ -567,6 +567,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     const agent = owner.agent!
     return {
       owner: { id: owner.id, agent },
+      checkedDecision: config.decisionCompletion,
       ...(trial && { trial, freshHistory: () => ctx.session.context({ sessionID: owner.id }) }),
       ...(config.experienceCapture && view && { experience: { project: owner.projectID, revision: view.decision_revision,
         review: view.decisionSources?.review } }),

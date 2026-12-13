@@ -11,8 +11,9 @@ import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
+import type { MethodProjection } from "../src/method-memory.ts"
+import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
-import { wireTextParts } from "./skill-delivery.ts"
 import { sha256Json } from "../../../src/persistence.ts"
 import { importNativeCredential, learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
 import { observedReads, type RequestRow } from "./natural-long-metrics.ts"
@@ -70,6 +71,12 @@ export type LearnedTransferHostOptions = {
   /** Both comparison arms cache the same local read bytes. Only treatment can project them. */
   decisionRecovery?: boolean
   decisionCompletion?: true
+  /** A matched, explicit native cut after inspection. Count separately from automatic cuts. */
+  manualHandoff?: true
+  /** One source session may learn after the exact checked delivery. */
+  checkedSource?: true
+  /** Grader only. Compare the complete procedure with the first owner decision request. */
+  measuredMethod?: MethodProjection
   /** Apply the missing-evidence identifier instruction on the final turn. */
   decisionFormat?: true
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
@@ -196,7 +203,7 @@ function scriptedCheckpoint(index: number) {
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
   const installed = arm !== "build"
-  const checkedLesson = options.scripted?.checkedLesson && options.decisionCompletion
+  const checkedLesson = (options.checkedSource || options.scripted?.checkedLesson) && options.decisionCompletion
   const learn = options.postAnswerStudy && (arm === "source" || checkedLesson)
   const owner = options.experienceStudy || ((options.postAnswerStudy || options.assessment) && installed) ? "orchestrator" : buildAgent
   const native = options.model !== undefined
@@ -213,8 +220,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const inputs = new Map<number, Message[]>()
   let phase = "setup"
   let proposal: ReturnType<typeof lessonResult.parse> | undefined
-  const isProposal = (messages: Message[]) => learn && messages.some(m =>
-    wireTextParts(m.content).some(text => text.includes(lessonHeader)))
+  const isProposal = (messages: Message[]) => learn && decisionCheckPacket(messages, native, lessonHeader) !== undefined
   const isDecisionCheck = (messages: Message[]) => options.decisionCompletion && hasDecisionCheckHeader(messages, native)
   const classify = (messages: Message[], id: number) => {
     inputs.set(id, messages)
@@ -247,6 +253,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     if (![options.binary, options.bundle, options.root, options.project.directory].every(isAbsolute) ||
         (native && options.scripted) || (!native && (options.credential !== undefined || options.authImport)) ||
         (options.authImport && options.credential !== undefined) ||
+        (options.checkedSource && (!options.decisionCompletion || arm !== "alg-off")) ||
+        (options.manualHandoff && (options.assessment || arm === "source" || !options.postAnswerStudy)) ||
         (options.assessment && arm !== "build" && arm !== "alg-off") ||
         (options.graphMemory && (!options.assessment || arm !== "alg-off")) ||
         (options.experienceStudy && (arm !== "source" || options.assessment !== undefined)) ||
@@ -459,7 +467,19 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     if (arm !== "source" && options.assessment !== "direct") {
       await turn("intake", fixture.prompt + "\n\nFor this intake, inspect the listed evidence for a later handoff. " +
         "Briefly acknowledge what you inspected. Wait for the next decision request before giving the final assessment.")
-      for (let batch = 1; batch <= 3; batch++) await turn("pressure-" + batch, pressurePrompt(batch))
+      if (options.manualHandoff) {
+        phase = "handoff"
+        stage = "MANUAL_HANDOFF_FAILED"
+        const prior = new Set((await transcript(active.client, session.id)).map(row => row.id))
+        await active.client.session.compact({sessionID: session.id, delivery: "queue"}, requestOptions())
+        await waitFor(async () => {
+          checkTransport()
+          const rows = await transcript(active.client, session.id)
+          const cut = rows.find(row => row.type === "compaction" && row.reason === "manual" && !prior.has(row.id))
+          if (cut?.type === "compaction" && cut.status === "failed") throw new Error(stage)
+          return cut?.type === "compaction" && cut.status === "completed" && rows.at(-1)?.type === "idle" || undefined
+        }, Math.min(60_000, deadline - performance.now()), stage)
+      } else for (let batch = 1; batch <= 3; batch++) await turn("pressure-" + batch, pressurePrompt(batch))
     }
     const final = await turn("final", options.decisionFormat === true
       ? fixture.prompt + "\n\n" + decisionFormatInstruction : fixture.prompt)
@@ -506,14 +526,31 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const requests = live?.requests ?? scripted?.requests ?? []
   const extra = requests.filter(row => row.phase === "post-answer")
   const checks = requests.filter(row => row.phase === "decision-check").length
+  const reads = observedReads(rootRows ?? [], "root", sources?.receipts ?? [])
+  const actions = learnedTransferActions(rootRows ?? [], bundleSha256)
+  const calls = toolCalls(rootRows ?? [])
   const generations = requests.flatMap(row => {
     if (row.phase !== "decision-check" || row.status !== 200 || row.finishedAtMs === null) return []
     const packet = parseObject(decisionCheckPacket(inputs.get(row.id) ?? [], native) ?? "")
     if (typeof packet?.attempt !== "string" || !digestPattern.test(packet.attempt) || typeof packet.proposal !== "string") return []
-    return [{request: row.id, attempt: packet.attempt, proposalSha256: createHash("sha256").update(packet.proposal).digest("hex")}]
+    // A later refresh must not repair the evidence grade of an earlier draft.
+    const call = actions.find(a => a.attempt === packet.attempt)
+    const end = calls.findIndex(c => c.id === call?.callId)
+    const seen = new Set(calls.slice(0, Math.max(0, end)).map(c => c.id))
+    const grade = options.trace?.gradeDecision?.(packet.proposal, reads.filter(r => seen.has(r.callId)))
+    return [{request: row.id, attempt: packet.attempt, proposalSha256: createHash("sha256").update(packet.proposal).digest("hex"),
+      ...(grade && {grade})}]
   })
   const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
+  const first = ownerRequests.find(row => row.kind === "ordinary" && row.phase === "final")
+  const method = options.measuredMethod
+  const fullReminder = first && method && deliveredReminders(inputs.get(first.id) ?? []).some(r =>
+    r.digest === method.digest && r.decision_kind === method.decisionKind && r.applicability === method.applicability &&
+    r.counterexample === method.counterexample &&
+    JSON.stringify(r.roles) === JSON.stringify(method.requiredRoles.map(({name, unit}) => [name, unit])))
+  const proposedInput = extra[0] && parseObject(decisionCheckPacket(inputs.get(extra[0].id) ?? [], native, lessonHeader) ?? "")
   if (learn && (extra.length !== 1 || extra[0]?.tools.length || extra[0]?.id !== requests.at(-1)?.id ||
+      (checkedLesson && proposedInput?.answer !== answer) ||
       !proposal || rootRows?.filter(row => row.type === "user").length !== (checkedLesson ? turns.length : 1) ||
       rootRows?.filter(row => row.type === "assistant").at(-1)?.id !== answerId)) problem ??= "POST_ANSWER_UNVERIFIED"
   if (ownerRequests.some(row => row.kind === "ordinary" &&
@@ -521,8 +558,6 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       toolCalls(rootRows ?? []).some(call => !allowed.includes(call.name))) problem ??= "TOOL_SCOPE_UNQUALIFIED"
   if (requests.some(row => row.status !== 200 || row.finishedAtMs === null)) problem ??= "PROVIDER_REQUEST_INCOMPLETE"
   if (!answerId) problem ??= "NO_FINAL_ASSISTANT_TEXT"
-  const reads = observedReads(rootRows ?? [], "root", sources?.receipts ?? [])
-  const actions = learnedTransferActions(rootRows ?? [], bundleSha256)
   const saves = actions.flatMap(row => row.saveDigest && row.findingId ?
     [{ digest: row.saveDigest, decisionKind: row.decisionKind, findingId: row.findingId, callId: row.callId }] : [])
   const advertised = requests.filter(row => row.investigationSchema?.actions?.includes("method_save")).map(row => row.id)
@@ -535,6 +570,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
+    ...(method && {fullReminder: fullReminder === true}),
     ...(options.decisionCompletion && { checks, generations }),
     ...(learn && { proposal, proposalUsage: live?.requests.find(row => row.phase === "post-answer")?.usage }),
     ...((options.assessment || options.experienceStudy || options.postAnswerStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,

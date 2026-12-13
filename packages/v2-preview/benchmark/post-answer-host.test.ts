@@ -16,7 +16,22 @@ import { sha256Json } from "../../../src/persistence.ts"
 import { scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { MethodMemory } from "../src/method-memory.ts"
 import { verifiedProposal } from "./learned-transfer-run.ts"
-import { startNativeObserver } from "./native-observer.ts"
+import { nativeBody, startNativeObserver } from "./native-observer.ts"
+import { lessonHeader } from "../src/post-answer.ts"
+
+test("a lesson generation requires a real instruction, one text packet and no continuation state", () => {
+  const system = {type: "message", role: "developer", content: lessonHeader + "\nReview one completed answer."}
+  const user = {type: "message", role: "user", content: [{type: "input_text", text: "packet"}]}
+  const read = (input: unknown[], extra = {}) => nativeBody(JSON.stringify({model: "fixture", stream: true,
+    input, ...extra}), "fixture").lessonIsolated
+  expect(read([system, user])).toBeTrue()
+  expect(read([user], {instructions: system.content})).toBeTrue()
+  expect(read([user, user])).toBeUndefined()
+  expect(read([system, user, {type: "reasoning"}])).toBeFalse()
+  expect(read([system, user], {conversation: "hidden"})).toBeFalse()
+  expect(read([system, user], {previous_response_id: "hidden"})).toBeFalse()
+  expect(read([system, {...user, content: [...user.content, {type: "input_image", image_url: "hidden"}]}])).toBeFalse()
+})
 
 test("native proposal accounting rejects tools, history, out-of-order and repeated calls", async () => {
   for (const mode of ["disabled", "early", "tools", "history", "ordinary", "once"]) {
@@ -74,6 +89,11 @@ test.skipIf(!binary)("installed owner learns only after a checked decision and t
     const memory = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
     const proposal = await verifiedProposal(learned, project, memory, learningSource)
     expect(proposal?.digest).toBeTruthy()
+    expect(await verifiedProposal({...learned, generations: []}, project, memory, learningSource)).toBeUndefined()
+    expect(await verifiedProposal({...learned, answerId: "other"}, project, memory, learningSource)).toBeUndefined()
+    expect(await verifiedProposal({...learned, reads: learned.reads.slice(1)}, project, memory, learningSource)).toBeUndefined()
+    expect((await verifiedProposal({...learned, reads: [...learned.reads, ...learned.reads]}, project, memory, learningSource))?.digest)
+      .toBe(proposal?.digest)
     const state = await projectCheckpoint(project.directory, join(root, "forks"))
     const frozen = await state.freezeQualified({project: project.id, qualified: [proposal!.digest]})
     expect(frozen.catalog?.status).toBe("matched")

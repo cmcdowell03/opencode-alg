@@ -17,7 +17,7 @@ const format = [
 type EvidenceFile = { path: `${string}.md`; lines: readonly (readonly [fact: string | null, text: string])[] }
 type Decision = Omit<Parameters<typeof bindLearnedTransferOracle>[1], "required" | "optional">
 
-function defineCase(id: string, question: string, files: readonly EvidenceFile[], decision: Decision) {
+export function defineCase(id: string, question: string, files: readonly EvidenceFile[], decision: Decision) {
   const packet: LearningCase = {
     id,
     prompt: `${question}\n\nFiles: ${files.map(file => file.path).join(", ")}.\n\n${format}`,

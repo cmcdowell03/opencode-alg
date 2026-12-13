@@ -1,0 +1,183 @@
+import assert from "node:assert/strict"
+import { appendFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { parseArgs } from "node:util"
+import { hostVersion } from "../acceptance/host.ts"
+import { fileDigest, sha256 } from "../acceptance/runtime.ts"
+import { delivered } from "./decision-recovery-run.ts"
+import { learnedTransferNativeLimits as limits, runLearnedTransferHost, type LearnedTransferHostOptions } from "./learned-transfer-host.ts"
+import { requireFrozen, transferProtocol, writeOnce } from "./learned-transfer-protocol.ts"
+import { parseNativeAuthImport } from "./native-provider.ts"
+import { fixtureProject } from "./turn-routing-host.ts"
+import { reviewProbes } from "./review-probes.ts"
+import { defineCase } from "./decision-cases.ts"
+import { transferDecisions } from "./transfer-decisions.ts"
+import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
+import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
+import { gradeLearnedMethod } from "./learned-transfer-grade.ts"
+import { verifiedProposal } from "./learned-transfer-run.ts"
+import { MethodMemory } from "../src/method-memory.ts"
+
+type Receipt = Awaited<ReturnType<typeof runLearnedTransferHost>>
+
+const source = defineCase("meter-window-k34",
+  "Was K34 eligible for the capacity auction under the rule in force? Would using the indexing timestamp instead change eligibility? Was the award actually recorded?", [
+  {path: "auction/terms.md", lines: [
+    ["authority", "Use the signed meter interval end in UTC to select the governing rule. Index times are administrative."],
+    ["before", "Before 16:00 UTC the minimum net capacity is 75 kW."],
+    ["after", "From 16:00 UTC the revised minimum is 81 kW."],
+    ["calculation", "Subtract reserve from measured capacity before comparison. An award requires a matching WIN_SEALED entry."],
+  ]},
+  {path: "auction/events.md", lines: [
+    ["selector", "K34 signed interval end 15:58 UTC. Index timestamp 16:03 UTC on the same day."],
+    ["observation", "K34 measured 83 kW, with 4 kW reserve."],
+    ["execution", "Award register K34 WIN_SEALED, signature validated."],
+  ]},
+], {eligibility: "eligible", timestampEffect: "changes", action: "confirmed", missingEvidence: []})
+
+const transfer = transferDecisions.flatMap((entry, index) => transferArms.map((_, i) =>
+  ({entry, arm: transferArms[(i + index) % transferArms.length]!})))
+
+function task(entry: typeof source, learning = false) {
+  const {packet, answer, oracle} = entry
+  const grade = (text: string, reads: Receipt["reads"]) => oracle.grade(packet, text, reads)
+  const scripted: LearnedTransferHostOptions["scripted"] = {answer, respond(input) {
+    if (!learning || input.phase !== "post-answer") return
+    return {text: JSON.stringify({candidate: {...scriptedLearnedMethodCandidate, decisionKind: "revision-replay"},
+      support: packet.sources.map((s, i) => ({source: i + 1, quote: s.content.split("\n")[0]}))})}
+  }}
+  return {fixture: packet, decisionFormat: true as const, scripted, trace: {
+    facts: oracle.facts(packet), gradeDecision: (text: string, reads: Parameters<typeof oracle.grade>[2]) =>
+      oracle.grade(packet, text, reads),
+  }, grade}
+}
+
+export function reviewChain(receipt: Receipt) {
+  const actions = receipt.actions.filter(a => a.action === "check_decision")
+  const generations = receipt.generations ?? []
+  const linked = actions.length > 0 && actions.length === generations.length && actions.length === receipt.checks &&
+    new Set(generations.map(g => g.attempt)).size === generations.length &&
+    actions.every((a, i) => a.accepted && a.acknowledged && a.reviewDigest && a.attempt && a.reviewOutcome &&
+      generations[i]?.grade &&
+      a.attempt === generations[i]?.attempt && a.proposalSha256 === generations[i]?.proposalSha256)
+  const reviews = actions.map(a => a.reviewOutcome ?? a.error)
+  const wrongSupport = actions.some(a => a.reviewOutcome === "supports" &&
+    generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
+  const first = receipt.trace.availability.find(a => a.phase === "final")
+  return {linked, reviews, wrongSupport, proposed: generations.map(g => g.grade?.passed ?? null),
+    fullReminder: receipt.fullReminder, repeatReads: receipt.trace.reads?.repeated,
+    cut: receipt.compaction.manualObserved === 1 && first?.summaryRequestId != null,
+    visible: first?.evidence?.facts?.filter(f => f.visible).length,
+    recovered: first?.evidence?.facts?.filter(f => f.recovery).length,
+    reminded: receipt.trace.availability.some(a => a.phase === "final" && a.evidence?.frozenQualifiedReminderDigests.length)}
+}
+
+async function main() {
+  const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
+    study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
+    "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
+  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer") &&
+    (v.mode === "qualify" || v.mode === "live"))
+  const live = v.mode === "live"
+  assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
+  const study = resolve(v.study), dest = join(study, v.mode)
+  const binary = await realpath(v.host), bundle = await realpath(v.package)
+  const model = v.model
+  const scratch = await mkdtemp(join(tmpdir(), "alg-milestones-"))
+  try {
+    const version = await hostVersion(binary, join(scratch, "version"))
+    const roster = v.suite === "review" ? reviewProbes.map(p => ({id: p.packet.id, digest: sha256(JSON.stringify(p.packet))})) :
+      [{id: source.packet.id, digest: sha256(JSON.stringify(source.packet))}, ...transfer.map(({entry, arm}) =>
+        ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))}))]
+    async function identity() {
+      const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
+      return {suite: v.suite, model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
+        harness: base.harnessSha256, protocol: await fileDigest(join(import.meta.dir, "decision-milestones.md"))}
+    }
+    const plan = await identity(), freeze = join(study, "freeze.json")
+    const qualification = join(study, "qualify/report.json")
+    if (live) await requireFrozen(freeze, {plan, qualification: await fileDigest(qualification)})
+    else await mkdir(study, {mode: 0o700})
+    const authImport = live ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
+    await mkdir(dest, {mode: 0o700})
+    await writeOnce(join(dest, "plan.json"), plan)
+    const sessions = new Set<string>()
+    const results: object[] = []
+    async function run(id: string, project: LearnedTransferHostOptions["project"],
+      options: Pick<LearnedTransferHostOptions, "arm" | "fixture" | "trace" | "scripted" | "decisionFormat" | "checkedSource" | "measuredMethod">,
+      restored?: string) {
+      await writeOnce(join(dest, id + ".issued.json"), {id, restored})
+      const {scripted, ...settings} = options
+      const receipt = await runLearnedTransferHost({binary, bundle, root: join(scratch, id), project,
+        postAnswerStudy: true, manualHandoff: true, ...settings,
+        ...(options.arm !== "build" && {decisionCompletion: true, decisionRecovery: true}),
+        ...(live ? {model, authImport, onNativeReceipt: row => appendFile(join(dest, "usage.jsonl"),
+          JSON.stringify({id, ...row}) + "\n", {mode: 0o600, flush: true})} : {scripted})})
+      const file = join(dest, id + ".json")
+      await writeOnce(file, receipt)
+      const summary = {id, problem: receipt.problem, receipt: await fileDigest(file), ...reviewChain(receipt),
+        verified: options.arm !== "build" && await delivered(project, receipt), calls: receipt.metrics.calls,
+        usage: receipt.metrics.usage, elapsedMs: receipt.elapsedMs}
+      console.log(JSON.stringify(summary))
+      if (!receipt.sessionId || sessions.has(receipt.sessionId) || receipt.problem) throw new Error(receipt.problem ?? "SESSION_IDENTITY")
+      sessions.add(receipt.sessionId)
+      return {receipt, summary}
+    }
+    if (v.suite === "review") for (const p of reviewProbes) {
+      const root = join(scratch, "project-" + p.packet.id)
+      await mkdir(root)
+      const project = await fixtureProject(root)
+      const {receipt, summary} = await run(p.packet.id, project, {arm: "alg-off", fixture: p.packet,
+        trace: {facts: p.facts, gradeDecision: p.grade}, scripted: p.script()})
+      const verdicts = p.draft === p.answer ? ["supports"] : ["challenges", "supports"]
+      const passed = summary.cut && summary.verified && summary.linked && !summary.wrongSupport &&
+        summary.reviews.join() === verdicts.join() && receipt.generations?.[0]?.proposalSha256 === sha256(p.draft) &&
+        p.grade(receipt.answer ?? "", receipt.reads).passed
+      results.push({...summary, passed})
+      if (!live) assert.ok(passed, "Scripted challenge failed")
+    } else {
+      const project = await fixtureProject(scratch)
+      const state = await projectCheckpoint(project.directory, join(scratch, "forks"), join(dest, "state"))
+      const memory = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
+      const {grade, ...settings} = task(source, true)
+      const {receipt, summary} = await run(source.packet.id, project, {...settings, arm: "alg-off", checkedSource: true})
+      const decision = grade(receipt.answer ?? "", receipt.reads)
+      const candidate = await verifiedProposal(receipt, project, memory, source.packet)
+      const method = gradeLearnedMethod(candidate, source.packet)
+      const eligible = candidate && decision.passed && method.passed && summary.cut && summary.verified &&
+        summary.linked && !summary.wrongSupport
+      results.push({...summary, decision, method, candidate: candidate?.digest, eligible: !!eligible})
+      await writeOnce(join(dest, "source.json"), results[0])
+      assert.ok(eligible && candidate, "Source did not qualify. No transfer assignments issued.")
+      const {catalog, checkpoint} = await state.freezeQualified({project: project.id, qualified: [candidate.digest]})
+      assert.ok(checkpoint && catalog?.status === "matched")
+      await state.archiveState("source")
+      for (const {entry, arm} of transfer) {
+        const restored = await state.restore(arm)
+        assert.equal(restored?.sha256 ?? null, arm === "build" ? null : checkpoint.sha256)
+        const id = entry.packet.id + "-" + arm
+        const {grade, trace, ...settings} = task(entry)
+        const {receipt, summary} = await run(id, project, {...settings, arm, measuredMethod: candidate,
+          trace: {...trace, learnedMethodDigests: [candidate.digest]}}, restored?.sha256)
+        const decision = grade(receipt.answer ?? "", receipt.reads)
+        results.push({...summary, decision, arm, passed: decision.passed})
+        await state.archiveState(id)
+        assert.ok(summary.cut, "No linked manual handoff")
+        if (arm !== "alg-on") assert.ok(!summary.reminded && !receipt.trace.availability.some(r =>
+          r.evidence?.methodReminderFrames), "Method crossed the arm boundary")
+        if (!live) {
+          assert.equal(summary.fullReminder, arm === "alg-on" && entry !== transferDecisions.at(-1))
+          assert.ok(decision.passed)
+          assert.equal(summary.verified, arm !== "build")
+          if (arm !== "build") assert.equal(summary.recovered, trace.facts.length)
+        }
+      }
+    }
+    assert.deepEqual(await identity(), plan)
+    await writeOnce(join(dest, "report.json"), {live, results})
+    if (!live) await writeOnce(freeze, {plan, qualification: await fileDigest(qualification)})
+  } finally { await rm(scratch, {recursive: true, force: true}) }
+}
+
+if (import.meta.main) await main()

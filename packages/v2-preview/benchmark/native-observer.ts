@@ -13,6 +13,7 @@ import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest }
 
 export const nativeObserverID = "paired-benchmark-native-observer"
 const decisionHeader = "ALG independent decision check v1"
+const lessonHeader = "ALG independent post-answer proposal v1"
 export const maxDecisionChecks = 2
 
 function singleText(content: unknown) {
@@ -25,18 +26,20 @@ function isSystem(message: Message, native: boolean) {
     (message.role === "developer" || message.wireSource === "responses.instructions"))
 }
 
-export function hasDecisionCheckHeader(messages: Message[], native: boolean) {
+function hasHeader(messages: Message[], native: boolean, header: string) {
   return messages.some(message => isSystem(message, native) && wireTextParts(message.content).some(text =>
-    text.split(/\r?\n/, 1)[0] === decisionHeader))
+    text.split(/\r?\n/, 1)[0] === header))
 }
 
-export function decisionCheckPacket(messages: Message[], native: boolean) {
+export const hasDecisionCheckHeader = (messages: Message[], native: boolean) => hasHeader(messages, native, decisionHeader)
+
+export function decisionCheckPacket(messages: Message[], native: boolean, header = decisionHeader) {
   const [system, user] = messages
   if (messages.length !== 2 || !system || !user || !isSystem(system, native) || user.role !== "user" ||
       messages.some(message => message.tool_calls !== undefined || message.tool_call_id !== undefined)) return
   const instructions = singleText(system.content)
-  if (!instructions || !hasDecisionCheckHeader([system], native) ||
-      !instructions.slice(decisionHeader.length).trim()) return
+  if (!instructions || !hasHeader([system], native, header) ||
+      !instructions.slice(header.length).trim()) return
   return singleText(user.content) || undefined
 }
 
@@ -63,6 +66,7 @@ type Beginning = {
   messages: Message[]; tools: string[]
   investigationSchema: ReturnType<typeof investigationSchema>
   decisionCheckIsolated?: boolean
+  lessonIsolated?: boolean
 }
 type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string; answerDigest?: string
   httpStatus?: number; media?: ReturnType<typeof responseMedia>; invalidFraming?: boolean; outputBudgetExhausted?: boolean
@@ -151,13 +155,17 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
   const bytes = Buffer.byteLength(text)
   if (bytes > limitsFor(profile).requestBytes) throw new Error("NATIVE_REQUEST_BYTES_EXCEEDED")
   const decisionCheck = hasDecisionCheckHeader(messages, true)
+  const lesson = hasHeader(messages, true, lessonHeader)
+  const items = body.input
+  const isolated = (header: string) => decisionCheckPacket(messages, true, header) !== undefined &&
+    body.previous_response_id == null && body.conversation == null && items.every(value => {
+      const row = record(value)
+      return row && (row.type === undefined || row.type === "message") && singleText(row.content) !== undefined &&
+        row.tool_calls === undefined && row.tool_call_id === undefined
+    })
   return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages),
-    ...(decisionCheck && { decisionCheckIsolated: decisionCheckPacket(messages, true) !== undefined &&
-      body.previous_response_id == null && body.conversation == null && body.input.every(value => {
-        const row = record(value)
-        return row && (row.type === undefined || row.type === "message") && singleText(row.content) !== undefined &&
-          row.tool_calls === undefined && row.tool_call_id === undefined
-      }) }),
+    ...(decisionCheck && {decisionCheckIsolated: isolated(decisionHeader)}),
+    ...(lesson && {lessonIsolated: isolated(lessonHeader)}),
   }
 }
 
@@ -226,6 +234,12 @@ export function startNativeObserver(options: {
             return fail("NATIVE_DECISION_CHECK_BLOCKED")
           if (requests.some(row => row.phase === "decision-check" && row.finishedAtMs === null))
             return fail("NATIVE_DECISION_CHECK_IN_PROGRESS")
+          if (options.decisionCompletion && options.postAnswer &&
+              (phase === "post-answer" || hasHeader(input.messages, true, lessonHeader)) &&
+              (!generate || input.lessonIsolated !== true || !hasHeader(input.messages, true, lessonHeader) ||
+                requests.at(-1)?.phase !== "final" || requests.at(-1)?.status !== 200 ||
+                !requests.some(row => row.phase === "decision-check" && row.status === 200)))
+            return fail("NATIVE_LESSON_UNVERIFIED")
           if (generate && !decisionCheck && (!options.postAnswer || options.profile !== "learned-transfer-v1" || role !== "root" ||
               !requests.length || outstanding || input.tools.length ||
               input.messages.some(m => m.role === "assistant" || m.role === "tool") ||

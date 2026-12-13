@@ -390,6 +390,47 @@ test("combined learning requires a supported delivery across the cut and restore
     expect(request.reminders.join("")).not.toContain("Private direct response")
   }), ioTimeoutMs)
 
+test("checked advice preserves the full exception and ignores schema vocabulary and exclusions", () =>
+  isolated(async (directory, attach) => {
+    const memory = new MethodMemory({directory, project, enabled: true})
+    const idea = {decisionKind: "revision-replay", requiredRoles: parent.requiredRoles,
+      applicability: "Identify the authoritative review timestamp. ".repeat(5).trim(),
+      counterexample: "Check each binding. ".repeat(10) + "Never infer completion from the decision.",
+      excludeTerms: ["archive only"]}
+    const origin = {sessionId: "source", findingId, provenanceSha256: "f".repeat(64)}
+    const candidate = await memory.saveCandidate(idea, origin)
+    const h = await attach(directory, {...completionOptions, methodRetrieval: true})
+    const question = "Would choosing a different event date affect qualification?"
+    h.user("usable", question)
+    const result = await h.request("usable")
+    expect(result.reminder).toMatchObject({digest: candidate!.digest, applicability: idea.applicability,
+      counterexample: idea.counterexample, roles: candidate!.requiredRoles.map(r => [r.name, r.unit]), recipe_available: false})
+    expect(Buffer.byteLength(result.reminders[0]!)).toBeLessThanOrEqual(2048)
+    expect(result.reminders[0]).not.toContain("method_status")
+    expect(result.actions).not.toContain("method_run")
+    const schema = "\nReturn one JSON object with eligibility, revised rule, timestamps and evidence."
+    for (const [i, text] of ["Which routes are available?" + schema, "Could I qualify for time off?",
+      question + schema + " Archive only."].entries()) {
+      h.user("negative" + i, text)
+      expect((await h.request("negative" + i)).reminders).toHaveLength(0)
+    }
+  }), ioTimeoutMs)
+
+test("checked reminders omit over-budget advice and cannot expand recipe execution scope", () =>
+  isolated(async (directory, attach) => {
+    const memory = new MethodMemory({directory, project, enabled: true})
+    const origin = {sessionId: "source", findingId, provenanceSha256: "f".repeat(64)}
+    const pinned = await memory.saveCandidate(parent, origin)
+    const h = await attach(directory, {...completionOptions, methodRetrieval: true, methodRecipes: [pin(pinned!.digest)]})
+    h.user("recipe", "Would an earlier date affect qualification?")
+    expect((await h.request("recipe")).reminders).toHaveLength(0)
+    const huge = await memory.saveCandidate({decisionKind: "revised-credit", requiredRoles: parent.requiredRoles,
+      applicability: "界".repeat(450), counterexample: "案".repeat(450)}, origin)
+    expect(huge).toBeDefined()
+    h.user("large", "Assess the revised credit.")
+    expect((await h.request("large")).reminders).toHaveLength(0)
+  }), ioTimeoutMs)
+
 test("inspection and status retain their normal tools, and incomplete or omitted sources cannot be checked", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, completionOptions)

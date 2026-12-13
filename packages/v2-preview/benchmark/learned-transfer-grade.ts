@@ -272,7 +272,8 @@ function gradeExceptionProcedure(steps: string[], diagnostic: boolean) {
 export function gradeLearnedMethod(candidate: unknown, source: LearningCase = learningSource) {
   const configurationIncident = configurationIncidents.get(source.id)
   const diagnostic = source.id === diagnosticLearningSource.id
-  if (!configurationIncident && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
+  const auction = source.id === "meter-window-k34"
+  if (!configurationIncident && source.id !== learningSource.id && !auction) throw new Error("No learned-transfer method rubric for " + source.id)
   const hasSelector = (text: string) => selector.test(text) ||
     (!!configurationIncident && configurationSelector.test(text)) || (diagnostic && setupSelector.test(text))
   const projection = record(candidate) ? candidate : {}
@@ -308,10 +309,11 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
   let sourceIndependent: boolean | null = null
   try {
     const content = JSON.stringify({ decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation })
-    const incident = configurationIncident?.packet ?? learningSource
-    const markers = configurationIncident?.markers ?? sourceMarkers
+    const incident = configurationIncident?.packet ?? (auction ? source : learningSource)
+    const markers = auction ? /\b(?:k[-_ ]?34|2026|16:00|15:58|16:03|(?:8[13]|7[59])|win[-_ ]?sealed)\b/i :
+      configurationIncident?.markers ?? sourceMarkers
     const copied = markers.test(content) || markers.test(roleText(content)) ||
-      (configurationIncident ? incident.sources.some(row => row.content.split("\n").some(line =>
+      (configurationIncident || auction ? incident.sources.some(row => row.content.split("\n").some(line =>
         line && content.includes(JSON.stringify(line).slice(1, -1)))) : sourceConclusions.test(content)) ||
       incident.sources.some(row => content.toLowerCase().includes(row.path.toLowerCase()))
     sourceIndependent = copied ? false : scope.trim() && exception.trim() && roles.length ? true : null

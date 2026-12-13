@@ -82,7 +82,7 @@ const load = async (file: string) => JSON.parse(await readFile(file, "utf8"))
 
 // Delivery credit requires three witnesses: tool receipt, isolated generation
 // and owner idle receipt. The external oracle independently grades the answer.
-async function delivered(project: {id: string; directory: string}, receipt: Receipt) {
+export async function delivered(project: {id: string; directory: string}, receipt: Receipt, deliveryDigest?: string) {
   const check = receipt.actions.filter(row => row.action === "check_decision" && row.accepted).at(-1)
   if (!receipt.checks || !receipt.answer || !receipt.sessionId || !receipt.answerId ||
       check?.reviewOutcome !== "supports" || !check.attempt || !check.reviewDigest ||
@@ -93,7 +93,8 @@ async function delivered(project: {id: string; directory: string}, receipt: Rece
   const files = await readdir(directory)
   for (const file of files.filter(name => /^[a-f0-9]{64}-delivery\.json$/.test(name))) {
     const output = await load(join(directory, file))
-    if (output.matched !== true || output.message !== sha256Json(receipt.answerId) ||
+    if ((deliveryDigest && sha256Json(output) !== deliveryDigest) ||
+        output.matched !== true || output.message !== sha256Json(receipt.answerId) ||
         output.answerSha256 !== check.proposalSha256 || output.proposalSha256 !== output.answerSha256) continue
     for (const slot of [1, 2]) {
       const name = file.slice(0, 64) + "-" + slot + "-review.json"
