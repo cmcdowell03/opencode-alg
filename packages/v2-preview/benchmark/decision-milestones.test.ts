@@ -1,4 +1,10 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { runLearnedTransferHost } from "./learned-transfer-host.ts"
+import { fixtureProject } from "./turn-routing-host.ts"
+import { delivered } from "./decision-recovery-run.ts"
 import { reviewChain } from "./decision-milestones.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { sha256 } from "../acceptance/runtime.ts"
@@ -59,6 +65,37 @@ test("the analyst controls require both original files and distinguish the two e
     return probe.grade(probe.draft, reads).passed
   })).toEqual([false, true, false])
 })
+
+const binary = process.env.LEARNED_TRANSFER_TEST_HOST
+test.skipIf(!binary)("installed refused draft is diagnosable but never becomes a linked review", async () => {
+  const root = await mkdtemp(join(resolve("."), ".lt-"))
+  try {
+    const bundle = join(root, "bundle")
+    const build = Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle])
+    expect(await build.exited).toBe(0)
+    const project = await fixtureProject(join(root, "project"))
+    const p = reviewProbes[1]!
+    const scripted = p.script()
+    let seen = 0
+    const result = await runLearnedTransferHost({binary: binary!, bundle, root: join(root, "host-run"), project,
+      arm: "alg-off", fixture: p.packet, manualHandoff: true, postAnswerStudy: true,
+      decisionRecovery: true, decisionCompletion: true, trace: {facts: p.facts, gradeDecision: p.grade},
+      scripted: {answer: p.answer, respond(input) {
+        if (input.phase === "decision-check") {
+          if (++seen === 1) return {text: JSON.stringify({outcome: "supports", issue: "none", source: 1,
+            quote: p.packet.sources[0]!.content, scope: [127]})}
+          expect(JSON.stringify(input.messages)).toContain("Use only existing positive question clause numbers")
+        }
+        return scripted.respond!(input)
+      }},
+    })
+    expect(result.problem).toBeNull()
+    expect(seen).toBe(2)
+    expect(reviewChain(result)).toMatchObject({linked: false, reviews: ["DECISION_CHECK_INVALID", "supports"],
+      reviewDetails: ["reference", null], proposed: [null, true], refusedDrafts: [true, null]})
+    expect(await delivered(project, result)).toBeTrue()
+  } finally { await rm(root, {recursive: true, force: true}) }
+}, 90_000)
 
 test("attempt correlation rejects a missing, reordered, repeated or refused generation and flags wrong support", () => {
   const actions = ["challenges", "supports"].map((reviewOutcome, i) => ({

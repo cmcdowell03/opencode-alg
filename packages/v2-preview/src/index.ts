@@ -1888,7 +1888,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             const reason = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message)
               ? error.message : "INVESTIGATION_OPERATION_REFUSED"
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: reason,
-              ...(error instanceof InvalidDecisionReview && {review_issue: error.reason}),
+              ...(error instanceof InvalidDecisionReview && {review_issue: error.reason, review_detail: error.detail,
+                ...(error.recorded && {refused_attempt: error.recorded.attempt, proposalSha256: error.recorded.proposalSha256})}),
               ...(reason === "DECISION_PROPOSAL_INVALID" && parsed.data.action === "check_decision" &&
                 { proposal_issue: proposalIssue(parsed.data) }),
               ...(error instanceof PreQueryBlockedError ? { preQuery: error.preQuery } : {}) }) }

@@ -6,7 +6,7 @@ import { hostVersion, toolCalls, type transcript } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 import { learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { learnedTransferFacts } from "./learned-transfer-grade.ts"
-import { learnedTransferActions, learnedTransferGeneration, learnedTransferHistoryPath, learnedTransferNativeLimits,
+import { learnedTransferActions, learnedTransferGeneration, learnedTransferGenerations, learnedTransferHistoryPath, learnedTransferNativeLimits,
   learnedTransferRequestMetrics, runLearnedTransferHost } from "./learned-transfer-host.ts"
 import { scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { methodCandidate } from "./method-transfer-script.ts"
@@ -70,22 +70,22 @@ const generationDigest = sha256(generationPacket.proposal)
 const generationResult = { ok: true, runtimeSha256: bundleSha256, attempt: generationPacket.attempt,
   proposalSha256: generationDigest, reviewDigest: "d".repeat(64), outcome: "supports" }
 
-function generationRows(result: object = generationResult) {
+function generationRows(result: object | string = generationResult) {
   const read = (id: string) => ({ type: "tool", name: "sources_discovery_read", id,
     state: { status: "completed", input: { path: id + ".md" }, content: [] } })
   return [{ type: "assistant", content: [read("early"), {
     type: "tool", name: "alg_investigation", id: "check", state: { status: "completed",
       input: { action: "check_decision", proposal: generationPacket.proposal },
-      content: [{ type: "text", text: JSON.stringify(result) }] },
+      content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }] },
   }, read("late")] }] as unknown as Awaited<ReturnType<typeof transcript>>
 }
 
-test("a bound decision generation is graded with strictly earlier reads", () => {
+test("a bound decision generation is graded with strictly earlier reads", async () => {
   const rows = generationRows()
   const reads = ["early", "late"].map(callId => ({
     callId, path: callId + ".md", receipt: callId, sha256: methodDigest, role: "root" as const, messageId: "message",
   }))
-  const generation = learnedTransferGeneration(7, generationPacket, learnedTransferActions(rows, bundleSha256),
+  const generation = await learnedTransferGeneration(7, generationPacket, learnedTransferActions(rows, bundleSha256),
     toolCalls(rows), reads, (proposal, observed) => {
       expect(proposal).toBe(generationPacket.proposal)
       expect(observed).toEqual(reads.slice(0, 1))
@@ -96,7 +96,7 @@ test("a bound decision generation is graded with strictly earlier reads", () => 
   })
 })
 
-test("unbound decision generations retain their receipt without invoking the grader", () => {
+test("unbound decision generations retain their receipt without invoking the grader", async () => {
   const rows = generationRows()
   const calls = toolCalls(rows)
   const [action] = learnedTransferActions(rows, bundleSha256)
@@ -112,7 +112,7 @@ test("unbound decision generations retain their receipt without invoking the gra
     { label: "ambiguous read", actions: [action!], calls: [...calls, calls[0]!] },
   ]
   for (const fixture of cases) {
-    const generation = learnedTransferGeneration(7, generationPacket, fixture.actions, fixture.calls, [], () => {
+    const generation = await learnedTransferGeneration(7, generationPacket, fixture.actions, fixture.calls, [], () => {
       throw new Error("Graded " + fixture.label)
     })
     expect(generation, fixture.label).toEqual({
@@ -125,6 +125,108 @@ const checkInstructions = "ALG independent decision check v1\nReturn a JSON revi
 const checkPacket = JSON.stringify({ question: "What happened?", proposal: "Answer", sources: [] })
 const checkSystem = { type: "message", role: "developer", content: checkInstructions }
 const checkUser = { type: "message", role: "user", content: [{ type: "input_text", text: checkPacket }] }
+
+const refusalResult = { ok: false, error: "DECISION_CHECK_INVALID", runtimeSha256: bundleSha256,
+  review_issue: "scope", review_detail: "count", refused_attempt: generationPacket.attempt, proposalSha256: generationDigest } as const
+const refusedRequest = { id: 7, phase: "decision-check", kind: "ordinary", role: "root", tools: [], status: 200,
+  finishedAtMs: 10 } satisfies Parameters<typeof learnedTransferGenerations>[0][number]
+const checkerInput = (packet = generationPacket) => [
+  { role: "system" as const, content: checkInstructions },
+  { role: "user" as const, content: JSON.stringify(packet) },
+]
+const refusalReads = ["early", "late"].map(callId => ({
+  callId, path: callId + ".md", receipt: callId, sha256: methodDigest, role: "root" as const, messageId: "message",
+}))
+
+test("a recorded refusal gets only a diagnostic grade using earlier reads", async () => {
+  for (const result of [refusalResult, {...refusalResult, review_detail: undefined}]) {
+    const rows = generationRows(result)
+    const actions = learnedTransferActions(rows, bundleSha256)
+    expect(actions[0]).toMatchObject({ accepted: false, refusedAttempt: generationPacket.attempt,
+      proposalSha256: generationDigest, invalidReview: "scope" })
+    expect(actions[0]?.reviewDetail).toBe(result.review_detail)
+    expect(actions[0]).not.toHaveProperty("attempt")
+    expect(actions[0]).not.toHaveProperty("reviewDigest")
+    expect(JSON.stringify(actions)).not.toContain("café")
+    let verified = false
+    const generations = await learnedTransferGenerations([refusedRequest], new Map([[7, checkerInput()]]),
+      false, actions, toolCalls(rows), refusalReads, (proposal, reads) => {
+        expect(verified).toBe(true)
+        expect(proposal).toBe(generationPacket.proposal)
+        expect(reads).toEqual(refusalReads.slice(0, 1))
+        return { passed: false }
+      }, async (...key) => {
+        expect(key).toEqual([generationPacket.attempt, generationDigest, "scope"])
+        verified = true
+        return true
+      })
+    expect(generations).toEqual([{request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest,
+      refusedGrade: { passed: false } }])
+  }
+})
+
+test("refusal action bindings require the acknowledged result and exact invocation", () => {
+  for (const result of [
+    {...refusalResult, runtimeSha256: methodDigest},
+    {...refusalResult, error: "DECISION_PROPOSAL_INVALID"},
+    {...refusalResult, review_issue: "private"},
+    {...refusalResult, review_detail: "private"},
+    {...refusalResult, review_issue: "json"},
+    {...refusalResult, refused_attempt: "private"},
+    {...refusalResult, proposalSha256: sha256(generationPacket.proposal.trim())},
+    {...refusalResult, reviewDigest: methodDigest},
+    '{"ok":true,' + JSON.stringify(refusalResult).slice(1),
+  ]) {
+    const [action] = learnedTransferActions(generationRows(result), bundleSha256)
+    expect(action).not.toHaveProperty("refusedAttempt")
+    expect(action).not.toHaveProperty("proposalSha256")
+    expect(action).not.toHaveProperty("reviewDetail")
+    expect(action).not.toHaveProperty("reviewDigest")
+    expect(JSON.stringify(action)).not.toContain("private")
+  }
+})
+
+test("refusal diagnostics fail closed on unverified or ambiguous bindings", async () => {
+  const rows = generationRows(refusalResult)
+  const actions = learnedTransferActions(rows, bundleSha256)
+  const calls = toolCalls(rows)
+  const inputs = new Map([[7, checkerInput()], [8, checkerInput()]])
+  const missing = async () => false
+  const cases = [
+    { verify: missing },
+    { verify: async () => { throw new Error("unreadable receipt") } },
+    { requests: [{...refusedRequest, finishedAtMs: null}] },
+    { requests: [{...refusedRequest, status: 500}] },
+    { requests: [refusedRequest, {...refusedRequest, id: 8}] },
+    { requests: [refusedRequest, {...refusedRequest, id: 8, finishedAtMs: null}] },
+    { requests: [refusedRequest, refusedRequest] },
+    { inputs: new Map([[7, checkerInput({...generationPacket, proposal: generationPacket.proposal.trim()})]]) },
+    { inputs: new Map([[7, checkerInput({...generationPacket, attempt: methodDigest})]]) },
+    { inputs: new Map([[7, checkerInput().slice(1)]]) },
+    { inputs: new Map([[7, [checkerInput()[0]!, {role: "user" as const,
+      content: '{"attempt":"ambiguous",' + JSON.stringify(generationPacket).slice(1)}]]]) },
+    { actions: [...actions, {...actions[0]!, callId: "another-check"}] },
+    { calls: calls.filter(call => call.id !== "check") },
+    { calls: toolCalls(generationRows()).map(call => call.id === "check" ? {...call, name: "other"} : call) },
+    { calls: [...calls, calls[0]!] },
+    { reads: [...refusalReads, {...refusalReads[0]!, receipt: "another-read"}] },
+  ]
+  for (const fixture of cases) {
+    let verificationCalls = 0
+    const generations = await learnedTransferGenerations(fixture.requests ?? [refusedRequest], fixture.inputs ?? inputs,
+      false, fixture.actions ?? actions, fixture.calls ?? calls, fixture.reads ?? refusalReads,
+      () => { throw new Error("Unexpected grade") }, async () => {
+        verificationCalls++
+        return fixture.verify ? fixture.verify() : true
+      })
+    expect(verificationCalls).toBe(fixture.verify ? 1 : 0)
+    for (const generation of generations) {
+      expect(generation).not.toHaveProperty("grade")
+      expect(generation).not.toHaveProperty("refusedGrade")
+    }
+  }
+})
+
 const parseNativeRequest = (input: unknown[], extra = {}) =>
   nativeBody(JSON.stringify({ model: "fixture", stream: true, input, ...extra }), "fixture")
 const checkWithImage = { ...checkUser, content: [...checkUser.content, { type: "input_image", image_url: "fixture" }] }

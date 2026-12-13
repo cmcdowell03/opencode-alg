@@ -12,6 +12,7 @@ import runtime from "../src/index.ts"
 import { MethodMemory, type MethodCandidate } from "../src/method-memory.ts"
 import { lessonPaths, lessonProof, lessonResult } from "../src/post-answer.ts"
 import { readReceipt } from "../src/journal.ts"
+import { recordedInvalidReview } from "../benchmark/decision-refusal.ts"
 import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import { maxMethodDecisionReceiptChars, methodReminderHeader } from "../src/method-routing.ts"
 import { revisionReplayImplementationSha256, type RevisionReplayTemplate } from "../src/revision-replay.ts"
@@ -38,6 +39,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   let registered: Tool | undefined
   let review: ((packet: {question: string; proposal: string; sources: {reference: string; content: string}[]}) => object) | undefined
   let sequence = 0
+  const reviewSystems: string[] = []
   let sourceAllowed = true
   let permitted = true
   let authorizePath: ((path: string) => void | Promise<void>) | undefined
@@ -75,6 +77,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
         if (!review || part?.type !== "text") throw new Error("UNEXPECTED_REVIEW")
         expect(Object.keys(request.tools)).toHaveLength(0)
         const packet = JSON.parse(part.text)
+        if ("scopeFields" in packet) reviewSystems.push(JSON.stringify(request.system))
         const reply = review("scopeFields" in packet
           ? {...packet, question: (packet.header ?? "") + Object.values(packet.question).join("")} : packet)
         const scope = "proposal" in packet && "outcome" in reply && reply.outcome === "supports" ? [1] : undefined
@@ -128,6 +131,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   }
   return {
     detach,
+    reviewSystems,
     onReview: (callback: NonNullable<typeof review>) => { review = callback },
     callResult,
     history,
@@ -497,6 +501,37 @@ test("inspection and status retain their normal tools, and incomplete or omitted
     expect((await check()).outcome).toBe("supports")
     expect((await check()).ok).toBeFalse()
     expect(checks).toBe(2)
+  }), ioTimeoutMs)
+
+test("only the same failed draft and evidence receive fixed retry advice, with a bound diagnostic and no third check", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const quote = "Gate A opened"
+    for (const id of ["same", "different-draft", "different-source"]) {
+      h.user(id, "Did it open? Decide from gate.md.")
+      h.markdown(id, "gate.md", quote)
+      h.onReview(() => ({outcome: "supports", issue: "none", source: 1, quote, scope: [99]}))
+      const proposal = "Yes."
+      const result = await h.call(id, "check_decision", {proposal})
+      expect(result).toMatchObject({ok: false, error: "DECISION_CHECK_INVALID", review_issue: "scope",
+        review_detail: "reference", proposalSha256: createHash("sha256").update(proposal).digest("hex")})
+      expect(result.attempt).toBeUndefined()
+      expect(result.reviewDigest).toBeUndefined()
+      expect(h.reviewSystems.at(-1)).not.toContain("previous verdict")
+      const verify = (session: string, digest: string, reason: string) =>
+        recordedInvalidReview(directory, project, session, result.refused_attempt, digest, reason)
+      expect(await verify(id, result.proposalSha256, "scope")).toBeTrue()
+      expect(await verify("other-session", result.proposalSha256, "scope")).toBeFalse()
+      expect(await verify(id, "e".repeat(64), "scope")).toBeFalse()
+      expect(await verify(id, result.proposalSha256, "quote")).toBeFalse()
+      if (id === "different-source") h.markdown(id, "additional.md", "New observation")
+      h.onReview(() => ({outcome: "supports", issue: "none", source: 1, quote}))
+      const check = await h.call(id, "check_decision", {proposal: id === "different-draft" ? "Certainly." : proposal})
+      expect(check.outcome).toBe("supports")
+      expect(h.reviewSystems.at(-1)!.includes("Use only existing positive question clause numbers")).toBe(id === "same")
+      expect((await h.call(id, "check_decision", {proposal})).ok).toBeFalse()
+    }
+    expect(h.reviewSystems).toHaveLength(6)
   }), ioTimeoutMs)
 
 test("a second objection requires a decision on the evidence without granting verification or another check", () =>

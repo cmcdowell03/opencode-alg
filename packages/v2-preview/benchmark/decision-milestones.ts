@@ -66,11 +66,15 @@ export function reviewChain(receipt: Receipt) {
       a.attempt === generations[i]?.attempt && a.proposalSha256 === generations[i]?.proposalSha256)
   const reviews = actions.map(a => a.reviewOutcome ?? a.error)
   const reviewIssues = actions.map(a => a.invalidReview ?? a.reviewIssue ?? null)
+  const reviewDetails = actions.map(a => a.reviewDetail ?? null)
+  const refusedDrafts = generations.map(g => g.refusedGrade?.passed ?? null)
   const coverage = actions.map(a => a.scope?.roles ?? null)
   const wrongSupport = actions.some(a => a.reviewOutcome === "supports" &&
     generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
   const first = receipt.trace.availability.find(a => a.phase === "final")
   return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
+    ...(reviewDetails.some(Boolean) && {reviewDetails}),
+    ...(refusedDrafts.some(grade => grade !== null) && {refusedDrafts}),
     fullReminder: receipt.fullReminder, repeatReads: receipt.trace.reads?.repeated,
     cut: receipt.compaction.manualObserved === 1 && first?.summaryRequestId != null,
     visible: first?.evidence?.facts?.filter(f => f.visible).length,

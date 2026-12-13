@@ -5,6 +5,7 @@ const field = z.string().min(1).max(128)
 const anchor = z.string().min(1).max(256).refine(s => !!s.trim())
 const clause = z.number().int().positive().max(128)
 export const scopeWitnesses = z.array(z.union([clause, z.strictObject({excluded: clause})])).min(1).max(12)
+export const scopeFault = z.enum(["missing", "unexpected", "count", "reference", "contract", "placeholder"])
 type Witnesses = z.infer<typeof scopeWitnesses>
 
 // Optional user-authored contract on the first native line only. Never read
@@ -35,7 +36,6 @@ export function decisionScope(question: string, proposal: string) {
     if (end < 0 || !request.trim()) throw new Error("DECISION_SCOPE_INVALID")
     for (const [key, value] of Object.entries(parseEvidenceObject(question.slice(prefix.length, end)))) {
       const rule = role.parse(value)
-      if (typeof rule === "string" && !request.includes(rule)) throw new Error("DECISION_SCOPE_INVALID")
       contract.set(field.parse(key), rule)
     }
     if (!contract.size || contract.size > 12) throw new Error("DECISION_SCOPE_INVALID")
@@ -54,26 +54,29 @@ export function decisionScope(question: string, proposal: string) {
   }
   if (!count) throw new Error("DECISION_SCOPE_INVALID")
   clauses[count] = clauses[count]! + space
+  for (const rule of contract.values()) {
+    if (typeof rule === "string" && !Object.values(clauses).some(text => text.includes(rule)))
+      throw new Error("DECISION_SCOPE_INVALID")
+  }
   const header = declared ? question.slice(0, end + 1) : undefined
 
-  function covers(witnesses: Witnesses) {
-    if (declared && (!structured || contract.size !== fields.length)) return false
-    if (structured && witnesses.length !== fields.length) return false
+  function fault(witnesses: Witnesses): z.infer<typeof scopeFault> | undefined {
+    if (declared && (!structured || contract.size !== fields.length)) return "contract"
+    if (structured && witnesses.length !== fields.length) return "count"
     for (const [i, witness] of witnesses.entries()) {
       const name = structured ? fields[i]! : "$"
       const excluded = typeof witness !== "number"
       const quote = clauses[excluded ? witness.excluded : witness]
-      if (!quote) return false
+      if (!quote) return "reference"
       const rule = contract.get(name)
       if (declared && (rule == null || (typeof rule === "string"
         ? excluded || !quote.includes(rule)
-        : !excluded || structured?.object[name] !== rule.excluded))) return false
+        : !excluded || structured?.object[name] !== rule.excluded))) return "contract"
       if (excluded) {
         const value = structured?.object[name]
-        if (typeof value !== "string" || !value.trim() || (!declared && !quote.includes(value))) return false
+        if (typeof value !== "string" || !value.trim() || (!declared && !quote.includes(value))) return "placeholder"
       }
     }
-    return true
   }
-  return {fields, request, clauses, header, covers}
+  return {fields, request, clauses, header, fault, covers: (witnesses: Witnesses) => !fault(witnesses)}
 }

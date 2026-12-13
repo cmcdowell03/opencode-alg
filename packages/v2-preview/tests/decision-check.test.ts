@@ -138,6 +138,31 @@ test("clause addresses reproduce the native request exactly and never absorb quo
   expect(free.covers([1, {excluded: 3}])).toBeTrue()
   expect(free.covers([1, {excluded: 2}])).toBeFalse()
   expect(free.covers([1, 4])).toBeFalse()
+  expect(free.fault([1, 4])).toBe("reference")
+  expect(free.fault([1])).toBe("count")
+  expect(free.fault([1, {excluded: 2}])).toBe("placeholder")
+  expect(scoped.fault([2, 1])).toBe("contract")
+})
+
+test("an impossible cross-clause anchor spends no generation, and scope refusals have fixed reasons", async () => {
+  let reply: object = supported
+  const {checker, requests} = await fixture(async (request, hook) => { hook(request); return JSON.stringify(reply) })
+  const question = 'ALG-Scope {"value":"Question? Answer"}\nQuestion? Answer here.'
+  await expect(checker.check({...input, question, proposal: '{"value":true}'})).rejects.toThrow("DECISION_CHECK_INVALID")
+  expect(requests).toHaveLength(0)
+  reply = {...supported, outcome: "challenges", issue: "format"}
+  await expect(checker.check(input)).rejects.toMatchObject({reason: "scope", detail: "unexpected"})
+  reply = {...supported, scope: undefined}
+  await expect(checker.check(input)).rejects.toMatchObject({reason: "scope", detail: "missing"})
+  reply = {...supported, scope: [23]}
+  await expect(checker.check(input)).rejects.toMatchObject({reason: "scope", detail: "reference"})
+  reply = supported
+  await checker.check({...input, retry: {issue: "scope", detail: "unexpected"}})
+  expect(requests.at(-1)!.system[0]!.text).toContain("Omit the scope property")
+  expect(requests.at(-1)!.messages).toEqual(requests[0]!.messages)
+  await expect(checker.check({...input, retry: {issue: "scope", detail: "injected"} as never})).rejects.toThrow("DECISION_CHECK_INVALID")
+  expect(requests).toHaveLength(4)
+  await checker.dispose()
 })
 
 test("question anchors govern coverage, records govern truth, invalid answers never inherit support", async () => {

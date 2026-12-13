@@ -3,7 +3,7 @@ import { z } from "zod"
 import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { parseEvidenceObject } from "./child-audit.ts"
-import { checkPacket, decisionIssue, type decisionChecker } from "./decision-check.ts"
+import { checkPacket, decisionIssue, InvalidDecisionReview, reviewRefusal, type decisionChecker } from "./decision-check.ts"
 import { decisionScope } from "./decision-scope.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
@@ -15,7 +15,7 @@ type Checker = Awaited<ReturnType<typeof decisionChecker>>
 export type Decision = NonNullable<Awaited<ReturnType<DecisionRecovery["resolve"]>>>
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const claim = z.strictObject({ turn: hash, evidence: hash, proposalSha256: hash, attempt: hash })
-const failure = claim.extend({ failed: z.literal(true) })
+export const failedDecision = claim.extend({ failed: z.literal(true), refusal: reviewRefusal.optional() })
 const review = claim.extend({
   outcome: z.enum(["supports", "challenges", "missing"]),
   issue: decisionIssue,
@@ -73,12 +73,13 @@ function repeated(packet: Decision) {
 async function decisionSlot(access: DecisionAccess, turn: string, slot: 1 | 2) {
   const entry = await readReceipt(path(access, turn, slot + "-claim"), claim)
   if (!entry) return
-  const terminal = await readReceipt(path(access, turn, slot + "-review"), z.union([review, failure]))
+  const terminal = await readReceipt(path(access, turn, slot + "-review"), z.union([review, failedDecision]))
   if (entry.turn !== turn || entry.attempt !== sha256Json([turn, entry.evidence, entry.proposalSha256, slot]) ||
       (terminal && (entry.turn !== terminal.turn || entry.attempt !== terminal.attempt ||
       entry.evidence !== terminal.evidence || entry.proposalSha256 !== terminal.proposalSha256)))
     throw new Error("DECISION_RECEIPT_MISMATCH")
-  return {slot, entry, result: terminal && "outcome" in terminal ? terminal : undefined, pending: !terminal}
+  return {slot, entry, result: terminal && "outcome" in terminal ? terminal : undefined, pending: !terminal,
+    refusal: terminal && "failed" in terminal ? terminal.refusal : undefined}
 }
 
 export async function decisionState(access: DecisionAccess, packet: Decision) {
@@ -231,7 +232,8 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
         sha256Json(fresh.receipts) !== sha256Json(packet.receipts))
       throw new Error("DECISION_REVIEW_STALE")
   }
-  const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt}
+  const retry = state?.current && state.entry.proposalSha256 === proposalSha256 ? state.refusal : undefined
+  const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt, retry}
   checkPacket(input)
   await recheck()
   if (!await publishReceipt(path(access, packet.turn, slot + "-claim"), key))
@@ -247,7 +249,10 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
       ...(roles && {scope: roles.map(r => r.role), scopeSha256: sha256Json([fields, scope])})})
     await recheck()
   } catch (error) {
-    await publishReceipt(terminal, { ...key, failed: true })
+    const refusal = error instanceof InvalidDecisionReview ? {issue: error.reason, detail: error.detail} : undefined
+    if (!await publishReceipt(terminal, { ...key, failed: true, refusal }))
+      throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
+    if (refusal) throw new InvalidDecisionReview(refusal.issue, refusal.detail, {attempt, proposalSha256})
     throw error
   }
   if (!await publishReceipt(terminal, result))

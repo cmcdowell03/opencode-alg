@@ -4,14 +4,16 @@ import { delimiter, dirname, isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { algTool, asObject, owner as buildAgent, parseObject, requestOptions, startHost, toolCalls, transcript } from "../acceptance/host.ts"
 import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
+import { recordedInvalidReview } from "./decision-refusal.ts"
 import { scopedTools, scriptedModel, startDiscoverySources } from "./discovery-tools.ts"
 import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
 import type { LearningCase } from "./learned-transfer-cases.ts"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
+import { parseEvidenceObject } from "../src/child-audit.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
-import { decisionIssue, invalidReview } from "../src/decision-check.ts"
+import { decisionIssue, reviewRefusal } from "../src/decision-check.ts"
 import type { MethodProjection } from "../src/method-memory.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
@@ -95,6 +97,10 @@ export type LearnedTransferHostOptions = {
 }
 
 const safeToken = (value: unknown) => typeof value === "string" && tokenPattern.test(value) ? value : null
+function unambiguousObject(text: string | undefined) {
+  if (!text) return false
+  try { return !!parseEvidenceObject(text) } catch { return false }
+}
 
 export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcript>>, bundleSha256: string) {
   // Static ALG registration fields across modes. Transcript input cannot extend this vocabulary.
@@ -125,8 +131,9 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
   return toolCalls(rows).filter(call => call.name === algTool).map(call => {
     const input = "input" in call.state ? asObject(call.state.input) : undefined
     const action = typeof input?.action === "string" && knownActions.has(input.action) ? input.action : null
-    const result = call.state.status === "completed" ?
-      parseObject(call.state.content.find(part => part.type === "text")?.text ?? "") : undefined
+    const resultText = call.state.status === "completed" ?
+      call.state.content.find(part => part.type === "text")?.text : undefined
+    const result = resultText === undefined ? undefined : parseObject(resultText)
     const acknowledged = !!result && !!bundleSha256 && result.runtimeSha256 === bundleSha256
     const accepted = acknowledged && result.ok === true
     const rejectedCreate = acknowledged && result.ok === false && action === "create" &&
@@ -147,14 +154,23 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
     const reviewOutcome = review?.outcome
     const reason = review && decisionIssue.safeParse(review.issue)
     const invalid = action === "check_decision" && errorCode === "DECISION_CHECK_INVALID" &&
-      result?.ok === false ? invalidReview.safeParse(result.review_issue) : undefined
+      result?.ok === false ? reviewRefusal.safeParse({issue: result.review_issue, detail: result.review_detail}) : undefined
     const scope = reviewOutcome === "supports" && Array.isArray(review?.scope) &&
       review.scope.length > 0 && review.scope.length <= 12 &&
       review.scope.every(role => role === "requested" || role === "excluded") &&
       typeof review.scopeSha256 === "string" && digestPattern.test(review.scopeSha256)
       ? {roles: review.scope as ("requested" | "excluded")[], digest: review.scopeSha256} : undefined
-    const proposalSha256 = review?.proposalSha256
+    const refusedAttempt = result?.refused_attempt
+    const refusal = invalid?.success && result && Object.keys(result).length === (invalid.data.detail ? 7 : 6) &&
+      call.state.status === "completed" && call.state.content.length === 1 &&
+      input && Object.keys(input).length === 2 && typeof input.proposal === "string" && !!input.proposal.trim() &&
+      typeof refusedAttempt === "string" && digestPattern.test(refusedAttempt) && unambiguousObject(resultText)
+      ? { refusedAttempt, proposalSha256: result.proposalSha256, reviewDetail: invalid.data.detail } : undefined
+    const suppliedProposalSha256 = review?.proposalSha256 ?? refusal?.proposalSha256
     const attempt = review?.attempt, reviewDigest = review?.reviewDigest
+    const proposalSha256 = typeof suppliedProposalSha256 === "string" && digestPattern.test(suppliedProposalSha256) &&
+      typeof input?.proposal === "string" ? createHash("sha256").update(input.proposal, "utf8").digest("hex") : undefined
+    const exactProposal = proposalSha256 !== undefined && proposalSha256 === suppliedProposalSha256
     return {
       callId: call.id, action, status: call.state.status, acknowledged, accepted, findingId,
       findingStatus: accepted && ["supported", "unresolved", "contested"].includes(String(result.finding_status))
@@ -168,12 +184,13 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         issue === "extra_fields") && {proposalIssue: issue}),
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
       ...(reason?.success && {reviewIssue: reason.data}),
-      ...(invalid?.success && {invalidReview: invalid.data}),
+      ...(invalid?.success && {invalidReview: invalid.data.issue}),
       ...(scope && {scope}),
       ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&
         digestPattern.test(reviewDigest) && {attempt, reviewDigest}),
-      ...(typeof proposalSha256 === "string" && digestPattern.test(proposalSha256) && typeof input?.proposal === "string" &&
-        createHash("sha256").update(input.proposal, "utf8").digest("hex") === proposalSha256 && { proposalSha256 }),
+      ...(exactProposal && { proposalSha256 }),
+      ...(exactProposal && refusal && { refusedAttempt: refusal.refusedAttempt }),
+      ...(exactProposal && refusal?.reviewDetail && { reviewDetail: refusal.reviewDetail }),
     }
   })
 }
@@ -221,22 +238,36 @@ function scriptedCheckpoint(index: number) {
   ].join("\n")
 }
 
-export function learnedTransferGeneration(
+type VerifyRefusal = (attempt: string, proposalSha256: string, issue: string) => Promise<boolean>
+type DecisionGrade = NonNullable<ReturnType<NonNullable<LearnedTransferTraceInput["gradeDecision"]>>>
+
+export async function learnedTransferGeneration(
   request: number, packet: { attempt: string; proposal: string },
   actions: ReturnType<typeof learnedTransferActions>, calls: ReturnType<typeof toolCalls>,
   reads: ReturnType<typeof observedReads>, gradeDecision: LearnedTransferTraceInput["gradeDecision"],
-): {
+  verifyRefusal?: VerifyRefusal,
+): Promise<{
   request: number
   attempt: string
   proposalSha256: string
-  grade?: NonNullable<ReturnType<NonNullable<LearnedTransferTraceInput["gradeDecision"]>>>
-} {
+  grade?: DecisionGrade
+  refusedGrade?: DecisionGrade
+}> {
   const proposalSha256 = createHash("sha256").update(packet.proposal).digest("hex")
   const generation = { request, attempt: packet.attempt, proposalSha256 }
   const matches = actions.filter(action => action.action === "check_decision" && action.acknowledged && action.accepted &&
     action.attempt === packet.attempt && action.proposalSha256 === proposalSha256)
-  const [action] = matches
-  if (matches.length !== 1 || !action) return generation
+  if (matches.length > 1) return generation
+  let [action] = matches
+  if (!action && verifyRefusal && gradeDecision) {
+    const refusals = actions.filter(action => action.action === "check_decision" && action.acknowledged &&
+      (action.attempt === packet.attempt || action.refusedAttempt === packet.attempt))
+    const [refusal] = refusals
+    if (refusals.length !== 1 || !refusal || refusal.accepted || refusal.status !== "completed" ||
+        refusal.refusedAttempt !== packet.attempt || refusal.proposalSha256 !== proposalSha256) return generation
+    action = refusal
+  }
+  if (!action) return generation
 
   // An ID shared by an early and a late read also makes the boundary ambiguous.
   const end = calls.findIndex(call => call.id === action.callId)
@@ -244,8 +275,42 @@ export function learnedTransferGeneration(
 
   // A later refresh must not repair the evidence grade of an earlier draft.
   const seen = new Set(calls.slice(0, end).map(call => call.id))
-  const grade = gradeDecision?.(packet.proposal, reads.filter(read => seen.has(read.callId)))
+  const earlierReads = reads.filter(read => seen.has(read.callId))
+  if (!action.accepted) {
+    const invocation = calls[end]
+    if (!verifyRefusal || !action.invalidReview || !gradeDecision || invocation?.name !== algTool ||
+        invocation.state.status !== "completed" || asObject(invocation.state.input)?.proposal !== packet.proposal ||
+        new Set(earlierReads.map(read => read.callId)).size !== earlierReads.length) return generation
+    try {
+      if (await verifyRefusal(packet.attempt, proposalSha256, action.invalidReview) !== true) return generation
+    } catch { return generation }
+    const refusedGrade = gradeDecision(packet.proposal, earlierReads)
+    return { ...generation, ...(refusedGrade && { refusedGrade }) }
+  }
+  const grade = gradeDecision?.(packet.proposal, earlierReads)
   return { ...generation, ...(grade && { grade }) }
+}
+
+export async function learnedTransferGenerations(
+  requests: readonly Pick<RequestRow, "id" | "phase" | "status" | "finishedAtMs" | "kind" | "role" | "tools">[],
+  inputs: ReadonlyMap<number, Message[]>, native: boolean,
+  actions: ReturnType<typeof learnedTransferActions>, calls: ReturnType<typeof toolCalls>,
+  reads: ReturnType<typeof observedReads>, gradeDecision: LearnedTransferTraceInput["gradeDecision"],
+  verifyRefusal?: VerifyRefusal,
+) {
+  const checks = requests.filter(row => row.phase === "decision-check").map(row => {
+    const text = decisionCheckPacket(inputs.get(row.id) ?? [], native)
+    return { row, text, packet: parseObject(text ?? "") }
+  })
+  return Promise.all(checks.flatMap(({ row, text, packet }) => {
+    if (row.status !== 200 || row.finishedAtMs === null || typeof packet?.attempt !== "string" ||
+        !digestPattern.test(packet.attempt) || typeof packet.proposal !== "string") return []
+    const unique = verifyRefusal && row.kind === "ordinary" && row.role === "root" && row.tools.length === 0 &&
+      requests.filter(other => other.id === row.id).length === 1 &&
+      checks.filter(other => other.packet?.attempt === packet.attempt).length === 1 && unambiguousObject(text)
+    return [learnedTransferGeneration(row.id, { attempt: packet.attempt, proposal: packet.proposal },
+      actions, calls, reads, gradeDecision, unique ? verifyRefusal : undefined)]
+  }))
 }
 
 /** Starts one pinned host and one fresh owner session. The caller owns study sequencing and the store. */
@@ -284,6 +349,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   let host: Host | undefined
   let credentialHome: string | undefined
   let sessionId: string | null = null
+  let verifyRefusal: VerifyRefusal | undefined
   let bundleSha256 = ""
   let problem: string | null = null
   let stage = "SETUP"
@@ -520,6 +586,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         session.model?.providerID !== model.providerID || session.model.id !== model.id ||
         (await transcript(active.client, session.id)).length) throw new Error(stage)
     live?.bindRoot(session.id)
+    verifyRefusal = (attempt, proposalSha256, issue) =>
+      recordedInvalidReview(directory, session.projectID, session.id, attempt, proposalSha256, issue)
 
     async function turn(label: string, prompt: string) {
       stage = "HOST_TURN_FAILED"
@@ -597,13 +665,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const reads = observedReads(rootRows ?? [], "root", sources?.receipts ?? [])
   const actions = learnedTransferActions(rootRows ?? [], bundleSha256)
   const calls = toolCalls(rootRows ?? [])
-  const generations = requests.flatMap(row => {
-    if (row.phase !== "decision-check" || row.status !== 200 || row.finishedAtMs === null) return []
-    const packet = parseObject(decisionCheckPacket(inputs.get(row.id) ?? [], native) ?? "")
-    if (typeof packet?.attempt !== "string" || !digestPattern.test(packet.attempt) || typeof packet.proposal !== "string") return []
-    return [learnedTransferGeneration(row.id, { attempt: packet.attempt, proposal: packet.proposal },
-      actions, calls, reads, options.trace?.gradeDecision)]
-  })
+  const generations = await learnedTransferGenerations(requests, inputs, native, actions, calls, reads,
+    options.trace?.gradeDecision, verifyRefusal)
   const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
   const first = ownerRequests.find(row => row.kind === "ordinary" && row.phase === "final")
   const method = options.measuredMethod
