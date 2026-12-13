@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For the preview.29 candidate, see [decision recovery](evidence/decision-recovery.md),
+For preview.32, see [checked decisions](evidence/decision-completion.md),
+[decision recovery](evidence/decision-recovery.md),
 the [post-answer study](evidence/post-answer-learning.md),
 [benchmark protocol](benchmark/generalization-protocol.md),
 [learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
@@ -160,6 +161,50 @@ No extra model call, method approval or source query is required for
 recovery. The [Linux comparison](benchmark/decision-recovery.md) separates
 this mechanism from the optional learned-method reminder.
 
+### Check a proposed decision before answering
+
+Add `"decisionCompletion": true` to the recovery configuration above.
+This option is off by default. It requires `graphRecovery` and is mutually
+exclusive with `readOnlyScreen.nativeChecker`. Enable it only where the
+question, evidence and proposal may be sent again to the session model.
+
+Ask a direct decision question and name the evidence. For example, “Was
+the shipment eligible under the revised requirements in rules.md and
+observations.md?” The owner can still read a missing or changed source.
+Once all named references fit, ALG offers `check_decision` with the exact
+proposed response, including citations, in `proposal`. A bare JSON path
+requires all its rows to fit. Name a specific row for narrower work.
+Repeated identical results prompt the owner to finish or identify a gap.
+
+The checker gets a separate generation on the same model, without owner
+history, tools or saved methods. It checks assumptions, contradictions,
+missing evidence, method fit, alternatives and response format. Its verdict
+must cite an exact source passage. A challenge identifies the disputed
+source and issue. The owner can investigate and submit one revision.
+Two attempts per native user turn include failed checks. ALG limits each
+packet to 12 KiB, a proposal to 6 KiB and the wait to 60 seconds. The
+provider may bill each attempt. A crash with an unresolved reservation
+prevents replay for that turn.
+
+The owner controls its final message. A missing check, invalid quote,
+changed answer or stale evidence earns no verification credit. A supported
+answer can still be wrong. The idle receipt under
+`.opencode/runs/<owner-run>/decision-check/` ties the exact answer hash
+to its proposal, evidence and review. The new receipts contain hashes and
+fixed classifications. Normal host history can contain full tool arguments.
+
+Preview.31 recognizes direct English decision questions and explicit
+instructions such as “Inspect only” and “Do not use tools.” It defers
+bookkeeping on those passive turns and carries the restriction across
+compaction. Keep normal OpenCode permissions in force. Ambiguous phrasing,
+other languages and unsupported source formats may miss the review path.
+
+Preview.32 requires a single running review call. Keep it separate from
+reads and other actions. ALG checks the native message ID, call ID, agent
+and proposal throughout the review. A stale call or mismatched input
+prevents review. Reading the same bytes with a new receipt can trigger a
+reminder to finish. It never blocks a fresh observation.
+
 ### Reuse an investigation method
 
 Preview.28 can propose an advisory method after the owner has answered.
@@ -182,6 +227,13 @@ outputs cannot support a finding. Leave it empty when unnecessary. Use
 `methodRetrieval: false` to collect ideas without injecting reminders.
 Disable `postAnswerLearning` and remove its navigation list to stop new
 proposals. The explicit `methodTrial` mode is separate.
+
+When `decisionCompletion` and `postAnswerLearning` are both enabled, only
+an exact supported delivery is eligible for a new lesson. A separate
+proposal must cite every source. Its private evidence ledger checks the
+original read identities across compaction and links the lesson to the
+delivery receipt. A fresh session may receive a matching idea. Neither
+review grants permission to execute it or trust it as a skill.
 
 The first eligible idle turn may make **one extra request per owner session**
 to the session model. Enable it only where sending the question, final answer
