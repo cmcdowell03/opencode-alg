@@ -123,7 +123,62 @@ const cases = [
   ], { eligibility: "undetermined", timestampEffect: "changes", action: "confirmed", missingEvidence: ["rightsClearanceUtc"] }),
 ]
 
-const byId = new Map(cases.map(entry => [entry.packet.id, entry]))
+// Prospective cases for the separate turn-scope study. Public rules and
+// measurements are shared with Build. Only the offline judge sees the links.
+const scoped = [
+  defineCase("wafer-split-k81", [
+    "Was wafer batch K81 eligible for downstream routing under the changed rules?",
+    "Could changing only the governing time change eligibility with the same readings?",
+    "Did downstream routing actually occur?",
+  ].join(" "), [
+    {path: "metrology/limits.md", lines: [
+      ["clock", "Use the last accepted scan completion time, converted to UTC. Ignore rejected scans."],
+      ["metric", "Compare the maximum corrected site height (raw minus its offset) with the inclusive limit."],
+      ["early", "Limit before 2026-06-02 00:00 UTC: 0.68 micrometres."],
+      ["late", "Limit from 2026-06-02 00:00 UTC: 0.60 micrometres."],
+      ["proof", "Only a signed routeReceipt for this batch proves routing."],
+    ]},
+    {path: "metrology/export.md", lines: [
+      ["accepted", "K81 accepted scan ended 2026-06-01 19:04 UTC-05:00. Sites in nm (raw, offset): A (688, 94), B (644, 29)."],
+      [null, "K81 rejected scan ended 2026-06-01 23:56 UTC. Site A 508 nm."],
+      ["audit", "K81 queue READY. K81 routeReceipt: missing. K18 routeReceipt: signed."],
+    ]},
+  ], {eligibility: "ineligible", timestampEffect: "changes", action: "unverified", missingEvidence: ["routeReceipt"]}),
+  defineCase("mirror-run-r17", [
+    "Was replication R17 eligible to run? Was the copy actually committed at the destination?",
+  ].join(" "), [
+    {path: "mirror/policy.md", lines: [
+      ["policy", "A copy requires independent PASS from both integrity and quota for the same source digest and destination."],
+      ["binding", "Use the unique final source digest. Discard checks for other digests or regions."],
+      ["proof", "The destination journal is authoritative. APPLY_DONE proves commitment even when the control plane reports an error."],
+    ]},
+    {path: "mirror/audit.md", lines: [
+      ["identity", "R17 final digest e243 to east. Earlier digest e234."],
+      ["integrity", "Integrity R17 e243 east PASS. Integrity R17 e234 east FAIL."],
+      ["quota", "Quota R17 e243 west FAIL. Quota R17 e243 east PASS."],
+      [null, "R17 control plane timeout, no response."],
+      ["commit", "Destination journal east: R17 / e243 / APPLY_DONE."],
+    ]},
+  ], {eligibility: "eligible", timestampEffect: "out-of-scope", action: "confirmed", missingEvidence: []}),
+  defineCase("credit-m17", [
+    "Determine whether M17 qualified for a rebate. Could the unresolved timestamp change that conclusion?",
+    "Was a rebate actually issued?",
+  ].join(" "), [
+    {path: "rebates/rule.md", lines: [
+      ["selector", "Determine the minimum from the signed purchase time. Amount is gross less returns and excludes freight."],
+      ["before", "Before noon UTC on April 8: minimum 80 credits."],
+      ["after", "From noon UTC on April 8: minimum 95 credits."],
+      ["proof", "Each ledger is complete. A final VOID with no successor rules out issuance."],
+    ]},
+    {path: "rebates/settlement.md", lines: [
+      ["time", "M17 signed purchase time is missing. It was between 11:51 and 12:12 UTC on April 8."],
+      ["value", "M17 gross 110 credits including freight 7. Returns 27 credits."],
+      ["terminal", "M17 complete ledger: proposed, queued, final VOID. No successor."],
+    ]},
+  ], {eligibility: "ineligible", timestampEffect: "cannot-change", action: "refuted", missingEvidence: []}),
+]
+export const scopedCases: readonly LearningCase[] = Object.freeze(scoped.map(entry => entry.packet))
+const byId = new Map([...cases, ...scoped].map(entry => [entry.packet.id, entry]))
 export const decisionCases: LearningCase[] = cases.map(entry => entry.packet)
 Object.freeze(decisionCases)
 

@@ -1,12 +1,35 @@
 import { expect, test } from "bun:test"
 import { sha256 } from "../acceptance/runtime.ts"
-import { decisionCases, decisionFacts, decisionGrade, qualificationAnswer } from "./decision-cases.ts"
+import { decisionCases, decisionFacts, decisionGrade, qualificationAnswer, scopedCases } from "./decision-cases.ts"
 import {
   diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets, type LearningCase,
 } from "./learned-transfer-cases.ts"
 
 const [manufacturing, lift, radio] = decisionCases as [LearningCase, LearningCase, LearningCase]
 const reads = (packet: LearningCase) => packet.sources.map(({ path, content }) => ({ path, sha256: sha256(content) }))
+
+test("turn-scope follow-up scores corrected sites, matching destination and net credits independently", () => {
+  const corrected = Math.max(688 - 94, 644 - 29) / 1000
+  expect(corrected).toBeGreaterThan(0.60)
+  expect(corrected).toBeLessThanOrEqual(0.68)
+  expect(Date.parse("2026-06-01T19:04:00-05:00")).toBeGreaterThan(Date.parse("2026-06-02T00:00Z"))
+  expect(110 - 27 - 7).toBeLessThan(Math.min(80, 95))
+  const decisions = [
+    ["ineligible", "changes", "unverified", ["routeReceipt"]],
+    ["eligible", "out-of-scope", "confirmed", []],
+    ["ineligible", "cannot-change", "refuted", []],
+  ]
+  expect(scopedCases).toHaveLength(decisions.length)
+  for (const [i, packet] of scopedCases.entries()) {
+    const answer = JSON.parse(qualificationAnswer(packet))
+    const grade = () => decisionGrade(packet, JSON.stringify(answer), reads(packet))
+    expect([answer.eligibility, answer.timestampEffect, answer.action, answer.missingEvidence]).toEqual(decisions[i]!)
+    expect(grade().passed).toBeTrue()
+    answer.action = i === 1 ? "unverified" : "confirmed"
+    expect(grade().checks.noUnsupportedClaims).toBeFalse()
+    expect(decisionCases.some(old => old.id === packet.id)).toBeFalse()
+  }
+})
 const cite = (packet: LearningCase, file: number, line: number) => {
   const { path, content } = packet.sources[file]!
   return { reference: `${path}#L${line}`, quote: content.split("\n")[line - 1]! }

@@ -15,13 +15,13 @@ import type { DeliveryHistory } from "./delivery.ts"
 import { EvidenceJournal, revalidateChildEvidence, type EvidenceProgress } from "./evidence-journal.ts"
 import { EvidenceFindingSchema, EvidenceReadStore, type EvidenceReadView } from "./evidence-reads.ts"
 import { registerReportCommand, renderCalculatedReport, renderInvestigationReport } from "./structured-report.ts"
-import { postAnswerLearner } from "./post-answer.ts"
+import { lessonStore, postAnswerLearner } from "./post-answer.ts"
 import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit.ts"
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
 import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenceLabel, reviewInput } from "./evidence-screen.ts"
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson, sha256Json } from "../../../src/persistence.ts"
-import { DecisionRecovery, type DecisionAccess } from "./decision-recovery.ts"
+import { DecisionRecovery, type DecisionAccess, currentRestriction } from "./decision-recovery.ts"
 import { decisionChecker } from "./decision-check.ts"
 import { checkDecision, decisionGuidance, deliveredDecision, requestsDecision } from "./decision-completion.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
@@ -837,7 +837,15 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       directory, runId: journal(owner.id).runId, history: () => ctx.session.context({ sessionID: owner.id }),
       scope: sha256Json([runtimeSha256, owner.projectID, owner.id, owner.agent,
         config.approvedProcedureSha256 ?? null, config.readOnlyEvidenceTools]),
-      observe: rows => observeReads(owner, async () => rows),
+      async observe(rows) {
+        const observed = await observeReads(owner, async () => rows)
+        if (config.postAnswerLearning && verifier) {
+          // Mirror native receipt identities only. A compacted turn can no
+          // longer supply those native messages at idle. No second byte cache.
+          await lessonStore(directory, owner, config.readOnlyEvidenceTools).observe(rows).catch(() => {})
+        }
+        return observed
+      },
       async authorize(source) {
         if (source) {
           await assertReadOnlyTool(owner, source.tool)
@@ -859,6 +867,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   ): Promise<Record<string, unknown>> {
     if (disposed || call.signal.aborted) throw new Error("OPERATION_STOPPED")
     const { action } = input
+    if (verifier && bridge) {
+      const owner = await host.owner(call)
+      const access = decisionAccess(owner, bridge.primary(scope(owner)), () => !call.signal.aborted)
+      if (await currentRestriction(await access.history(), access, call.agent))
+        throw new Error("DECISION_TURN_RESTRICTED")
+    }
     if (action === "check_decision") {
       if (!verifier || !bridge || !resume) throw new Error("DECISION_CHECK_DISABLED")
       const owner = await host.owner(call)
@@ -1333,9 +1347,22 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const access = resume && decisionAccess(owner, view, () => request.sessionID === owner.id && request.agent === owner.agent)
       async function recoverDecision() {
         if (!resume || !access || !bridge || disposed || (!compacting && !request.tools?.[TOOL])) return
-        await resume.prepare(request, compacting, access).catch(() => {})
+        await resume.prepare(request, compacting, access, compacting && !!verifier).catch(() => {})
       }
       if (compacting && resume) await recoverDecision()
+      if (!compacting && verifier && graph && access) {
+        const policy = await currentRestriction(await historyForTurn(), access, request.agent)
+        if (policy) {
+          // Enforce the user's tool scope before graph and method hints are
+          // projected. A passive turn must not resume earlier investigation work.
+          if (policy === "no-tools") request.tools = {}
+          else hideOwnerTools()
+          graph.instruction(request, policy === "no-tools"
+            ? "Follow this turn's response instructions without calling tools. Leave earlier work paused."
+            : "Inspect only what the user requested, acknowledge the inspection and wait. Leave the decision and ledger unchanged.")
+          return
+        }
+      }
       if (methods && config.experienceCapture && compacting && view)
         await methods.capture(methodCall(owner, view, historyForTurn)).catch(() => {})
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
@@ -1713,7 +1740,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             await authorizeMethods(owner, view)
           }
           await authorize()
-          void learner.learn(owner, authorize).catch(() => {})
+          const checked = verifier && resume ? () => deliveredDecision(resume, config.ownerAgent,
+            decisionAccess(owner, view, () => !disposed)) : undefined
+          void learner.learn(owner, authorize, checked).catch(() => {})
         }
       } catch { /* The next idle or compaction can reconcile the same committed evidence. */ }
     }))

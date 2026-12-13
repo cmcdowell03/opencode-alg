@@ -6,6 +6,7 @@ import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { parseEvidenceObject } from "./child-audit.ts"
 import type { DeliveryHistory } from "./delivery.ts"
+import type { deliveredDecision } from "./decision-completion.ts"
 import { EvidenceReadStore } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
 import { publishReceipt, readReceipt, WorkerJournal } from "./journal.ts"
@@ -15,7 +16,7 @@ type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 export const lessonProof = z.strictObject({
-  version: z.literal(1), answer: hash, evidence: hash, finding: hash,
+  version: z.literal(1), answer: hash, evidence: hash, finding: hash, delivery: hash.optional(),
   links: z.array(z.strictObject({ id: z.string().min(1), offset: z.number().int().nonnegative(),
     length: z.number().int().min(8).max(256), quote: hash })).min(1).max(8),
 })
@@ -49,6 +50,11 @@ export function lessonPaths(directory: string, project: string, session: string)
   const journal = new WorkerJournal(directory, project, session)
   const file = (key: string) => runContainedPath(directory, journal.runId, "post-answer-" + key + ".json")
   return { claim: file("claim"), result: file("result"), support: file("support"), run: "lesson-" + journal.runId.slice(-48) }
+}
+
+export function lessonStore(directory: string, owner: Session, tools: readonly string[]) {
+  return new EvidenceReadStore(directory, lessonPaths(directory, owner.projectID, owner.id).run,
+    { projectId: owner.projectID, sessionId: owner.id, tools: [...tools] })
 }
 
 function completedTurn(history: DeliveryHistory, agent: string, tools: readonly string[], navigation: readonly string[]) {
@@ -112,33 +118,66 @@ export async function postAnswerLearner(ctx: Context, directory: string, tools: 
   })
   return {
     async dispose() { disposed = true; pending.clear(); await hook.dispose() },
-    async learn(owner: Session, authorize: () => Promise<void>) {
+    async learn(owner: Session, authorize: () => Promise<void>,
+      checked?: () => ReturnType<typeof deliveredDecision>) {
       if (disposed || !owner.agent || pending.has(owner.id)) return
       const sessionID = owner.id
       const paths = lessonPaths(directory, owner.projectID, owner.id)
       if (await readReceipt(paths.claim, z.unknown())) return
       const history = () => ctx.session.context({ sessionID })
-      const turn = completedTurn(await history(), owner.agent, tools, navigation)
-      if (!turn) return
-      // Private namespace, with only the completed turn's evidence. The model
-      // cannot select a historical reference, supply a finding ID or widen access.
-      const store = new EvidenceReadStore(directory, paths.run, { projectId: owner.projectID, sessionId: owner.id, tools: [...tools] })
-      const view = await store.observe(turn.rows)
-      if (view.sources.length !== turn.calls.length || view.sources.some(source =>
-        source.status !== "inspected" || !turn.calls.includes(source.callId))) return
-      const refs = view.sources.flatMap(s => s.references.map(r => r.id))
-      if (!refs.length || refs.length > 8 || view.sources.some(s => !s.references.length)) return
-      const { rows } = await store.currentReferences(refs, turn.rows)
-      const sources = rows.map((r, i) => ({ source: i + 1, content: typeof r.data === "string" ? r.data : JSON.stringify(r.data) }))
-      const answer = turn.final.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n")
-      const packet = JSON.stringify({ question: turn.prompt.text, answer, sources })
+      const store = lessonStore(directory, owner, tools)
+      const agent = owner.agent
+      // Combined mode requires the exact delivered verdict. Never fall back
+      // to mining a rejected or unreviewed answer, even without a cut.
+      const reviewed = async (resolve: NonNullable<typeof checked>) => {
+        const delivery = await resolve()
+        if (!delivery) return
+        const { packet, answer, answerId, record } = delivery
+        const view = await store.view()
+        const rows = await store.checkReferences(packet.receipts.map(r => r.reference))
+        // Private finding IDs differ by namespace. Every other native anchor
+        // must agree with the source whose bytes the checker actually saw.
+        const anchors = (values: typeof rows) => values.map(({id, ...anchor}) => anchor)
+        if (!isDeepStrictEqual(anchors(rows), anchors(packet.receipts))) return
+        return { answer, answerId, question: packet.question, refs: rows.map(r => r.id),
+          contents: packet.sources.map(s => s.content), evidence: sha256Json(rows), revision: view.revision,
+          delivery: sha256Json(record), async validate() {
+            const now = await resolve()
+            if (!now || sha256Json(now.record) !== sha256Json(record) ||
+                !isDeepStrictEqual(await store.checkReferences(rows.map(r => r.id)), rows)) throw new Error("LESSON_STALE")
+          } }
+      }
+      const direct = async () => {
+        const turn = completedTurn(await history(), agent, tools, navigation)
+        if (!turn) return
+        const view = await store.observe(turn.rows)
+        if (view.sources.length !== turn.calls.length || view.sources.some(source =>
+          source.status !== "inspected" || !turn.calls.includes(source.callId))) return
+        const refs = view.sources.flatMap(s => s.references.map(r => r.id))
+        if (!refs.length || refs.length > 8 || view.sources.some(s => !s.references.length)) return
+        const { rows } = await store.currentReferences(refs, turn.rows)
+        const evidence = sha256Json(rows)
+        return { refs, evidence, revision: view.revision, answerId: turn.final.id,
+          answer: turn.final.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"),
+          question: turn.prompt.text, delivery: undefined,
+          contents: rows.map(r => typeof r.data === "string" ? r.data : JSON.stringify(r.data)),
+          async validate() {
+            const fresh = completedTurn(await history(), agent, tools, navigation)
+            if (!fresh || !isDeepStrictEqual(turn, fresh) ||
+                sha256Json((await store.currentReferences(refs, fresh.rows)).rows) !== evidence) throw new Error("LESSON_STALE")
+            for (const {tool, path} of rows) await ctx.permission.assert({ sessionID, agent, action: tool, resources: [path] })
+          } }
+      }
+      const input = checked ? await reviewed(checked) : await direct()
+      if (!input) return
+      const { question, answer, refs, revision, delivery } = input
+      const sources = input.contents.map((content, i) => ({source: i + 1, content}))
+      const packet = JSON.stringify({ question, answer, sources })
       if (Buffer.byteLength(packet) > 12288) return
-      const scope = { version: 1 as const, answer: sha256Json([turn.final.id, answer]), evidence: sha256Json(rows) }
+      const scope = { version: 1 as const, answer: sha256Json([input.answerId, answer]), evidence: input.evidence }
       const recheck = async () => {
-        const fresh = completedTurn(await history(), owner.agent!, tools, navigation)
-        if (disposed || !fresh || !isDeepStrictEqual(turn, fresh) ||
-            sha256Json((await store.currentReferences(refs, fresh.rows)).rows) !== scope.evidence) throw new Error("LESSON_STALE")
-        for (const {tool, path} of rows) await ctx.permission.assert({ sessionID, agent: owner.agent, action: tool, resources: [path] })
+        if (disposed) throw new Error("LESSON_STOPPED")
+        await input.validate()
         await authorize()
         if (disposed) throw new Error("LESSON_STOPPED")
       }
@@ -167,10 +206,10 @@ export async function postAnswerLearner(ctx: Context, directory: string, tools: 
         await recheck()
         const findingId = "post-answer"
         const snapshot = await store.recordFinding({ id: findingId, support: refs, counterevidence: [],
-          interpretation: result.candidate.applicability }, view.revision)
+          interpretation: result.candidate.applicability }, revision)
         const finding = snapshot.findings.find(f => f.id === findingId && f.status === "supported")
         if (!finding || finding.support.length !== refs.length) throw new Error("LESSON_UNSUPPORTED")
-        const proof = lessonProof.parse({ ...scope, finding: sha256Json(finding), links: result.support.map(r =>
+        const proof = lessonProof.parse({ ...scope, ...(delivery && {delivery}), finding: sha256Json(finding), links: result.support.map(r =>
           ({ id: refs[r.source - 1], offset: sources[r.source - 1]!.content.indexOf(r.quote),
             length: r.quote.length, quote: sha256Json(r.quote) })) })
         const provenanceSha256 = sha256Json(proof)

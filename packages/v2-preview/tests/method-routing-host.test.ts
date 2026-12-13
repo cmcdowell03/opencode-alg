@@ -10,6 +10,8 @@ import type { DeliveryHistory } from "../src/delivery.ts"
 import { TOOL } from "../src/host.ts"
 import runtime from "../src/index.ts"
 import { MethodMemory, type MethodCandidate } from "../src/method-memory.ts"
+import { lessonPaths, lessonProof, lessonResult } from "../src/post-answer.ts"
+import { readReceipt } from "../src/journal.ts"
 import { learningRequestHint } from "../src/learning-diagnostic.ts"
 import { maxMethodDecisionReceiptChars, methodReminderHeader } from "../src/method-routing.ts"
 import { revisionReplayImplementationSha256, type RevisionReplayTemplate } from "../src/revision-replay.ts"
@@ -114,7 +116,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
     onReview: (callback: NonNullable<typeof review>) => { review = callback },
     callResult,
     history,
-    idle: (sessionID: string) => hooks.get("experimental.idle")?.({ sessionID } as SessionContext),
+    idle: (sessionID: string) => hooks.get("experimental.idle")?.({ sessionID, background: [] } as unknown as SessionContext),
     answer(id: string) {
       const time = created()
       append(id, { type: "assistant", agent: "build" as never, id: ("msg_end_" + sequence) as never, time,
@@ -314,6 +316,68 @@ const learningSuffix = " " + learningRequestHint
 
 const recoveryOptions = { graphMemory: "references", graphRecovery: true, readOnlyCacheSourceBytes: true }
 const completionOptions = {...recoveryOptions, decisionCompletion: true}
+
+test("a user restriction survives a cut without source receipts or copying the user text, then expires", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "pause"
+    h.user(id, "Please do not use tools. " + "Private data ".repeat(300))
+    expect((await h.request(id)).request.tools).toEqual({})
+    h.cut(id, "running")
+    await h.request(id, "Compact", true)
+    const restarted = await attach(directory, completionOptions)
+    restarted.cut(id, "completed")
+    const turn = await restarted.request(id)
+    expect(turn.request.tools).toEqual({})
+    expect(JSON.stringify(turn.request)).not.toContain("Private data")
+    expect((await restarted.call(id, "create")).error).toBe("DECISION_TURN_RESTRICTED")
+    restarted.user(id, "Open an investigation")
+    expect((await restarted.request(id)).actions).toContain("create")
+    expect((await restarted.call(id, "create")).ok).toBeTrue()
+  }), ioTimeoutMs)
+
+test("combined learning requires a supported delivery across the cut and restores only an advisory idea in a new session", () =>
+  isolated(async (directory, attach) => {
+    const options = {...completionOptions, experienceCapture: true, postAnswerLearning: true, methodRetrieval: true}
+    const h = await attach(directory, options)
+    let lessons = 0
+    const source = "Use the governing limit at observation time."
+    h.onReview(packet => {
+      if ("proposal" in packet) return {outcome: "supports", issue: "none", source: 1, quote: "governing limit"}
+      lessons++
+      const {implementation, recipeKind, ...candidate} = parent
+      return {candidate, support: [{source: 1, quote: "governing limit"}]}
+    })
+    for (const id of ["unreviewed", "drift", "checked"]) {
+      h.user(id, "Inspect limit.md")
+      h.markdown(id, "limit.md", source)
+      if (id !== "unreviewed") {
+        h.answer(id)
+        h.cut(id, "running")
+        await h.request(id, "Compress", true)
+        h.replace(id, [])
+        h.cut(id, "completed")
+        h.user(id, "Evaluate limit.md against the revised requirements.")
+        const proposal = id === "drift" ? "Another decision" : "Private direct response"
+        expect((await h.call(id, "check_decision", {proposal})).outcome).toBe("supports")
+      }
+      h.answer(id)
+      await h.idle(id)
+    }
+    const paths = lessonPaths(directory, project, "checked")
+    for (let i = 0; i < 200 && !await readReceipt(paths.result, lessonResult); i++) await Bun.sleep(20)
+    expect((await readReceipt(paths.result, lessonResult))?.status).toBe("saved")
+    expect((await readReceipt(paths.support, lessonProof))?.delivery).toMatch(/^[a-f0-9]{64}$/)
+    expect(lessons).toBe(1)
+    for (const id of ["unreviewed", "drift"]) expect(await readReceipt(
+      lessonPaths(directory, project, id).result, lessonResult)).toBeUndefined()
+    const later = await attach(directory, options)
+    later.user("transfer", sealQuestion)
+    const request = await later.request("transfer", sealQuestion)
+    expect(request.reminders).toHaveLength(1)
+    expect(request.actions).not.toContain("method_run")
+    expect(request.reminders.join("")).not.toContain("Private direct response")
+  }), ioTimeoutMs)
 
 test("inspection and status retain their normal tools, and incomplete or omitted sources cannot be checked", () =>
   isolated(async (directory, attach) => {

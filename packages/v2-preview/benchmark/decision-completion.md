@@ -52,3 +52,16 @@ pipe](decision-recovery.md), adding `--completion` to both invocations.
 Count an exhausted call budget as a failure and continue independent
 assignments. Stop on any other transport, scope, host or identity failure.
 Never retry a live assignment. No single pilot warrants a default change.
+
+## Turn-scope follow-up
+
+The completed preview.30 pilot exposed work during explicit no-tool turns.
+Keep its original ten results. Add `--scoped` alongside `--completion` for
+a separate seven-session preview.31 comparison. The new cases are wafer
+metrology (checked, Build, cold), replication (Build, checked) and rebates
+(checked, Build). The same rules, caps and independent scoring apply.
+Require a final reminder for the scripted checked metrology case. For
+completion arms, restrict the intake to inspection and require an empty
+tool list for the unrelated no-tool turns. Build remains unmodified.
+Report these results separately. Different cases preclude a causal estimate
+of the repair across pilots.

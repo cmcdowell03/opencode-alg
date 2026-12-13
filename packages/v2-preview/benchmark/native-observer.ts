@@ -170,6 +170,7 @@ export function startNativeObserver(options: {
   deferSummaryHold?: boolean
   allowedTools?: { root: readonly string[]; checker: readonly string[] }
   requiredTools?: { root: readonly string[]; checker: readonly string[] }
+  primaryToolScope?: (phase: string | null, tools: readonly string[]) => boolean
   allowedAgents?: { root: string; checker: string }
   onReceipt?: (row: Readonly<NativeObservation>, stage: "admission" | "terminal") => Promise<void>
 }) {
@@ -243,8 +244,10 @@ export function startNativeObserver(options: {
             return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
           const allowedTools = options.allowedTools?.[role]
           const requireTools = options.profile !== "learned-transfer-v1" || input.kind === "primary"
+          const scoped = options.decisionCompletion && options.profile === "learned-transfer-v1" &&
+            role === "root" && input.kind === "primary" && options.primaryToolScope
           if ((allowedTools && input.tools.some(tool => !allowedTools.includes(tool))) ||
-              (requireTools && options.requiredTools?.[role].some(tool => !input.tools.includes(tool))))
+              (scoped ? !scoped(phase, input.tools) : requireTools && options.requiredTools?.[role].some(tool => !input.tools.includes(tool))))
             return fail("NATIVE_TOOL_SCOPE_UNEXPECTED")
           if (requests.length >= limits.calls) return fail("NATIVE_PROVIDER_CALL_BUDGET")
           if (outputTokens + (outstanding + 1) * limits.outputTokens > limits.armOutputTokens)

@@ -50,6 +50,54 @@ test("native proposal accounting rejects tools, history, out-of-order and repeat
 })
 
 const binary = process.env.LEARNED_TRANSFER_TEST_HOST
+test.skipIf(!binary)("installed owner learns only after a checked decision and transfers the idea without the old answer", async () => {
+  const root = await mkdtemp(join(resolve("."), ".checked-lesson-"))
+  try {
+    const bundle = join(root, "bundle")
+    expect(await Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle]).exited).toBe(0)
+    const project = await fixtureProject(root)
+    const candidate = { ...scriptedLearnedMethodCandidate, decisionKind: "revision-replay" }
+    const answer = scriptedLearnedTransferAnswer(learningSource)
+    const learned = await runLearnedTransferHost({binary: binary!, bundle, project, root: join(root, "learn"),
+      arm: "alg-on", fixture: learningSource, decisionCompletion: true, decisionRecovery: true, postAnswerStudy: true,
+      scripted: {checkedLesson: true, answer, respond(input) {
+        if (input.phase !== "post-answer") return
+        expect(input.tools).toEqual([])
+        expect(input.messages.filter(m => m.role === "user")).toHaveLength(1)
+        return {text: JSON.stringify({candidate, support: learningSource.sources.map((file, i) =>
+          ({source: i+1, quote: file.content.split("\n")[1]}))})}
+      }} })
+    expect(learned.problem).toBeNull()
+    expect(learned.checks).toBe(1)
+    expect(learned.compaction.automaticCompleted).toBeGreaterThan(0)
+    expect(learned.answer).toBe(answer)
+    const memory = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
+    const proposal = await verifiedProposal(learned, project, memory, learningSource)
+    expect(proposal?.digest).toBeTruthy()
+    const state = await projectCheckpoint(project.directory, join(root, "forks"))
+    const frozen = await state.freezeQualified({project: project.id, qualified: [proposal!.digest]})
+    expect(frozen.catalog?.status).toBe("matched")
+    await state.archiveState("source")
+    for (const arm of ["alg-off", "alg-on"] as const) {
+      expect((await state.restore(arm))?.sha256).toBe(frozen.checkpoint?.sha256)
+      const fresh = await runLearnedTransferHost({binary: binary!, bundle, project, root: join(root, arm),
+        arm, fixture: factoryTransfer, decisionCompletion: true, decisionRecovery: true, postAnswerStudy: true,
+        trace: {facts: learnedTransferFacts(factoryTransfer), learnedMethodDigests: [proposal!.digest]},
+        scripted: {answer: scriptedLearnedTransferAnswer(factoryTransfer), respond(input) {
+          expect(JSON.stringify(input.messages)).not.toContain("CW-317")
+          return undefined
+        }} })
+      expect(fresh.problem).toBeNull()
+      expect(fresh.sessionId).not.toBe(learned.sessionId)
+      expect(fresh.checks).toBe(1)
+      const visible = fresh.trace.availability.filter(row => row.phase === "final")
+        .some(row => row.evidence?.frozenQualifiedReminderDigests.includes(proposal!.digest))
+      expect(visible).toBe(arm === "alg-on")
+      await state.archiveState(arm)
+    }
+  } finally { await rm(root, {recursive: true, force: true, maxRetries: 3}) }
+}, 90_000)
+
 test("the actual civic proposal fails the destination unit check, independent of the decision category", async () => {
   const fixture = await Bun.file(new URL("../evidence/post-answer-method.json", import.meta.url)).json()
   expect(factoryFit(fixture)).toBe("incompatible")

@@ -3,7 +3,7 @@ import { z } from "zod"
 import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { checkPacket, type decisionChecker } from "./decision-check.ts"
-import type { DecisionAccess, DecisionRecovery } from "./decision-recovery.ts"
+import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { TOOL } from "./host.ts"
 import { publishReceipt, readReceipt } from "./journal.ts"
 import type { DeliveryHistory } from "./delivery.ts"
@@ -25,6 +25,7 @@ const path = (access: DecisionAccess, turn: string, suffix: string) =>
 // Don't substitute a review for inspection, a pause, or a ledger operation.
 // This conservatively recognizes decision requests without consulting summaries.
 export function requestsDecision(question: string) {
+  if (turnRestriction(question)) return false
   if (/\b(?:alg_investigation|record_finding|render_report|set_next_measurement|method_\w+|diagnostics|procedure|investigation status|status update|progress report|wait|acknowledge|hold off|inspect only|read only|do not answer|don't answer)\b/i.test(question)) return false
   return /\b(?:decide|assess|reassess|evaluate|determine|conclude|adjudicate|recommend|diagnose|compare|verify|resolve)\b|\b(?:is|are|was|were|does|do|can|could|should|would|did|has|have|which|why|how|what)\b[^?\n]{1,384}\?/i.test(question)
 }

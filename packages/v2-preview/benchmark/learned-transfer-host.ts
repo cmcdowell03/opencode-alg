@@ -75,6 +75,7 @@ export type LearnedTransferHostOptions = {
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
+    checkedLesson?: true
     answer?: string
     respond?: (input: TurnInput & { phase: string; actions: readonly string[];
       investigationSchema: RequestRow["investigationSchema"] }) => Completion | undefined
@@ -195,7 +196,8 @@ function scriptedCheckpoint(index: number) {
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
   const installed = arm !== "build"
-  const learn = options.postAnswerStudy && arm === "source"
+  const checkedLesson = options.scripted?.checkedLesson && options.decisionCompletion
+  const learn = options.postAnswerStudy && (arm === "source" || checkedLesson)
   const owner = options.experienceStudy || ((options.postAnswerStudy || options.assessment) && installed) ? "orchestrator" : buildAgent
   const native = options.model !== undefined
   const started = performance.now()
@@ -203,6 +205,11 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const allowed = [...sourceTools, ...(installed ? [algTool] : [])]
   // OpenCode advertises its skill stub even with all skill permissions denied.
   const visible = [...allowed, "skill"]
+  const scoped = (label: string | null, tools: readonly string[]) => {
+    if (options.decisionCompletion && label?.startsWith("pressure-")) return tools.length === 0
+    const expected: readonly string[] = options.decisionCompletion && label === "intake" ? sourceTools : allowed
+    return tools.every(t => expected.includes(t) || t === "skill") && expected.every(t => tools.includes(t))
+  }
   const inputs = new Map<number, Message[]>()
   let phase = "setup"
   let proposal: ReturnType<typeof lessonResult.parse> | undefined
@@ -269,6 +276,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         ...(options.decisionCompletion && { decisionCompletion: true }),
         id: model.id, profile, classify, stale: "", correction: "", skill: () => undefined,
         allowedTools: { root: visible, checker: [] }, requiredTools: { root: allowed, checker: [] },
+        ...(options.decisionCompletion && { primaryToolScope: scoped }),
         allowedAgents: { root: owner, checker: "" },
         ...(onNativeReceipt && { async onReceipt(row, stage) {
           await onNativeReceipt({
@@ -304,7 +312,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
             if (custom && "text" in custom) return custom
             const sources = parseObject(packet)?.sources
             const content = Array.isArray(sources) ? asObject(sources[0])?.content : undefined
-            const quote = typeof content === "string" ? Array.from(content).slice(0, 8).join("") : ""
+            const quote = typeof content === "string" ? content.slice(0, 128).trim() : ""
             if (custom || quote.length < 8) {
               scriptedFailure = "SCRIPTED_DECISION_CHECK_RESPONSE_INVALID"
               throw new Error(scriptedFailure)
@@ -316,8 +324,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
               throw new Error("POST_ANSWER_SCOPE")
             return options.scripted?.respond?.({ ...input, phase: "post-answer", actions: [], investigationSchema: undefined }) ?? {text: '{"abstain":true}'}
           }
-          if (!input.summary && (input.tools.some(name => !visible.includes(name)) ||
-              allowed.some(name => !input.tools.includes(name)))) {
+          if (!input.summary && !scoped(phase, input.tools)) {
             scriptedFailure = "SCRIPTED_TOOL_SCOPE_UNEXPECTED"
             throw new Error(scriptedFailure)
           }
@@ -507,10 +514,10 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   })
   const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
   if (learn && (extra.length !== 1 || extra[0]?.tools.length || extra[0]?.id !== requests.at(-1)?.id ||
-      !proposal || rootRows?.filter(row => row.type === "user").length !== 1 ||
+      !proposal || rootRows?.filter(row => row.type === "user").length !== (checkedLesson ? turns.length : 1) ||
       rootRows?.filter(row => row.type === "assistant").at(-1)?.id !== answerId)) problem ??= "POST_ANSWER_UNVERIFIED"
   if (ownerRequests.some(row => row.kind === "ordinary" &&
-      (row.role !== "root" || row.tools.some(name => !visible.includes(name)) || allowed.some(name => !row.tools.includes(name)))) ||
+      (row.role !== "root" || !scoped(row.phase, row.tools))) ||
       toolCalls(rootRows ?? []).some(call => !allowed.includes(call.name))) problem ??= "TOOL_SCOPE_UNQUALIFIED"
   if (requests.some(row => row.status !== 200 || row.finishedAtMs === null)) problem ??= "PROVIDER_REQUEST_INCOMPLETE"
   if (!answerId) problem ??= "NO_FINAL_ASSISTANT_TEXT"

@@ -8,7 +8,7 @@ import { fileDigest, sha256 } from "../acceptance/runtime.ts"
 import { MethodMemory, type MethodProjection } from "../src/method-memory.ts"
 import { applicability, methodTrialSchema } from "../src/method-trial.ts"
 import { factoryTransfer as packet, type LearningCase } from "./learned-transfer-cases.ts"
-import { decisionCases, decisionFacts, decisionGrade, qualificationAnswer } from "./decision-cases.ts"
+import { decisionCases, decisionFacts, decisionGrade, qualificationAnswer, scopedCases } from "./decision-cases.ts"
 import { WorkerJournal } from "../src/journal.ts"
 import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
@@ -40,6 +40,9 @@ const orders = [
 ] as const
 const comparison = decisionCases.flatMap((fixture, index) => orders[index]!.map(variant =>
   ({id: fixture.id + "-" + variant, fixture, ...variants[variant]})))
+const scopedComparison = scopedCases.flatMap((fixture, index) =>
+  ([["checked", "build", "cold"], ["build", "checked"], ["checked", "build"]] as const)[index]!
+    .map(variant => ({id: fixture.id + "-" + variant, fixture, ...variants[variant]})))
 
 // Offline applicability check with independent target metadata. Never install
 // the method as a trusted trial or expose these mappings to either agent.
@@ -105,11 +108,12 @@ async function delivered(project: {id: string; directory: string}, receipt: Rece
 }
 
 async function main(args: string[]) {
-  const {values: v} = parseArgs({args, options: {completion: {type: "boolean"}, mode: {type: "string"}, host: {type: "string"}, study: {type: "string"},
+  const {values: v} = parseArgs({args, options: {scoped: {type: "boolean"}, completion: {type: "boolean"}, mode: {type: "string"}, host: {type: "string"}, study: {type: "string"},
     package: {type: "string"}, model: {type: "string"}, "allow-model-calls": {type: "boolean"}, "auth-stdin": {type: "boolean"}}})
   assert.ok(v.study && v.host && v.package && v.model && (v.mode === "qualify" || v.mode === "live"))
   const live = v.mode === "live"
-  const roster = v.completion ? comparison : original.map(row => ({...row, fixture: packet, check: false}))
+  assert.ok(!v.scoped || v.completion)
+  const roster = v.completion ? (v.scoped ? scopedComparison : comparison) : original.map(row => ({...row, fixture: packet, check: false}))
   assert.ok(live ? v["allow-model-calls"] && v["auth-stdin"] : !v["allow-model-calls"] && !v["auth-stdin"])
   const authImport = live ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
   const study = resolve(v.study), destination = join(study, v.mode), freeze = join(study, "freeze.json")
@@ -121,8 +125,8 @@ async function main(args: string[]) {
     const version = await hostVersion(binary, join(scratch, "version"))
     async function identity(model: string) {
       const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
-      return {format: v.completion ? "decision-v1" : "recovery-v1", roster: v.completion ?
-          comparison.map(({fixture, ...row}) => ({...row, packet: sha256(JSON.stringify(fixture))})) : original,
+      return {format: v.scoped ? "turn-scope-v1" : v.completion ? "decision-v1" : "recovery-v1", roster: v.completion ?
+          roster.map(({fixture, ...row}) => ({...row, packet: sha256(JSON.stringify(fixture))})) : original,
         model, limits, digest, ...(!v.completion && { packet: sha256(JSON.stringify(packet)) }),
         runtime: base.runtime, harness: base.harnessSha256, lock: base.packageLock, bun: Bun.version,
         protocol: await fileDigest(join(import.meta.dir, v.completion ? "decision-completion.md" : "decision-recovery.md"))}
@@ -175,6 +179,7 @@ async function main(args: string[]) {
           assert.equal(verified, check, "Expected exact reviewed answer for " + id)
           assert.equal(receipt.checks ?? 0, check ? 1 : 0)
           if (arm !== "alg-on") assert.equal(score.offered.length, 0)
+          if (v.scoped && arm === "alg-on" && fixture === scopedCases[0]) assert.ok(score.offered.includes("final"))
         }
       }
       assert.equal(score.pressureFrames, 0)
