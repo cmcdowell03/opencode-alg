@@ -51,24 +51,28 @@ two wrong calculations. Preview.40 records why a review was refused and
 can diagnose the original draft without granting credit. Its live effect
 is unmeasured.
 
-**Next decision.** Can the checker detect a wrong calculation even when the
-owner reached the right conclusion? Hold transfer and efficiency experiments
-until independent review corrects errors and preserves correct answers.
+**Update after preview.41.** In the [Linux calculation comparison](../packages/v2-preview/evidence/decision-calculation.md),
+recovery passed the coating problem that Build missed. Independent
+review challenged a wrong draft, then a race in the benchmark stopped
+the revision. We fixed the observer and ran only the three unissued
+library assignments. All three passed. The reviewed answer matched a
+second calculation after an invalid first attempt. Neither problem
+shows a verified repair. Installed controls also show that a checker
+can support the same faulty formula as the author.
 
-First test a reviewer that commits its own values, units and source references
-before seeing any proposal. Compare it with current review on identical drafts.
-Use a bounded typed calculator for supported operations only. Keep the task
-answer key out of both paths. Require a separate check of assumptions,
-applicable rule, evidence and user scope. Agreement between two wrong
-calculations must still fail the external grade. Treat missing inputs,
-unsupported operations or unresolved disagreement as unverified. Bind any
-support to the exact final draft and current evidence. A changed source
-invalidates prior calculations.
+**Next decision.** Can the checker catch and correct a naturally wrong
+draft on a fresh problem while preserving every correct draft? Measure
+first-attempt calculation validity, eligible turns that reach review,
+verified repairs and lost successes separately. Preview.42 reports
+bounded causes for calculation failures and gives one fixed retry hint
+on unchanged evidence. Its live effect remains unknown.
 
-Start offline with reciprocal controls for correct drafts, wrong intermediate
-values, percentage points, overlapping events, resource constraints and
-changes to proof or scope. Include nonnumeric tasks and two reviewers making
-the same error. Keep the following live criteria and count the extra work.
+Start with offline tests that change one thing at a time. Vary the
+formula and units with the same source numbers, then change one source
+while holding the task fixed. Include nonnumeric tasks, a wrong shared
+assumption and correct drafts that a mistaken checker could displace.
+Require independent external grades. Keep transfer, promotion and
+efficiency experiments on hold until the live review criteria below pass.
 
 1. Record which conclusions the user requested, excluded or left ambiguous.
    Separately track which conclusions the available evidence supports.

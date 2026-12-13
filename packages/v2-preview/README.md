@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.40, see [where independent review missed numerical errors](evidence/decision-adjudication.md),
+For preview.42, see [independent calculations](evidence/decision-calculation.md),
+[where independent review missed numerical errors](evidence/decision-adjudication.md),
 [request scope and evidence](evidence/decision-claims.md),
 [review coverage after compaction](evidence/decision-scope.md),
 [earlier review and transfer results](evidence/decision-milestones.md),
@@ -187,7 +188,7 @@ missing evidence, method fit, alternatives and response format. Its verdict
 must quote 8–256 characters from a supplied source. A scope challenge
 instead quotes the current request (source 0). The owner can investigate
 and submit one revision. Two attempts per native user turn include failed
-checks. Each check gets one generation with a 1,536-token limit that may
+checks. By default each check gets one generation with a 1,536-token limit that may
 include reasoning. ALG limits the packet to 12 KiB, the proposal to 6 KiB,
 the verdict text to 4 KiB and the wait to 60 seconds. The provider may
 bill each attempt. A crash with an unresolved reservation prevents replay
@@ -211,6 +212,46 @@ the current request and sources. Revise only when warranted. Keeping a
 correct answer after a mistaken challenge earns no verification credit.
 After the last objection the owner still has to decide what the evidence
 supports. Disagreement alone does not create an evidence gap.
+
+#### Calculate before seeing a proposed result
+
+For quantitative decisions ending in a JSON object, add
+`"independentCalculation": true` alongside `"decisionCompletion": true`.
+It is off by default. Specify the result fields, units and order in the
+question and keep numeric values as JSON numbers. For example, ask
+“What is the net shipment mass from scale.md? Return a JSON object with
+one numeric field named net in kilograms.”
+
+Each attempt gets up to two separately billed, tool-free generations
+under the same 60-second deadline. The first sees just the original user
+question and current sources. It proposes a bounded arithmetic program.
+ALG resolves verbatim operands in those sources, evaluates the steps as
+exact fractions and records a digest before the second generation sees
+the proposal. The second judges the formula, units, evidence, scope and
+conclusions. A different draft or changed evidence needs a fresh check.
+Do not include a suggested answer in the question if you want a blind
+calculation.
+
+The program allows 32 steps and eight results. It supports basic
+arithmetic, absolute value, min, max, sum and mean. Results must have
+finite decimal representations. ALG compares all JSON number tokens at
+their exact paths. Explicit `unit` or `units` fields on a containing object
+must match the proposed unit literally. Digit-bearing strings prevent
+support except in exact source line citations with `reference` and `quote`.
+Rounding, ambiguous reads, missing operands and conflicting values can
+leave the answer unverified. The checker can still challenge a mistake.
+
+The `calculation.comparison` receipt distinguishes matching arithmetic,
+conflict, unresolved work and decisions without numeric outputs. A match
+does not certify the model's assumptions. The same model can choose the
+same wrong formula twice. See the [comparison protocol](benchmark/decision-milestones.md#independent-calculations-on-preview41).
+
+A failed calculation returns a fixed `calculation_issue` code. The one
+remaining attempt, if available, gets a short hint about that failure
+only when the question and evidence are unchanged. The solver still
+receives no draft or earlier calculation. A successful second attempt
+can verify the delivered answer. A failed attempt disqualifies the turn
+as a source for a new lesson.
 
 #### Tell the checker which conclusions belong in an answer
 
