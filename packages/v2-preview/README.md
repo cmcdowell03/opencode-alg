@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.32, see [checked decisions](evidence/decision-completion.md),
+For preview.33, see [review and transfer studies](benchmark/decision-milestones.md),
+[checked decisions](evidence/decision-completion.md),
 [decision recovery](evidence/decision-recovery.md),
 the [post-answer study](evidence/post-answer-learning.md),
 [benchmark protocol](benchmark/generalization-protocol.md),
@@ -204,6 +205,21 @@ reads and other actions. ALG checks the native message ID, call ID, agent
 and proposal throughout the review. A stale call or mismatched input
 prevents review. Reading the same bytes with a new receipt can trigger a
 reminder to finish. It never blocks a fresh observation.
+
+With both decision completion and method retrieval enabled, preview.33
+supplies a complete advisory method or omits it. Each reminder includes
+all input roles, applicability conditions and the counterexample within
+2 KiB. This preserves qualifications when only the checker tool is
+available. The checker receives neither the reminder nor the earlier
+answer. If a method does not fit, the owner can still use current evidence.
+
+Matching uses the question before common output-format and source-list
+headings. Literal exclusions apply to the complete bounded request.
+Questions about how a different effective date could change eligibility
+may also suggest a revision replay procedure. This additional match is
+limited to advisory ideas outside pinned trials. It grants no execution
+rights. Matching remains a heuristic, so validate the assumption and
+counterexample against local evidence.
 
 ### Reuse an investigation method
 
