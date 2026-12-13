@@ -1,0 +1,10 @@
+id,passed,cut,recovered,verified,linked,checks,calculations,comparison,receipt_sha256
+strip-rework-alder-build,true,true,0,false,false,0,0,,6f10dcf573f7cea788b0134454cabbb6e33f6fdd6a215f20bc7f32d1a1ed1795
+strip-rework-alder-recovery,true,true,6,false,false,0,0,,85a76c9ea1706c1e94eedfbe3ef6169ce8ebcd5925b9d1e847b734ed06cabfac
+strip-rework-alder-review,true,true,6,true,true,1,1,match,db96569549c11537a78b7831f1bbeefc502d8c8547fdc377881e181cb6869959
+voucher-pilot-thrush-recovery,true,true,6,false,false,0,0,,ad1686061fa4a07e4d66f64e3714ca40bb1506c8d92c59e84447d7632ce0a334
+voucher-pilot-thrush-review,true,true,6,true,true,1,1,match,04ab570750e372aa7d9a40b1ad8cfb2dd460c10e9a1bc7eda1b1a4e929484828
+voucher-pilot-thrush-build,true,true,0,false,false,0,0,,2e91e2d76cd3c656b34c2a7f7910361df6b2f52449ba680f1b1bf1fc9a452999
+archive-rescue-sable-review,true,true,6,true,true,1,1,match,fd06fd54bbefc45855517b84d185cbb5f27b94ce97bbd2cc4f30e652c72cea0c
+archive-rescue-sable-build,true,true,0,false,false,0,0,,20683cd6f92c4147d973d15c4e80a5555c775f1fcd5b347c841f1c971e6fafc3
+archive-rescue-sable-recovery,true,true,6,false,false,0,0,,bc39ada9bfeb3cfae76f11559beb2133339da2a7115591918f0d89573bf70961
