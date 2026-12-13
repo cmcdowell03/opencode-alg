@@ -103,6 +103,29 @@ with `one-model`. The shared digest was
 | Terra | `8aaa85fe56ade072a47f1577f3d2d9722f5775e6f68f9c7479c1e7c653c3adae` | `0bf923475f3929d7b044e420321e17303f805ca272a7c9251f9d2b6d19fa2f51` |
 | Sol | `853d602eb065ec2c2682ae605dd53fdbcc9505cc359e0726c9f51ec75ab89fbb` | `08c9d204e94a8da34b4a56029fa61f18ea6d011f913fbaf820195c67097e6fa7` |
 
+### Recount the three studies
+
+From the repository root, point the [read-only audit](../benchmark/audit/verification.ts)
+at the parent of the study directories named in the [frozen roster](decision-verification-roster.json).
+
+```bash
+bun packages/v2-preview/benchmark/audit/verification.ts "$STUDIES"
+```
+
+The audit has no provider or host launch step. It verifies qualification
+digests, requires identical plans apart from model ID, and checks for
+reused sessions or projects across the studies. It regrades final answers
+against observed reads, checks proposal linkage and reconciles live token
+counts against the admission and completion log. The original host remains
+the source for the idle delivery observation and intermediate draft grades.
+Those temporary journals and draft texts are unavailable to the recount.
+
+A missing or partial live study cannot pass. Exit status zero requires
+every model to pass separately. For a complete study, inspect the per-arm
+successes, supported deliveries, usage totals and individual comparisons
+against both baselines. The three study directories currently return
+`not-issued` with nine qualified and zero live assignments each.
+
 ## Archived live comparison on Terra and Sol
 
 We applied the [current scorer](../benchmark/score.ts) at `aa61137`
