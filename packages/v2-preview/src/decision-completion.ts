@@ -112,17 +112,27 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
   const checked = state?.result
   const ready = packet.complete && !state?.pending && state?.slot !== 2 && checked?.outcome !== "supports"
   const repeats = repeated(packet)
+  function nextStep() {
+    if (!packet.complete) return "Evidence coverage is incomplete. Obtain missing sources or report the limits. No verified result."
+    if (checked?.outcome === "supports") return "The checker supported your proposal. Return its exact text now, with no preface."
+    const closed = "No further review is available. Report the unresolved issue honestly and finish without claiming verification."
+    if (!checked) return ready
+      ? "Before answering a decision, call check_decision with proposal equal to the complete final response as a string, including citations. If records are insufficient, propose a qualified answer identifying the gap."
+      : closed
+    const focus = checked.issue === "scope"
+      ? "Compare the proposal to the user's requested scope. Apply any specified treatment of excluded questions."
+      : "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + ")."
+    const response = ready
+      ? "Test the objection against the request and sources. Preserve supported claims. If a correction is warranted, check the revised answer once. Otherwise keep the supported answer without claiming verification."
+      : closed
+    return focus + " " + response
+  }
   const direction = [
     "Follow the current user's request. If asked only to inspect, wait, or acknowledge, do exactly that and skip review.",
     "For a decision, answer every part in the requested format using inspected evidence. Prior waiting instructions have expired.",
     "Use only the steps of a saved method that fit the current question. Distinguish excluded questions from missing evidence. No ledger, status or method feedback is required. Read again only for a concrete gap or freshness need.",
     repeats ? "Repeated calls returned unchanged information. Stop repeating those calls." : "",
-    !packet.complete ? "Evidence coverage is incomplete. Obtain missing sources or report the limits. No verified result." :
-    checked?.outcome === "supports" ? "The checker supported your proposal. Return its exact text now, with no preface." :
-    (checked?.issue === "scope" ? "Compare the proposal to the user's requested scope. Apply any specified treatment of excluded questions. " :
-      checked ? "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + "). " : "") +
-      (ready ? "Before answering a decision, call check_decision with proposal equal to the complete final response as a string, including citations. If records are insufficient, propose a qualified answer identifying the gap." :
-        "No further review is available. Report the unresolved issue honestly and finish without claiming verification."),
+    nextStep(),
   ].filter(Boolean).join(" ")
   return {direction, ready, repeats}
 }
@@ -191,7 +201,7 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   return {
     outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result), reference: packet.sources[source - 1]!.reference,
     next: outcome === "supports" ? "Return the exact proposal now." :
-      slot === 1 ? "Resolve the challenge and submit the revised answer once before delivery. Do not repeat the disputed proposal." :
+      slot === 1 ? "Test the objection. Recheck only a warranted revision. Never resubmit unchanged text or claim verification without support." :
         "Report the unresolved limitation. No review remains.",
   }
 }

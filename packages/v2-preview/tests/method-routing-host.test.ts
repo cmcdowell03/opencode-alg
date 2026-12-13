@@ -462,19 +462,22 @@ test("inspection and status retain their normal tools, and incomplete or omitted
 test("only the reviewed bytes can receive delivery credit at idle and the receipt contains no prompt or answer", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, completionOptions)
-    for (const id of ["exact", "drift"]) {
+    for (const id of ["exact", "drift", "disputed"]) {
       h.user(id, "Assess private.md")
       h.markdown(id, "private.md", "Observation A")
-      h.onReview(() => ({outcome: "supports", issue: "none", source: 1, quote: "Observation A"}))
-      const proposal = id === "exact" ? "Private direct response" : "A different response"
-      expect((await h.call(id, "check_decision", {proposal})).outcome).toBe("supports")
+      const disputed = id === "disputed"
+      const outcome = disputed ? "challenges" : "supports"
+      h.onReview(() => ({outcome, issue: disputed ? "scope" : "none", source: 1, quote: "Observation A"}))
+      const proposal = id === "drift" ? "A different response" : "Private direct response"
+      expect((await h.call(id, "check_decision", {proposal})).outcome).toBe(outcome)
+      if (disputed) expect(JSON.stringify((await h.request(id)).request.system)).toContain("Preserve supported claims")
       h.answer(id)
       await h.idle(id)
       await h.idle(id)
     }
     const names = (await readdir(directory, {recursive: true})).filter(name => name.endsWith("-delivery.json"))
     const rows = await Promise.all(names.map(name => readFile(join(directory, name), "utf8")))
-    expect(rows.map(row => JSON.parse(row).matched).sort()).toEqual([false, true])
+    expect(rows.map(row => JSON.parse(row).matched).sort()).toEqual([false, false, true])
     expect(rows.join("")).not.toMatch(/private|response|Observation/i)
   }), ioTimeoutMs)
 
