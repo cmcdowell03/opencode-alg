@@ -20,7 +20,8 @@ import { childAuditConfigSchema, createChildEvidenceReader } from "./child-audit
 import { parseCalculationPolicy, type CalculationPolicy } from "./calculation.ts"
 import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenceLabel, reviewInput } from "./evidence-screen.ts"
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
-import { canonicalJson } from "../../../src/persistence.ts"
+import { canonicalJson, sha256Json } from "../../../src/persistence.ts"
+import { DecisionRecovery } from "./decision-recovery.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
 import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
 import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
@@ -50,6 +51,7 @@ const configSchema = z.object({
   investigationMode: z.enum(["job-backed", "read-only"]).default("job-backed"),
   graphLoop: z.boolean().default(false),
   graphMemory: z.enum(["shadow", "references"]).optional(),
+  graphRecovery: z.boolean().default(false),
   postAnswerLearning: z.boolean().default(false),
   postAnswerNavigationTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
@@ -330,6 +332,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const readOnly = config.investigationMode === "read-only"
   const graphLoop = config.graphLoop
   if (config.graphMemory && (!graphLoop || !readOnly || !config.enabled)) throw new Error("GRAPH_MEMORY_REQUIRES_READ_ONLY_GRAPH")
+  if (config.graphRecovery && (config.graphMemory !== "references" || !config.readOnlyCacheSourceBytes ||
+      !config.readOnlyEvidenceTools.length)) throw new Error("GRAPH_RECOVERY_REQUIRES_REFERENCES_AND_CACHE")
   const graphReview = !!config.readOnlyScreen?.nativeChecker?.graphReview
   if (config.experienceCapture && !config.methodLearning) throw new Error("EXPERIENCE_CAPTURE_REQUIRES_METHOD_LEARNING")
   if (config.postAnswerLearning && (!config.experienceCapture || !config.readOnlyEvidenceTools.length || config.methodTrial))
@@ -389,6 +393,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   const bridge = trustedBridge(config, ctx.location.project.id, gate)
   const delivery = new DeliveryContext()
   const graph = graphLoop ? new ActiveQuestionProjection() : undefined
+  const resume = config.graphRecovery ? new DecisionRecovery() : undefined
   const participation = turnRouting ? new TurnParticipation() : undefined
   const memory = config.methodLearning ? new MethodMemory({
     directory, project: ctx.location.project.id, enabled: true, recipePins: config.methodRecipes,
@@ -1201,6 +1206,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   }
 
   const recovery = async (request: SessionContext, compacting: boolean) => {
+    resume?.clear(request)
     clearLearningHint(request)
     if (disposed) return
     delivery.clear(request)
@@ -1285,7 +1291,28 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       const freshHistory = () => ctx.session.context({ sessionID: owner.id })
       const historyForTurn = () => ownerHistory ??= freshHistory()
       const route = await participation?.route(request, historyForTurn, { ownerAgent: config.ownerAgent, runtimeSha256, compacting })
-      const view = methods || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
+      const view = methods || resume || route?.mode !== "passive" || compacting ? bridge?.primary(scope(owner)) : undefined
+      async function recoverDecision() {
+        if (!resume || !bridge || disposed || (!compacting && !request.tools?.[TOOL])) return
+        await resume.prepare(request, compacting, {
+          directory, runId: journal(owner.id).runId, history: freshHistory,
+          scope: sha256Json([runtimeSha256, owner.projectID, owner.id, owner.agent,
+            config.approvedProcedureSha256 ?? null, config.readOnlyEvidenceTools]),
+          observe: rows => observeReads(owner, async () => rows),
+          async authorize(source) {
+            if (source) {
+              await assertReadOnlyTool(owner, source.tool)
+              await ctx.permission.assert({ sessionID: owner.id, agent: owner.agent, action: source.tool, resources: [source.path] })
+            } else {
+              await authorizeMethods(owner, view)
+              if (view?.procedurePin && !await selectedProcedure(view, false)) throw new Error("RESEARCH_PROCEDURE_UNVERIFIED")
+            }
+            if (disposed || request.sessionID !== owner.id || request.agent !== owner.agent ||
+                view?.revision !== bridge!.primary(scope(owner))?.revision) throw new Error("DECISION_RECOVERY_STALE")
+          },
+        }).catch(() => { /* Keep native context unchanged when a snapshot cannot be verified. */ })
+      }
+      if (compacting && resume) await recoverDecision()
       if (methods && config.experienceCapture && compacting && view)
         await methods.capture(methodCall(owner, view, historyForTurn)).catch(() => {})
       const presentMethods = methods && (compacting || isDeepStrictEqual(request.tools?.[TOOL]?.input, investigationInput))
@@ -1301,6 +1328,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         if (presentMethods.length) presentTool(request, investigationInput,
           [...available, ...presentMethods], false, false, readOnly, graphLoop, hasInvestigation)
         else presentTurnTool(request, investigationInput, "idle", available, turnRouting === "routed-compact", hasInvestigation)
+        if (resume) await recoverDecision()
         return
       }
       if (route && compacting) {
@@ -1582,6 +1610,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           },
         }).catch(() => undefined)
       }
+      if (!compacting && resume) await recoverDecision()
     } catch {
       if (!compacting && config.checkerAgent !== config.ownerAgent) {
         presentTool(request, investigationInput, ["status", ...(!readOnly ? ["reconcile" as const] : []), "diagnostics",

@@ -11,6 +11,8 @@ import { wireToolObjects } from "./method-transfer-script.ts"
 import { algTool } from "../acceptance/host.ts"
 import { gradeLearnedMethod, learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
+import { factoryFit } from "./decision-recovery-run.ts"
+import { sha256Json } from "../../../src/persistence.ts"
 import { scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { MethodMemory } from "../src/method-memory.ts"
 import { verifiedProposal } from "./learned-transfer-run.ts"
@@ -48,6 +50,18 @@ test("native proposal accounting rejects tools, history, out-of-order and repeat
 })
 
 const binary = process.env.LEARNED_TRANSFER_TEST_HOST
+test("the actual civic proposal fails the destination unit check, independent of the decision category", async () => {
+  const fixture = await Bun.file(new URL("../evidence/post-answer-method.json", import.meta.url)).json()
+  expect(factoryFit(fixture)).toBe("incompatible")
+  const adapted = {decisionKind: "revision-replay", requiredRoles: [
+    {name: "actionEvidence", unit: "signed lot release receipt"},
+    {name: "applicableRule", unit: "effective particle limit"},
+    {name: "eligibilityObservation", unit: "particle count"},
+    {name: "governingSelector", unit: "collection time UTC"},
+  ], applicability: "Use collection time and count to evaluate the limit.", counterexample: "Ingestion time cannot select the rule."}
+  expect(factoryFit({...adapted, digest: sha256Json(adapted)})).toBe("applicable")
+})
+
 test.skipIf(!binary)("an installed independent proposal leaves the owner answer unchanged and persists a fresh-session idea", async () => {
   const root = await mkdtemp(join(resolve("."), ".lesson-"))
   try {

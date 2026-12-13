@@ -65,6 +65,8 @@ export type LearnedTransferHostOptions = {
   turnRouting?: "routed-compact"
   experienceStudy?: true
   postAnswerStudy?: true
+  /** Both comparison arms cache the same local read bytes. Only treatment can project them. */
+  decisionRecovery?: boolean
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -224,6 +226,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         (options.assessment && arm !== "build" && arm !== "alg-off") ||
         (options.graphMemory && (!options.assessment || arm !== "alg-off")) ||
         (options.experienceStudy && (arm !== "source" || options.assessment !== undefined)) ||
+        (options.decisionRecovery !== undefined && (!options.postAnswerStudy || arm === "source" || options.assessment)) ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -304,6 +307,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     const plugins: object[] = installed ? [{ package: pathToFileURL(options.bundle).href, options: {
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
+      ...(options.decisionRecovery !== undefined && {readOnlyCacheSourceBytes: true, graphRecovery: options.decisionRecovery}),
       ...(options.turnRouting && { turnRouting: options.turnRouting }),
       ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
       ...(options.postAnswerStudy && { graphMemory: "references", ...(learn && { experienceCapture: true, postAnswerLearning: true,

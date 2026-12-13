@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { SessionMessageInfo } from "@opencode/client"
 import { asObject, parseObject, receiptsFor, toolCalls } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
+import { recoveryHeader } from "../src/decision-recovery.ts"
 import { hostRequestTime, summaryHash } from "./compaction.ts"
 import type { TransferRead } from "./method-transfer-grade.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
@@ -158,6 +159,8 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
     const frozenQualifiedReminderDigests = new Set<string>()
     const targetLocalReminderDigests = new Set<string>()
     const unverifiedReminderDigests = new Set<string>()
+    const recovered: string[] = []
+    let recoveryFrames = 0
     const compactionPosition = boundary ? rootRows.indexOf(boundary.row) : -1
     for (const { role, text, raw } of parts) {
       if (role === "tool") {
@@ -184,6 +187,19 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
         }
       }
       if (role === "user" && !userTexts.has(text.trim())) {
+        if (text.startsWith(recoveryHeader)) {
+          recoveryFrames++
+          const payload = parseObject(text.slice(recoveryHeader.length))
+          const snapshot = payload?.snapshot
+          if (boundary && Array.isArray(snapshot)) for (const item of snapshot) {
+            const row = asObject(item)
+            if (!Array.isArray(row?.lines) || !row.lines.every(line => typeof line === "string")) continue
+            const body = row.lines.join("\n")
+            if (sha256(body) === row.sha256 && reads.some(read => read.path === row.reference &&
+              read.sha256 === row.sha256 && (callPositions.get(read.callId) ?? Infinity) < compactionPosition)) recovered.push(body)
+          }
+          continue
+        }
         const frame = graphHeader.exec(text)
         const payload = frame ? parseObject(text.slice(frame[0].length)) : undefined
         const projected = frame?.[1] ? asObject(payload?.set) : payload
@@ -216,6 +232,7 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
     }
     return { ...base, summaryRequestId: boundary?.summary.id ?? null, evidence: {
       graphFrames, graphReceipts: graphReceipts.size, sourceReceipts: sourceReceipts.size,
+      recoveryFrames, recoveredSources: recovered.length,
       methodReminderFrames, verifiedMethodReminderFrames,
       frozenQualifiedReminderDigests: [...frozenQualifiedReminderDigests],
       targetLocalReminderDigests: [...targetLocalReminderDigests],
@@ -223,7 +240,7 @@ export function measureLearnedTransferTrace(input: LearnedTransferTraceInput) {
       hostSummary: boundary ? true : checkpoints.length ? null : false,
       facts: facts?.map(({ id, matches }) => {
         const graphRoutes = {
-          graphProjection: graphProjection.some(matches), graphStatus: graphStatus.some(matches),
+          graphProjection: graphProjection.some(matches), graphStatus: graphStatus.some(matches), recovery: recovered.some(matches),
           graphMethodReceipt: graphMethodReceipt.some(matches), methodReminder: methodReminder.some(matches),
         }
         const graphRouteCount = Object.values(graphRoutes).filter(Boolean).length
