@@ -44,6 +44,8 @@ export function investigationSchema(tools: unknown, messages?: Message[]) {
     const createShape = !closed ? null : Object.keys(properties).length === 1 ? "action_only" as const : "shared_fields" as const
     return { bytes: Buffer.byteLength(JSON.stringify(schema)), offersResult: actions.includes("result"),
       offersDispatch: actions.includes("dispatch"), actions: actions as string[],
+      ...(actions.includes("check_decision") && { requiresProposal: Array.isArray(schema.required) &&
+        schema.required.includes("proposal") && properties.proposal?.type === "string" }),
       ...(revision !== undefined && Number.isSafeInteger(revision) && actions.includes("set_next_measurement") &&
         { checkpointRevision: revision }),
       ...(typeof tool.description === "string" && { postReadFindingHint: hintAt !== -1 }),

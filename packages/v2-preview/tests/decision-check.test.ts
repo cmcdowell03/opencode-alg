@@ -91,6 +91,7 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
   const { checker } = await fixture(async (request, hook) => { hook(request); return reply })
   for (const result of [
     { ...supported, outcome: "challenges", issue: "method" },
+    { ...supported, outcome: "challenges", issue: "scope" },
     { ...supported, outcome: "missing", issue: "missing" },
   ] as const) {
     reply = JSON.stringify(result)
@@ -106,6 +107,7 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
     JSON.stringify({ ...supported, quote: "Requires independent confirmation" }),
     JSON.stringify({ ...supported, quote: "confirm" }),
     JSON.stringify({ ...supported, issue: "contradiction" }),
+    JSON.stringify({ ...supported, issue: "scope" }),
     JSON.stringify({ ...supported, outcome: "missing", issue: "unsupported" }),
     JSON.stringify({ ...supported, outcome: "challenges" }),
     " ".repeat(4097) + valid,

@@ -28,6 +28,14 @@ test("decision action receipts only disclose acknowledged outcomes and matching 
       input: { action: "check_decision", proposal }, content: [{ type: "text", text: JSON.stringify(result) }] },
   }] })
   const ok = { ok: true, runtimeSha256: bundleSha256 }
+  const denied = {...ok, ok: false, error: "UNSUPPORTED_OR_INVALID_ACTION", proposal_issue: "extra_fields"}
+  const refused = [
+    make("denied", denied), make("success", {...denied, ok: true}),
+    make("foreign", {...denied, runtimeSha256: "other"}), make("injected", {...denied, proposal_issue: "private-key"}),
+    make("oversize", {...denied, error: "DECISION_PROPOSAL_INVALID", proposal_issue: "too_large"}),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  expect(learnedTransferActions(refused, bundleSha256).map(r => r.proposalIssue))
+    .toEqual(["extra_fields", undefined, undefined, undefined, "too_large"])
   const rows = [
     make("valid", { ...ok, outcome: "supports", proposalSha256 }),
     make("wrong-digest", { ...ok, outcome: "challenges", proposalSha256: sha256(proposal.trim()) }),

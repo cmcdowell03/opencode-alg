@@ -11,6 +11,7 @@ import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
+import { decisionIssue } from "../src/decision-check.ts"
 import type { MethodProjection } from "../src/method-memory.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
@@ -138,8 +139,11 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       asObject(result.method) : undefined
     const saveDigest = typeof save?.digest === "string" && digestPattern.test(save.digest) ? save.digest : null
     const errorCode = acknowledged && typeof result.error === "string" && errorPattern.test(result.error) ? result.error : null
+    const issue = action === "check_decision" && (errorCode === "UNSUPPORTED_OR_INVALID_ACTION" || errorCode === "DECISION_PROPOSAL_INVALID") &&
+      result?.ok === false ? result.proposal_issue : undefined
     const review = accepted && action === "check_decision" ? result : undefined
     const reviewOutcome = review?.outcome
+    const reason = review && decisionIssue.safeParse(review.issue)
     const proposalSha256 = review?.proposalSha256
     const attempt = review?.attempt, reviewDigest = review?.reviewDigest
     return {
@@ -150,7 +154,10 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         call.state.status === "completed" ? "UNVERIFIED_INVESTIGATION_RECEIPT" : "HOST_TOOL_" + call.state.status.toUpperCase()),
       saveDigest, decisionKind: safeToken(save?.decisionKind),
       ...(algCreateRejection && { algCreateRejection }),
+      ...((issue === "missing" || issue === "not_string" || issue === "empty" || issue === "too_large" ||
+        issue === "extra_fields") && {proposalIssue: issue}),
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
+      ...(reason?.success && {reviewIssue: reason.data}),
       ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&
         digestPattern.test(reviewDigest) && {attempt, reviewDigest}),
       ...(typeof proposalSha256 === "string" && digestPattern.test(proposalSha256) && typeof input?.proposal === "string" &&

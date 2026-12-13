@@ -23,7 +23,7 @@ import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson, sha256Json } from "../../../src/persistence.ts"
 import { DecisionRecovery, type DecisionAccess, currentRestriction } from "./decision-recovery.ts"
 import { decisionChecker } from "./decision-check.ts"
-import { checkDecision, decisionGuidance, deliveredDecision, requestsDecision } from "./decision-completion.ts"
+import { checkDecision, decisionGuidance, deliveredDecision, maxProposalBytes, proposalIssue, requestsDecision } from "./decision-completion.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
 import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
 import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
@@ -162,7 +162,8 @@ function registeredInput(readOnly: boolean, graphLoop: boolean, routed: boolean,
           description: "Required for set_next_measurement and record_finding. Optional for render_report." },
       } : { refutation, runId, citation, result }),
       ...(learning && methodInputProperties),
-      ...(completion && { proposal: { type: "string", maxLength: 6144, description: "Exact proposed final response, including all citations." } }),
+      ...(completion && { proposal: { type: "string", minLength: 1, maxLength: maxProposalBytes,
+        description: `Complete final answer including citations as one string, up to ${maxProposalBytes} UTF-8 bytes. Serialize a JSON answer into that string.` } }),
       action: actionSelector([...(readOnly ? readOnlyActions : jobBackedActions), ...(learning ? methodActions : []), ...(completion ? ["check_decision"] : [])]),
     },
   }
@@ -211,7 +212,8 @@ function presentTool(request: SessionContext, input: ReturnType<typeof registere
     }
     const guidance = methodDescription(available)
     tools[TOOL] = { ...tool, ...(guidance && { description: tool.description + " " + guidance }), input: structuredClone({
-      ...input, required: checker ? ["action", "runId"] : ["action"],
+      ...input, required: checker ? ["action", "runId"] :
+        available.length === 1 && available[0] === "check_decision" ? ["action", "proposal"] : ["action"],
       properties: { action: actionSelector(available), ...properties },
     }) }
   }
@@ -236,7 +238,7 @@ function ownerActions(view: V2InvestigationView | null, checkerBound: boolean, c
 const inputSchema = z.object({
   action: actionName,
   ...methodInputs,
-  proposal: z.string().min(1).max(6144).optional(),
+  proposal: z.string().min(1).max(maxProposalBytes).optional(),
   runId: z.string().regex(/^v2-checker-[a-f0-9]{48}$/).optional(),
   expected_decision_revision: z.number().int().nonnegative().optional(),
   next_action: z.string().min(1).max(1024).optional(),
@@ -1860,7 +1862,10 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
                 (readOnly ? field !== "refutation" && field !== "runId" : !["evidence_refs", "report_decision", ...evidenceStatusFields].includes(field))),
             } : undefined
             const invalidCreate = known.success && known.data.action === "create"
+            const proposalError = known.success && known.data.action === "check_decision" ? proposalIssue(input) : undefined
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: "UNSUPPORTED_OR_INVALID_ACTION", contract,
+              ...(proposalError && { proposal_issue: proposalError,
+                retry: "Send only action and proposal. Put the complete answer in a single nonempty string within the byte limit." }),
               ...(invalidCreate && { retry_arguments: createArguments }) }),
               ...(invalidCreate && { metadata: { algCreateRejection: createRejectionDiagnostic(input, Object.keys(investigationInput.properties)) } }) }
           }
@@ -1878,6 +1883,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             const reason = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message)
               ? error.message : "INVESTIGATION_OPERATION_REFUSED"
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: reason,
+              ...(reason === "DECISION_PROPOSAL_INVALID" && parsed.data.action === "check_decision" &&
+                { proposal_issue: proposalIssue(parsed.data) }),
               ...(error instanceof PreQueryBlockedError ? { preQuery: error.preQuery } : {}) }) }
           }
         },

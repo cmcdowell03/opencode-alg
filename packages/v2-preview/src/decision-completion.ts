@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
-import { checkPacket, type decisionChecker } from "./decision-check.ts"
+import { checkPacket, decisionIssue, type decisionChecker } from "./decision-check.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
@@ -16,10 +16,21 @@ const claim = z.strictObject({ turn: hash, evidence: hash, proposalSha256: hash,
 const failure = claim.extend({ failed: z.literal(true) })
 const review = claim.extend({
   outcome: z.enum(["supports", "challenges", "missing"]),
-  issue: z.enum(["none", "unsupported", "contradiction", "missing", "method", "alternative", "format"]),
+  issue: decisionIssue,
   source: z.number().int().min(1).max(6), quoteSha256: hash,
 })
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
+export const maxProposalBytes = 6144
+
+// Return only fixed categories. Rejected property names and values are untrusted.
+export function proposalIssue(input: unknown) {
+  if (!input || typeof input !== "object" || !Object.hasOwn(input, "proposal")) return "missing"
+  const proposal: unknown = Object.getOwnPropertyDescriptor(input, "proposal")?.value
+  if (typeof proposal !== "string") return "not_string"
+  if (!proposal.trim()) return "empty"
+  if (Buffer.byteLength(proposal) > maxProposalBytes) return "too_large"
+  if (Object.keys(input).some(key => key !== "action" && key !== "proposal")) return "extra_fields"
+}
 const path = (access: DecisionAccess, turn: string, suffix: string) =>
   runContainedPath(access.directory, access.runId, "decision-check", turn + "-" + suffix + ".json")
 
@@ -104,11 +115,12 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
   const direction = [
     "Follow the current user's request. If asked only to inspect, wait, or acknowledge, do exactly that and skip review.",
     "For a decision, answer every part in the requested format using inspected evidence. Prior waiting instructions have expired.",
-    "Saved methods are suggestions only. No ledger, status or method feedback is required. Read again only for a concrete gap or freshness need.",
+    "Use only the steps of a saved method that fit the current question. Distinguish excluded questions from missing evidence. No ledger, status or method feedback is required. Read again only for a concrete gap or freshness need.",
     repeats ? "Repeated calls returned unchanged information. Stop repeating those calls." : "",
     !packet.complete ? "Evidence coverage is incomplete. Obtain missing sources or report the limits. No verified result." :
     checked?.outcome === "supports" ? "The checker supported your proposal. Return its exact text now, with no preface." :
-    (checked ? "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + "). " : "") +
+    (checked?.issue === "scope" ? "Compare the proposal to the user's requested scope. Apply any specified treatment of excluded questions. " :
+      checked ? "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + "). " : "") +
       (ready ? "Before answering a decision, call check_decision with proposal equal to the complete final response as a string, including citations. If records are insufficient, propose a qualified answer identifying the gap." :
         "No further review is available. Report the unresolved issue honestly and finish without claiming verification."),
   ].filter(Boolean).join(" ")
@@ -143,7 +155,7 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   if (!packet) throw new Error("DECISION_CONTEXT_UNAVAILABLE")
   if (!packet.complete) throw new Error("DECISION_EVIDENCE_INCOMPLETE")
   if (!requestsDecision(packet.question)) throw new Error("DECISION_NOT_REQUESTED")
-  if (!proposal.trim() || Buffer.byteLength(proposal) > 6144) throw new Error("DECISION_PROPOSAL_INVALID")
+  if (proposalIssue({proposal})) throw new Error("DECISION_PROPOSAL_INVALID")
   const state = await decisionState(access, packet)
   const proposalSha256 = digest(proposal)
   if (state?.pending || state?.slot === 2 || state?.result?.outcome === "supports" ||
@@ -179,6 +191,7 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   return {
     outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result), reference: packet.sources[source - 1]!.reference,
     next: outcome === "supports" ? "Return the exact proposal now." :
-      slot === 1 ? "Revisit this issue and check a revised proposal once." : "Report the unresolved limitation. No review remains.",
+      slot === 1 ? "Resolve the challenge and submit the revised answer once before delivery. Do not repeat the disputed proposal." :
+        "Report the unresolved limitation. No review remains.",
   }
 }

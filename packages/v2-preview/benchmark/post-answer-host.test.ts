@@ -83,6 +83,9 @@ test.skipIf(!binary)("installed owner learns only after a checked decision and t
           ({source: i+1, quote: file.content.split("\n")[1]}))})}
       }} })
     expect(learned.problem).toBeNull()
+    const offers = learned.requests.filter(r => r.phase === "final" && r.investigationSchema?.actions?.includes("check_decision"))
+    expect(offers.length).toBeGreaterThan(0)
+    expect(offers.every(r => r.investigationSchema?.requiresProposal)).toBeTrue()
     expect(learned.checks).toBe(1)
     expect(learned.compaction.automaticCompleted).toBeGreaterThan(0)
     expect(learned.answer).toBe(answer)

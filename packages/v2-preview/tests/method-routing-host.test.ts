@@ -478,6 +478,55 @@ test("only the reviewed bytes can receive delivery credit at idle and the receip
     expect(rows.join("")).not.toMatch(/private|response|Observation/i)
   }), ioTimeoutMs)
 
+test("decision-only offers require the exact proposal and reject malformed arguments without spending a review", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "argument-contract", question = "Decide from notes.md."
+    h.user(id, question)
+    h.markdown(id, "notes.md", "The observed value was 12.")
+    let reviews = 0
+    h.onReview(() => {
+      reviews++
+      return {outcome: "supports", issue: "none", source: 1, quote: "value was 12."}
+    })
+    const offer = (await h.request(id, question)).request.tools[TOOL]!.input
+    expect(offer).toMatchObject({required: ["action", "proposal"], additionalProperties: false,
+      properties: {proposal: {type: "string", minLength: 1, maxLength: 6144}}})
+    for (const [fields, issue] of [
+      [{}, "missing"], [{proposal: {privateValue: true}}, "not_string"],
+      [{proposal: "  "}, "empty"], [{proposal: "é".repeat(3073)}, "too_large"],
+      [{proposal: "12", privateValue: "untrusted"}, "extra_fields"],
+    ] as const) {
+      const refusal = await h.call(id, "check_decision", fields)
+      const error = issue === "empty" || issue === "too_large" ? "DECISION_PROPOSAL_INVALID" : "UNSUPPORTED_OR_INVALID_ACTION"
+      expect(refusal).toMatchObject({ok: false, error, proposal_issue: issue})
+      expect(JSON.stringify(refusal)).not.toContain("privateValue")
+    }
+    expect(reviews).toBe(0)
+    expect((await h.call(id, "check_decision", {proposal: "12"})).outcome).toBe("supports")
+    expect(reviews).toBe(1)
+    const after = (await h.request(id, question)).request.tools[TOOL]!.input
+    expect(after).toMatchObject({required: ["action"]})
+  }), ioTimeoutMs)
+
+test("a scope challenge reopens the user request and cannot count as support", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "scope-review", question = "Assess the distance only. Exclude the route cost."
+    h.user(id, question)
+    h.markdown(id, "route.md", "The trip covered 15 km.")
+    h.onReview(() => ({outcome: "challenges", issue: "scope", source: 1, quote: "covered 15 km."}))
+    const draft = {proposal: "15 km with unknown cost."}
+    const disputed = await h.call(id, "check_decision", draft)
+    expect(disputed).toMatchObject({outcome: "challenges", issue: "scope"})
+    expect((await h.call(id, "check_decision", draft)).ok).toBeFalse()
+    const retry = await h.request(id, question)
+    expect(JSON.stringify(retry.request.system)).toContain("requested scope")
+    h.onReview(() => ({outcome: "supports", issue: "none", source: 1, quote: "covered 15 km."}))
+    expect(await h.call(id, "check_decision", {proposal: "15 km."}))
+      .toMatchObject({outcome: "supports", proposalSha256: hash("15 km.")})
+  }), ioTimeoutMs)
+
 test("decision completion checks the active proposal once per revision and reopens a challenge across a cut", () =>
   isolated(async (directory, attach) => {
     const id = "check-after-cut", question = "Decide from notes.md.", content = "The measured value was 12."
