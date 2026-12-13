@@ -31,8 +31,14 @@ type Plan = Extract<z.infer<typeof calculation>, { status: "calculated" }>
 type BlindCalculation = { status: "none" } | { status: "unresolved" } |
   { status: "calculated"; results: (Plan["results"][number] & { value: string })[]; steps: unknown[] }
 
-function invalid(): never {
-  throw new Error("DECISION_MATH_INVALID")
+export const calculationIssue = z.enum(["output", "json", "program", "dependency", "source", "quote", "literal", "arithmetic"])
+export type CalculationIssue = z.infer<typeof calculationIssue>
+export class InvalidCalculation extends Error {
+  constructor(readonly issue: CalculationIssue) { super("DECISION_CALCULATION_INVALID") }
+}
+
+function invalid(issue: CalculationIssue): never {
+  throw new InvalidCalculation(issue)
 }
 
 // Inspect the surrounding source as well as the quote. Punctuation touching
@@ -55,43 +61,47 @@ function wholeLiteral(content: string, start: number, end: number): boolean {
 function readLiteral(step: Extract<Plan["steps"][number], { op: "read" }>, content: string): Fraction {
   const { quote, literal } = step
   const start = content.indexOf(quote)
-  if (start < 0 || content.indexOf(quote, start + 1) >= 0) invalid()
+  if (start < 0 || content.indexOf(quote, start + 1) >= 0) invalid("quote")
   let matches = 0
   for (let offset = quote.indexOf(literal); offset >= 0; offset = quote.indexOf(literal, offset + 1)) {
     const at = start + offset
     if (!wholeLiteral(content, at, at + literal.length)) continue
     matches++
-    if (matches > 1) invalid()
+    if (matches > 1) invalid("literal")
   }
-  if (matches !== 1) invalid()
+  if (matches !== 1) invalid("literal")
   return parseExactDecimal(literal)
 }
 
 export function calculateBlind(text: string, sources: readonly { content: string }[]): BlindCalculation {
+  let stage: CalculationIssue = "json"
   try {
-    const plan = calculation.parse(parseEvidenceObject(text))
+    const input = parseEvidenceObject(text)
+    stage = "program"
+    const plan = calculation.parse(input)
     if (plan.status !== "calculated") return plan
     const { steps, results } = plan
     const used = new Set(results.map(result => result.step))
     // Reject ambiguous numeric keys even before resolving the response.
     const paths = new Set(results.map(result => JSON.stringify(result.path.map(String))))
-    if (paths.size !== results.length || results.some(result => result.step >= steps.length)) invalid()
+    if (paths.size !== results.length || results.some(result => result.step >= steps.length)) invalid("dependency")
     for (let index = steps.length - 1; index >= 0; index--) {
       const step = steps[index]!
-      if (!used.has(index)) invalid()
+      if (!used.has(index)) invalid("dependency")
       if ("inputs" in step) {
-        if (step.inputs.some(input => input >= index)) invalid()
-        if ((step.op === "subtract" || step.op === "divide") && step.inputs[0] === step.inputs[1]) invalid()
+        if (step.inputs.some(input => input >= index)) invalid("dependency")
+        if ((step.op === "subtract" || step.op === "divide") && step.inputs[0] === step.inputs[1]) invalid("dependency")
         for (const input of step.inputs) used.add(input)
       }
     }
 
+    stage = "arithmetic"
     const values: Fraction[] = []
     const grounded: boolean[] = []
     for (const step of steps) {
       if (step.op === "read") {
         const source = sources[step.source - 1]
-        if (!source) invalid()
+        if (!source) invalid("source")
         values.push(readLiteral(step, source.content))
         grounded.push(true)
       } else if ("inputs" in step) {
@@ -106,11 +116,12 @@ export function calculateBlind(text: string, sources: readonly { content: string
     return {
       status: "calculated", steps,
       results: results.map(result => {
-        if (!grounded[result.step]) invalid()
+        if (!grounded[result.step]) invalid("dependency")
         return { ...result, value: formatExactDecimal(values[result.step]!) }
       }),
     }
-  } catch {
-    return invalid()
+  } catch (error) {
+    if (error instanceof InvalidCalculation) throw error
+    return invalid(stage)
   }
 }

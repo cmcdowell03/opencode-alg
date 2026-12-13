@@ -53,7 +53,7 @@ test("preserves sign, exponent and precision, including repeating intermediates"
 test("rejects nonterminating targets, zero division and out-of-bound decimals", () => {
   for (const [literal, divisor] of [["1", "3"], ["1", "0"], ["1e513", "2"]] as const) {
     expect(() => solve([read("amount " + literal, literal), read("divisor " + divisor, divisor), op("divide", 0, 1)],
-      undefined, "amount " + literal + "; divisor " + divisor)).toThrow("DECISION_MATH_INVALID")
+      undefined, "amount " + literal + "; divisor " + divisor)).toThrow("DECISION_CALCULATION_INVALID")
   }
 })
 
@@ -82,9 +82,9 @@ test("rejects ambiguous, fabricated and clipped source operands", () => {
     ["timestamp 17:20", "17", "17"],
   ] as const
   for (const [content, quote, literal] of cases) {
-    expect(() => solve([read(quote, literal)], undefined, content)).toThrow("DECISION_MATH_INVALID")
+    expect(() => solve([read(quote, literal)], undefined, content)).toThrow("DECISION_CALCULATION_INVALID")
   }
-  expect(() => solve([read("amount 17", "17", 2)], undefined, "amount 17")).toThrow("DECISION_MATH_INVALID")
+  expect(() => solve([read("amount 17", "17", 2)], undefined, "amount 17")).toThrow("DECISION_CALCULATION_INVALID")
 })
 
 test("enforces strict envelopes, limits and source dependency for each target", () => {
@@ -94,7 +94,7 @@ test("enforces strict envelopes, limits and source dependency for each target", 
     '{"status":"none","status":"unresolved"}', '{"status":"unresolved","steps":[]}', 'result {"status":"none"}',
     '{"status":"none",}', '/*comment*/{"status":"none"}',
   ]) {
-    expect(() => calculateBlind(text, [])).toThrow("DECISION_MATH_INVALID")
+    expect(() => calculateBlind(text, [])).toThrow("DECISION_CALCULATION_INVALID")
   }
   const source = read("estimate 17", "17")
   const invalidSteps = [
@@ -107,17 +107,37 @@ test("enforces strict envelopes, limits and source dependency for each target", 
     [source, ...Array.from({ length: 32 }, (_, i) => op("abs", i))],
   ]
   for (const steps of invalidSteps) {
-    expect(() => solve(steps, undefined, "estimate 17")).toThrow("DECISION_MATH_INVALID")
+    expect(() => solve(steps, undefined, "estimate 17")).toThrow("DECISION_CALCULATION_INVALID")
   }
   for (const results of [[], [target(0, 0), target(0, 0)], [target(0, 1)],
     [target(0, 0), { ...target(0, 0), path: ["measurements", "0"] }],
     Array.from({ length: 9 }, (_, i) => target(i, 0)),
   ]) {
-    expect(() => solve([source], results, "estimate 17")).toThrow("DECISION_MATH_INVALID")
+    expect(() => solve([source], results, "estimate 17")).toThrow("DECISION_CALCULATION_INVALID")
   }
   expect(() => solve([source, { op: "hundred" }], [target(0, 0), target(1, 1)], "estimate 17"))
-    .toThrow("DECISION_MATH_INVALID")
-  expect(() => solve([source, source], undefined, "estimate 17")).toThrow("DECISION_MATH_INVALID")
+    .toThrow("DECISION_CALCULATION_INVALID")
+  expect(() => solve([source, source], undefined, "estimate 17")).toThrow("DECISION_CALCULATION_INVALID")
+})
+
+test("invalid plans disclose only a fixed cause and never model-controlled text", () => {
+  for (const [issue, run] of [
+    ["json", () => calculateBlind("untrusted payload", [])],
+    ["program", () => calculateBlind('{"status":"none","untrusted payload":1}', [])],
+    ["dependency", () => solve([op("add", 0, 1)])],
+    ["source", () => solve([read("amount 80", "80")])],
+    ["quote", () => solve([read("untrusted payload 80", "80")], undefined, "amount 80")],
+    ["literal", () => solve([read("amount 80", "8")], undefined, "amount 80")],
+    ["arithmetic", () => solve([read("amount 80", "80"), read("count 0", "0"), op("divide", 0, 1)],
+      undefined, "amount 80; count 0")],
+  ] as const) {
+    try { run() } catch (error) {
+      expect(error).toMatchObject({issue, message: "DECISION_CALCULATION_INVALID"})
+      expect(JSON.stringify(error)).toBe(JSON.stringify({issue}))
+      continue
+    }
+    throw new Error("Unexpected acceptance of " + issue)
+  }
 })
 
 test("accepts 32 steps and eight distinct targets", () => {

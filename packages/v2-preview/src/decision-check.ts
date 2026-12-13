@@ -3,7 +3,8 @@ import type { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import { parseEvidenceObject } from "./child-audit.ts"
 import { decisionScope, scopeFault, scopeWitnesses } from "./decision-scope.ts"
-import { calculationInstructions, calculationReview, compareCalculation, solveCalculation, type CalculationReceipt } from "./decision-calculation.ts"
+import { calculationAdvice, calculationInstructions, calculationReview, compareCalculation, solveCalculation, type CalculationReceipt } from "./decision-calculation.ts"
+import { calculationIssue, InvalidCalculation, type CalculationIssue } from "./decision-math.ts"
 
 export const decisionHeader = "ALG independent decision check v1"
 export const decisionIssue = z.enum(["none", "unsupported", "contradiction", "missing", "method", "alternative", "format", "scope"])
@@ -54,6 +55,7 @@ const instructions = [
 
 type Input = {
   commitCalculation?: (digest: string) => Promise<void>
+  priorCalculationIssue?: CalculationIssue
   retry?: Refusal
   attempt?: string
   sessionID: string
@@ -66,6 +68,7 @@ type Input = {
 
 const nonblank = z.string().max(maxPacketBytes).refine(value => !!value.trim())
 const inputSchema = z.object({
+  priorCalculationIssue: calculationIssue.optional(),
   retry: reviewRefusal.optional(),
   attempt: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   sessionID: nonblank,
@@ -196,8 +199,10 @@ export async function decisionChecker(ctx: Plugin.Context) {
         let system = instructions
         if (commitCalculation) {
           const blind = JSON.stringify({question: input.question, sources})
-          const reply = await generate(calculationInstructions, blind)
-          if (typeof reply !== "string" || Buffer.byteLength(reply) > 4096) throw new Error("DECISION_CALCULATION_INVALID")
+          const issue = input.priorCalculationIssue
+          const solver = issue ? calculationInstructions + "\n" + calculationAdvice[issue] : calculationInstructions
+          const reply = await generate(solver, blind)
+          if (typeof reply !== "string" || Buffer.byteLength(reply) > 4096 || !reply.trim()) throw new InvalidCalculation("output")
           const solved = solveCalculation(blind, reply)
           await commitCalculation(solved.calculationSha256)
           requireCurrent()

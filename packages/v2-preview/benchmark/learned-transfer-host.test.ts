@@ -52,6 +52,15 @@ test("decision action receipts only disclose acknowledged outcomes and matching 
   ] as unknown as Awaited<ReturnType<typeof transcript>>
   expect(learnedTransferActions(refused, bundleSha256).map(r => r.proposalIssue))
     .toEqual(["extra_fields", undefined, undefined, undefined, "too_large"])
+  const invalid = {...ok, ok: false, error: "DECISION_CALCULATION_INVALID", calculation_issue: "literal"}
+  const faults = [
+    make("valid", invalid), make("foreign", {...invalid, runtimeSha256: "other"}),
+    make("injected", {...invalid, calculation_issue: "private-key"}), make("success", {...invalid, ok: true}),
+    make("different", {...invalid, error: "DECISION_CHECK_INVALID"}),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  const issues = learnedTransferActions(faults, bundleSha256)
+  expect(issues.map(row => row.calculationIssue)).toEqual(["literal", undefined, undefined, undefined, undefined])
+  expect(JSON.stringify(issues)).not.toContain("private-key")
   const rows = [
     make("valid", { ...ok, outcome: "supports", proposalSha256 }),
     make("wrong-digest", { ...ok, outcome: "challenges", proposalSha256: sha256(proposal.trim()) }),

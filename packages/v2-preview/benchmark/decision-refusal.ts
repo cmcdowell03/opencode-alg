@@ -5,7 +5,7 @@ import { runContainedPath } from "../../../src/store.ts"
 import { failedDecision } from "../src/decision-completion.ts"
 import { readReceipt, WorkerJournal } from "../src/journal.ts"
 
-const claim = failedDecision.omit({failed: true, refusal: true})
+const claim = failedDecision.omit({failed: true, refusal: true, calculationIssue: true})
 
 // A rejected verdict is never a review. This witness is used only to
 // diagnose the draft that crossed the wire before validation failed.

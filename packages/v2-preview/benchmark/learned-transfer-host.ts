@@ -16,6 +16,7 @@ import { parseEvidenceObject } from "../src/child-audit.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
 import { decisionIssue, reviewRefusal } from "../src/decision-check.ts"
 import { calculationReceipt } from "../src/decision-calculation.ts"
+import { calculationIssue } from "../src/decision-math.ts"
 import type { MethodProjection } from "../src/method-memory.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
@@ -149,6 +150,8 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       asObject(result.method) : undefined
     const saveDigest = typeof save?.digest === "string" && digestPattern.test(save.digest) ? save.digest : null
     const errorCode = acknowledged && typeof result.error === "string" && errorPattern.test(result.error) ? result.error : null
+    const invalidMath = action === "check_decision" && errorCode === "DECISION_CALCULATION_INVALID" &&
+      result?.ok === false ? calculationIssue.safeParse(result.calculation_issue) : undefined
     const actionIssue = action === null && errorCode === "UNSUPPORTED_OR_INVALID_ACTION" &&
       result?.ok === false ? result.action_issue : undefined
     const issue = action === "check_decision" && (errorCode === "UNSUPPORTED_OR_INVALID_ACTION" || errorCode === "DECISION_PROPOSAL_INVALID") &&
@@ -189,6 +192,7 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
       ...(reason?.success && {reviewIssue: reason.data}),
       ...(calculation?.success && {calculation: calculation.data}),
+      ...(invalidMath?.success && {calculationIssue:invalidMath.data}),
       ...(invalid?.success && {invalidReview: invalid.data.issue}),
       ...(scope && {scope}),
       ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&

@@ -6,6 +6,7 @@ import { parseEvidenceObject } from "./child-audit.ts"
 import { checkPacket, decisionIssue, InvalidDecisionReview, reviewRefusal, type decisionChecker } from "./decision-check.ts"
 import { decisionScope } from "./decision-scope.ts"
 import { calculationReceipt } from "./decision-calculation.ts"
+import { calculationIssue, InvalidCalculation } from "./decision-math.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
@@ -17,7 +18,8 @@ export type Decision = NonNullable<Awaited<ReturnType<DecisionRecovery["resolve"
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const claim = z.strictObject({ turn: hash, evidence: hash, proposalSha256: hash, attempt: hash })
 const commitment = claim.extend({calculationSha256: hash})
-export const failedDecision = claim.extend({ failed: z.literal(true), refusal: reviewRefusal.optional() })
+export const failedDecision = claim.extend({ failed: z.literal(true), refusal: reviewRefusal.optional(),
+  calculationIssue: calculationIssue.optional() })
 const review = claim.extend({
   calculation: calculationReceipt.optional(),
   outcome: z.enum(["supports", "challenges", "missing"]),
@@ -93,7 +95,8 @@ async function decisionSlot(access: DecisionAccess, turn: string, slot: 1 | 2) {
     throw new Error("DECISION_RECEIPT_MISMATCH")
   if (terminal && "outcome" in terminal) await verifyCommitment(access, slot, entry, terminal)
   return {slot, entry, result: terminal && "outcome" in terminal ? terminal : undefined, pending: !terminal,
-    refusal: terminal && "failed" in terminal ? terminal.refusal : undefined}
+    refusal: terminal && "failed" in terminal ? terminal.refusal : undefined,
+    calculationIssue: terminal && "failed" in terminal ? terminal.calculationIssue : undefined}
 }
 
 export async function decisionState(access: DecisionAccess, packet: Decision) {
@@ -252,7 +255,7 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
       throw new Error("DECISION_CALCULATION_UNBOUND")
   } : undefined
   const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt, retry,
-    commitCalculation}
+    commitCalculation, priorCalculationIssue: state?.current ? state.calculationIssue : undefined}
   checkPacket(input)
   await recheck()
   if (!await publishReceipt(path(access, packet.turn, slot + "-claim"), key))
@@ -270,7 +273,8 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
     await recheck()
   } catch (error) {
     const refusal = error instanceof InvalidDecisionReview ? {issue: error.reason, detail: error.detail} : undefined
-    if (!await publishReceipt(terminal, { ...key, failed: true, refusal }))
+    if (!await publishReceipt(terminal, { ...key, failed: true, refusal,
+      ...(error instanceof InvalidCalculation && {calculationIssue:error.issue}) }))
       throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
     if (refusal) throw new InvalidDecisionReview(refusal.issue, refusal.detail, {attempt, proposalSha256})
     throw error

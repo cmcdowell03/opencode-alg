@@ -74,13 +74,21 @@ export function reviewChain(receipt: Receipt) {
   const reviews = actions.map(a => a.reviewOutcome ?? a.error)
   const reviewIssues = actions.map(a => a.invalidReview ?? a.reviewIssue ?? null)
   const reviewDetails = actions.map(a => a.reviewDetail ?? null)
-  const refusedDrafts = generations.map(g => g.refusedGrade?.passed ?? null)
+  // A rejected calculation has no proposal generation. Keep that slot empty
+  // so a later grade cannot appear next to the earlier refusal.
+  const slots = receipt.calculations === undefined ? generations : actions.map(action => {
+    const attempt = action.attempt ?? action.refusedAttempt
+    const matches = generations.filter(g => attempt && attempt === g.attempt && action.proposalSha256 === g.proposalSha256)
+    return matches.length === 1 ? matches[0] : undefined
+  })
+  const refusedDrafts = slots.map(g => g?.refusedGrade?.passed ?? null)
   const coverage = actions.map(a => a.scope?.roles ?? null)
   const wrongSupport = actions.some(a => a.reviewOutcome === "supports" &&
     generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
   const first = receipt.trace.availability.find(a => a.phase === "final")
-  return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
+  return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: slots.map(g => g?.grade?.passed ?? null),
     ...(receipt.calculations !== undefined && {calculations: receipt.calculations,
+      calculationIssues: actions.map(a => a.calculationIssue ?? null),
       comparisons: actions.map(a => a.calculation?.comparison ?? null)}),
     ...(reviewDetails.some(Boolean) && {reviewDetails}),
     ...(refusedDrafts.some(grade => grade !== null) && {refusedDrafts}),

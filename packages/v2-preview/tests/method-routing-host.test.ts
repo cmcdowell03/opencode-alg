@@ -77,7 +77,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
         if (!review || part?.type !== "text") throw new Error("UNEXPECTED_REVIEW")
         expect(Object.keys(request.tools)).toHaveLength(0)
         const packet = JSON.parse(part.text)
-        if ("scopeFields" in packet) reviewSystems.push(JSON.stringify(request.system))
+        if ("scopeFields" in packet || overrides.independentCalculation) reviewSystems.push(JSON.stringify(request.system))
         const reply = review("scopeFields" in packet
           ? {...packet, question: (packet.header ?? "") + Object.values(packet.question).join("")} : packet)
         const scope = "proposal" in packet && "outcome" in reply && reply.outcome === "supports" ? [1] : undefined
@@ -588,6 +588,30 @@ test("independent calculation requires decision review, seals source-bound work 
     h.answer(id)
     await h.idle(id)
     expect((await readdir(directory, {recursive: true})).some(name => name.endsWith("-delivery.json"))).toBeFalse()
+  }), ioTimeoutMs)
+
+test("a blind retry receives fixed advice only while the source packet is unchanged", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, {...completionOptions, independentCalculation: true})
+    for (const id of ["same", "different-source"]) {
+      h.user(id, "Assess report.md.")
+      h.markdown(id, "report.md", "Status confirmed.")
+      h.onReview(() => ({status: "calculated", steps: [
+        {op: "read", source: 1, quote: "untrusted payload 80", literal: "80"},
+      ], results: [{path: ["amount"], unit: "kg", step: 0}]}))
+      const first = await h.call(id, "check_decision", {proposal: "Confirmed."})
+      expect(first).toMatchObject({ok: false, error: "DECISION_CALCULATION_INVALID", calculation_issue: "quote"})
+      expect(JSON.stringify(first)).not.toContain("untrusted")
+      if (id === "different-source") h.markdown(id, "later.md", "Additional records.")
+      h.onReview(packet => Object.hasOwn(packet, "proposal")
+        ? {outcome: "supports", issue: "none", source: 1, quote: "Status confirmed."}
+        : {status: "none"})
+      expect((await h.call(id, "check_decision", {proposal: "Confirmed in report."})).outcome).toBe("supports")
+      const retry = h.reviewSystems.at(-2)!
+      expect(retry.includes("unique contiguous phrase")).toBe(id === "same")
+      expect(retry).not.toContain("untrusted payload")
+      expect(h.reviewSystems.at(-1)).not.toContain("unique contiguous phrase")
+    }
   }), ioTimeoutMs)
 
 test("a source change after calculation makes the second generation ineligible", () =>

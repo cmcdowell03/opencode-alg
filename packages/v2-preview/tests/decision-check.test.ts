@@ -259,6 +259,16 @@ test("blind arithmetic is sealed before disclosure and checks every original dec
   await checker.dispose()
 })
 
+test("blank and oversized solver output never reach the draft reviewer", async () => {
+  for (const text of ["  ", "é".repeat(2049)]) {
+    const {checker, requests} = await fixture(async (request, hook) => { hook(request); return text })
+    await expect(checker.check({...input, commitCalculation: async () => {}}))
+      .rejects.toMatchObject({issue: "output", message: "DECISION_CALCULATION_INVALID"})
+    expect(requests).toHaveLength(1)
+    await checker.dispose()
+  }
+})
+
 test("an invalid plan, failed seal or withdrawn evidence never reaches proposal review", async () => {
   for (const fault of ["plan", "commit", "freshness"] as const) {
     const {checker, requests} = await fixture(async (request, hook) => {
