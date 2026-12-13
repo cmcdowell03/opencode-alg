@@ -10,10 +10,12 @@ import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
 import type { LearningCase } from "./learned-transfer-cases.ts"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
-import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
+import { calculationInputHash, decisionCheckPacket, followsCalculation, followsFinalOwner, hasCalculationHeader,
+  hasDecisionCheckHeader, maxCalculations, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { parseEvidenceObject } from "../src/child-audit.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
 import { decisionIssue, reviewRefusal } from "../src/decision-check.ts"
+import { calculationReceipt } from "../src/decision-calculation.ts"
 import type { MethodProjection } from "../src/method-memory.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
@@ -75,6 +77,7 @@ export type LearnedTransferHostOptions = {
   /** Both comparison arms cache the same local read bytes. Only treatment can project them. */
   decisionRecovery?: boolean
   decisionCompletion?: true
+  independentCalculation?: true
   /** Benchmark only. Hide the denied skill stub in every arm of the pilot. */
   hideDeniedSkill?: true
   /** A matched, explicit native cut after inspection. Count separately from automatic cuts. */
@@ -152,6 +155,7 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       result?.ok === false ? result.proposal_issue : undefined
     const review = accepted && action === "check_decision" ? result : undefined
     const reviewOutcome = review?.outcome
+    const calculation = review && calculationReceipt.safeParse(review.calculation)
     const reason = review && decisionIssue.safeParse(review.issue)
     const invalid = action === "check_decision" && errorCode === "DECISION_CHECK_INVALID" &&
       result?.ok === false ? reviewRefusal.safeParse({issue: result.review_issue, detail: result.review_detail}) : undefined
@@ -184,6 +188,7 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         issue === "extra_fields") && {proposalIssue: issue}),
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
       ...(reason?.success && {reviewIssue: reason.data}),
+      ...(calculation?.success && {calculation: calculation.data}),
       ...(invalid?.success && {invalidReview: invalid.data.issue}),
       ...(scope && {scope}),
       ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&
@@ -337,9 +342,14 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   let proposal: ReturnType<typeof lessonResult.parse> | undefined
   const isProposal = (messages: Message[]) => learn && decisionCheckPacket(messages, native, lessonHeader) !== undefined
   const isDecisionCheck = (messages: Message[]) => options.decisionCompletion && hasDecisionCheckHeader(messages, native)
+  let scriptedRequestId = 0
+  let scriptedCalculations = 0
+  let priorCalculationInputHash: string | undefined
   const classify = (messages: Message[], id: number) => {
+    if (!native) scriptedRequestId = id
     inputs.set(id, messages)
     return { role: "root" as const, phase: isProposal(messages) ? "post-answer" :
+      phase === "final" && hasCalculationHeader(messages, native) ? "calculation" :
       phase === "final" && isDecisionCheck(messages) ? "decision-check" : phase }
   }
   let sources: ReturnType<typeof startDiscoverySources> | undefined
@@ -377,6 +387,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         (options.decisionRecovery !== undefined && (!options.postAnswerStudy || arm === "source" || options.assessment)) ||
         (options.decisionCompletion !== undefined && (options.decisionCompletion !== true || options.postAnswerStudy !== true ||
           options.decisionRecovery !== true || (arm !== "alg-on" && arm !== "alg-off"))) ||
+        (options.independentCalculation !== undefined && (options.independentCalculation !== true || !options.decisionCompletion)) ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -398,6 +409,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       live = startNativeObserver({
         ...(learn && { postAnswer: true }),
         ...(options.decisionCompletion && { decisionCompletion: true }),
+        ...(options.independentCalculation && { independentCalculation: true }),
         id: model.id, profile, classify, stale: "", correction: "", skill: () => undefined,
         allowedTools: { root: visible, checker: [] }, requiredTools: { root: allowed, checker: [] },
         ...(options.decisionCompletion && { primaryToolScope: scoped }),
@@ -422,13 +434,40 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       scripted = startTransport({
         id: model.id, seed: 4308, classify, stale: "", correction: "", skill: () => undefined,
         decide(input) {
+          const requests = scripted!.requests
+          const prior = requests.slice(0, scriptedRequestId - 1)
+          const overlapping = requests.some(row => row.id !== scriptedRequestId && row.finishedAtMs === null)
+          if (hasCalculationHeader(input.messages, false)) {
+            const inputHash = calculationInputHash(input.messages, false)
+            if (!options.independentCalculation || !options.decisionCompletion || phase !== "final" ||
+                input.summary || input.tools.length || overlapping || scriptedRequestId !== requests.length || !inputHash ||
+                scriptedCalculations >= maxCalculations || !followsFinalOwner(prior.at(-1))) {
+              scriptedFailure = "SCRIPTED_CALCULATION_BLOCKED"
+              throw new Error(scriptedFailure)
+            }
+            scriptedCalculations++
+            const custom = options.scripted?.respond?.({ ...input, phase: "calculation", actions: [], investigationSchema: undefined })
+            if (custom && "text" in custom && typeof custom.text === "string") {
+              priorCalculationInputHash = inputHash
+              return { text: custom.text }
+            }
+            scriptedFailure = "SCRIPTED_CALCULATION_RESPONSE_REQUIRED"
+            throw new Error(scriptedFailure)
+          }
+          if (requests.some(row => row.id !== scriptedRequestId && row.finishedAtMs === null &&
+              (row.phase === "calculation" || (options.independentCalculation && row.phase === "decision-check")))) {
+            scriptedFailure = "SCRIPTED_CALCULATION_OVERLAP"
+            throw new Error(scriptedFailure)
+          }
           if (isDecisionCheck(input.messages)) {
             const packet = decisionCheckPacket(input.messages, false)
-            const prior = scripted?.requests.slice(0, -1) ?? []
             if (phase !== "final" || input.summary || input.tools.length || !packet ||
-                prior.some(row => row.finishedAtMs === null) ||
-                !prior.some(row => row.kind === "ordinary" && row.phase !== "decision-check" && row.status === 200) ||
-                prior.filter(row => row.phase === "decision-check").length >= maxDecisionChecks) {
+                overlapping ||
+                !prior.some(row => row.kind === "ordinary" && row.phase !== "calculation" &&
+                  row.phase !== "decision-check" && row.status === 200) ||
+                prior.filter(row => row.phase === "decision-check").length >= maxDecisionChecks ||
+                (options.independentCalculation && (scriptedRequestId !== requests.length ||
+                  !followsCalculation(prior.at(-1), packet, priorCalculationInputHash)))) {
               scriptedFailure = "SCRIPTED_DECISION_CHECK_BLOCKED"
               throw new Error(scriptedFailure)
             }
@@ -496,6 +535,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
       ...(options.decisionRecovery !== undefined && {readOnlyCacheSourceBytes: true, graphRecovery: options.decisionRecovery}),
       ...(options.decisionCompletion && { decisionCompletion: true }),
+      ...(options.independentCalculation && { independentCalculation: true }),
       ...(options.turnRouting && { turnRouting: options.turnRouting }),
       ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
       ...(options.postAnswerStudy && { graphMemory: "references", ...(learn && { experienceCapture: true, postAnswerLearning: true,
@@ -662,12 +702,13 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const requests = live?.requests ?? scripted?.requests ?? []
   const extra = requests.filter(row => row.phase === "post-answer")
   const checks = requests.filter(row => row.phase === "decision-check").length
+  const calculations = live?.requests.filter(row => row.phase === "calculation").length ?? scriptedCalculations
   const reads = observedReads(rootRows ?? [], "root", sources?.receipts ?? [])
   const actions = learnedTransferActions(rootRows ?? [], bundleSha256)
   const calls = toolCalls(rootRows ?? [])
   const generations = await learnedTransferGenerations(requests, inputs, native, actions, calls, reads,
     options.trace?.gradeDecision, verifyRefusal)
-  const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
+  const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check" && row.phase !== "calculation")
   const first = ownerRequests.find(row => row.kind === "ordinary" && row.phase === "final")
   const method = options.measuredMethod
   const fullReminder = first && method && deliveredReminders(inputs.get(first.id) ?? []).some(r =>
@@ -698,6 +739,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
     ...(method && {fullReminder: fullReminder === true}),
     ...(options.decisionCompletion && { checks, generations }),
+    ...(options.independentCalculation && { calculations }),
     ...(learn && { proposal, proposalUsage: live?.requests.find(row => row.phase === "post-answer")?.usage }),
     ...((options.assessment || options.experienceStudy || options.postAnswerStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
       // Never persist an arbitrary model-provided name, argument or skill body.
@@ -708,7 +750,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
       advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),
     },
-    learningDelivery: observeLearningDelivery(rootRows, checks ? requests.filter(row => row.phase !== "decision-check") : requests,
+    learningDelivery: observeLearningDelivery(rootRows, requests.filter(row => row.phase !== "decision-check" && row.phase !== "calculation"),
       inputs, reads, bundleSha256, performance.timeOrigin),
     trace, compaction: trace.compaction, evidenceBearingAutoCut, requests, turns,
     metrics: learnedTransferRequestMetrics(requests, native, problem),

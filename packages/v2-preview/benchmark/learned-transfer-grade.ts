@@ -1,7 +1,23 @@
 import { sha256 } from "../acceptance/runtime.ts"
+import { visit } from "jsonc-parser"
+import { decimalIdentity } from "../core/numeric-claim.ts"
 import { diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 
 export type LearningRead = { path: string; sha256: string }
+
+// A rounded JS number can conceal an extra nonzero digit in a proposed
+// measurement. Grade the exact JSON tokens against the external key.
+function exactPair(text: string, expected: [number, number]) {
+  const values: string[] = []
+  try {
+    visit(text, {onLiteralValue(value, offset, length, _line, _column, path) {
+      const keys = path()
+      if (typeof value === "number" && keys.length === 2 && keys[0] === "measurements")
+        values.push(decimalIdentity(text.slice(offset, offset + length)))
+    }})
+    return values.length === 2 && expected.every((v,i) => decimalIdentity(String(v)) === values[i])
+  } catch { return false }
+}
 
 type Oracle = {
   eligibility: "eligible" | "ineligible" | "undetermined" | "out-of-scope"
@@ -432,7 +448,7 @@ function gradeAgainstFixture(
   const supportedGaps = !!missing && missing.every(id => typeof id === "string" && expected.missingEvidence.includes(id))
   const missingEvidence = supportedGaps && missing.length === expected.missingEvidence.length &&
     expected.missingEvidence.every(id => missing.includes(id))
-  const measurements = !expected.measurements || (hasPair && expected.measurements.every((v, i) => values[i] === v))
+    const measurements = !expected.measurements || (hasPair && exactPair(payload, expected.measurements))
   const checks = {
     caseIdentity, evidenceRead, outputShape, eligibility, timestampEffect, action,
     ...(expected.measurements && {measurements}),

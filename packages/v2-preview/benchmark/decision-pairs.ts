@@ -9,6 +9,8 @@ export type ScopeGradeRow = Readonly<{
   linked: boolean
   verified: boolean
   wrongSupport: boolean
+  calculations?: number
+  comparisons?: readonly (string | null)[]
   coverage?: readonly (readonly string[] | null)[]
   proposed: readonly (boolean | null)[]
   reviews: readonly (string | null | undefined)[]
@@ -69,6 +71,13 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (!gradeOK) issues.push("grade mismatch")
     const checks = a.arm === "review" ? review(row) : undefined
     if (checks?.unresolved) issues.push("unresolved review")
+    if (suite === "calculation") {
+      if (a.arm === "review") {
+        if (row.calculations !== row.reviews.length || row.comparisons?.length !== row.reviews.length ||
+            row.reviews.some((vote,i) => vote === "supports" ? row.comparisons?.[i] !== "match" :
+              !["match","conflict"].includes(row.comparisons?.[i] ?? ""))) issues.push("unverified calculation")
+      } else if (row.calculations !== undefined) issues.push("unexpected calculation")
+    }
     // Coverage is in sorted key order. Derive expected roles from the external
     // answer key, never from a model response or a case-name heuristic.
     if (suite !== "scope" && a.arm === "review" && row.reviews.some((outcome, i) => {

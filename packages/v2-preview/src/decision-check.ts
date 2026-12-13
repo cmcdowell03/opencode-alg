@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import { parseEvidenceObject } from "./child-audit.ts"
 import { decisionScope, scopeFault, scopeWitnesses } from "./decision-scope.ts"
+import { calculationInstructions, calculationReview, compareCalculation, solveCalculation, type CalculationReceipt } from "./decision-calculation.ts"
 
 export const decisionHeader = "ALG independent decision check v1"
 export const decisionIssue = z.enum(["none", "unsupported", "contradiction", "missing", "method", "alternative", "format", "scope"])
@@ -52,6 +53,7 @@ const instructions = [
 ].join("\n")
 
 type Input = {
+  commitCalculation?: (digest: string) => Promise<void>
   retry?: Refusal
   attempt?: string
   sessionID: string
@@ -94,7 +96,7 @@ export function checkPacket(input: Input) {
 
 export async function decisionChecker(ctx: Plugin.Context) {
   type Pending = {
-    retry?: Refusal
+    system: string
     marker: string
     agent: string
     packet: string
@@ -126,10 +128,7 @@ export async function decisionChecker(ctx: Plugin.Context) {
     }
 
     request.tools = {}
-    const retry = entry.retry
-    request.system = [{ type: "text", text: retry
-      ? instructions + "\nThe previous verdict failed validation. " + retryAdvice[retry.detail ?? retry.issue]
-      : instructions }]
+    request.system = [{type: "text", text: entry.system}]
     request.messages = [{ role: "user", content: [{ type: "text", text: entry.packet }] }]
     // The generation limit includes reasoning on some hosts. Keep room for
     // both the independent calculation and the terminal verdict.
@@ -148,18 +147,19 @@ export async function decisionChecker(ctx: Plugin.Context) {
       return disposal
     },
 
-    async check(input: Input): Promise<z.infer<typeof resultSchema>> {
+    async check(input: Input): Promise<z.infer<typeof resultSchema> & {calculation?: CalculationReceipt}> {
       if (disposed) throw new Error("DECISION_CHECK_STALE")
       const packet = checkPacket(input)
-      const { sessionID, agent, recheck } = input
+      const { sessionID, agent, recheck, commitCalculation } = input
+      const retry = input.retry && reviewRefusal.parse(input.retry)
       const { sources } = JSON.parse(packet) as Pick<Input, "sources">
       const scope = decisionScope(input.question, input.proposal)
       if (pending.has(sessionID)) throw new Error("DECISION_CHECK_CONCURRENT")
       const controller = new AbortController()
       const { signal } = controller
       const entry = {
-        agent, packet, controller, used: false, retry: input.retry && reviewRefusal.parse(input.retry),
-        marker: prefix + randomUUID(), expires: performance.now() + deadlineMs,
+        agent, packet, controller, used: false, system: "",
+        marker: "", expires: performance.now() + deadlineMs,
       }
       pending.set(sessionID, entry)
 
@@ -172,29 +172,48 @@ export async function decisionChecker(ctx: Plugin.Context) {
         if (performance.now() >= entry.expires) expire()
         signal.throwIfAborted()
       }
+      // Both calls share one reservation, deadline and cancellation signal.
+      // A new one-use marker separates their isolated contexts.
+      const generate = async (system: string, payload: string) => {
+        if (Buffer.byteLength(payload) > maxPacketBytes) throw new Error("DECISION_CHECK_INVALID")
+        try { await recheck() } catch { throw new Error("DECISION_CHECK_STALE") }
+        requireCurrent()
+        entry.marker = prefix + randomUUID()
+        entry.system = system
+        entry.packet = payload
+        entry.used = false
+        const output = await ctx.session.generate({sessionID, prompt: entry.marker}, {signal})
+          .catch(() => { throw new Error("DECISION_CHECK_UNAVAILABLE") })
+        requireCurrent()
+        if (!entry.used) throw new Error("DECISION_CHECK_UNBOUND")
+        try { await recheck() } catch { throw new Error("DECISION_CHECK_STALE") }
+        requireCurrent()
+        return output?.text
+      }
       const review = async () => {
-        let failure = "DECISION_CHECK_STALE"
-        let invalid: z.infer<typeof invalidReview> | undefined
+        let calculation: CalculationReceipt | undefined
+        let payload = packet
+        let system = instructions
+        if (commitCalculation) {
+          const blind = JSON.stringify({question: input.question, sources})
+          const reply = await generate(calculationInstructions, blind)
+          if (typeof reply !== "string" || Buffer.byteLength(reply) > 4096) throw new Error("DECISION_CALCULATION_INVALID")
+          const solved = solveCalculation(blind, reply)
+          await commitCalculation(solved.calculationSha256)
+          requireCurrent()
+          calculation = {calculationSha256: solved.calculationSha256, comparison: compareCalculation(solved, input.proposal, sources)}
+          payload = JSON.stringify({...JSON.parse(packet), ...solved})
+          system += "\n" + calculationReview
+        }
+        if (retry) system += "\nThe previous verdict failed validation. " + retryAdvice[retry.detail ?? retry.issue]
+        const text = await generate(system, payload)
+        let invalid: z.infer<typeof invalidReview> = "json"
+        let result: z.infer<typeof resultSchema>
         try {
-          await recheck()
-          requireCurrent()
-
-          failure = "DECISION_CHECK_UNAVAILABLE"
-          const output = await ctx.session.generate({ sessionID, prompt: entry.marker }, { signal })
-          requireCurrent()
-          failure = "DECISION_CHECK_UNBOUND"
-          if (!entry.used) throw new Error()
-
-          failure = "DECISION_CHECK_STALE"
-          await recheck()
-          requireCurrent()
-
-          invalid = "json"
-          const text = output?.text
           if (typeof text !== "string" || Buffer.byteLength(text) > 4096) throw new Error()
           const object = parseEvidenceObject(text)
           invalid = "verdict"
-          const result = resultSchema.parse(object)
+          result = resultSchema.parse(object)
           invalid = "quote"
           const content = result.issue === "scope" ? (result.source === 0 && scope.request) : sources[result.source - 1]?.content
           if (!content || !content.includes(result.quote)) throw new Error()
@@ -203,13 +222,16 @@ export async function decisionChecker(ctx: Plugin.Context) {
             ? result.scope ? scope.fault(result.scope) : "missing"
             : result.scope ? "unexpected" : undefined
           if (detail) throw new InvalidDecisionReview("scope", detail)
-          return result
         } catch (error) {
           requireCurrent()
-          if (error instanceof InvalidDecisionReview && invalid === "scope") throw error
-          if (invalid) throw new InvalidDecisionReview(invalid)
-          throw new Error(failure)
+          if (error instanceof InvalidDecisionReview) throw error
+          throw new InvalidDecisionReview(invalid)
         }
+        if (result.outcome === "supports" && calculation) {
+          if (calculation.comparison === "conflict") throw new Error("DECISION_CALCULATION_CONFLICT")
+          if (calculation.comparison === "unresolved") throw new Error("DECISION_CALCULATION_UNRESOLVED")
+        }
+        return calculation ? {...result, calculation} : result
       }
 
       try {

@@ -210,3 +210,33 @@ with no lost correct drafts, false supports, lost comparator successes
 or missing assignments. Compare all arms on the same external checks.
 Report a gate failure even if the review arm wins more pairs. No promotion,
 context reduction or superiority claim follows from these development cases.
+
+## Independent calculations on preview.41
+
+Run `--suite calculation` on the [two new problems](calculation-cases.ts).
+Use Build, recovery and recovery with independent calculation and review
+once per problem, in the frozen rotation. Only the last configuration
+enables `independentCalculation`. It reserves no extra time, output or
+provider calls. Keep the same manual handoff and per-session limits.
+The six assignments allow at most 96 model calls. Require a successful
+scripted qualification before any live issue. Stop on a transport,
+identity, authorization, isolation or budget failure. Preserve spent
+sessions and report incomplete assignments.
+
+The first pass receives the original question and sources only. Its
+program must produce exact finite decimals grounded in source literals.
+Before exposing the draft, seal a digest of that input and the evaluated
+program. Require one such calculation per review and exact agreement
+on each supported response. A challenge can address a numerical
+disagreement or a semantic error with matching numbers. Count independent
+calculation calls separately from reviews and include both in cost.
+Keep all prior eligibility, external grading and repair criteria. Score
+original JSON decimal tokens to avoid binary rounding. A false approval
+shared by both passes still fails. Report gains and losses separately.
+
+The [installed scripted controls](decision-calculation.test.ts) compare
+the same correct and wrong schedule drafts with and without the additional
+pass. They also exercise a challenge and correction and a shared mistake.
+These controls carry no live repair credit. The live questions measure
+the combined design. They do not isolate the effect of calculation alone
+or justify a broad superiority claim.

@@ -13,8 +13,12 @@ type Witnesses = z.infer<typeof scopeWitnesses>
 const prefix = "ALG-Scope "
 const role = z.union([anchor, z.strictObject({excluded: z.string().min(1).max(128)}), z.null()])
 
+export function proposalText(proposal: string) {
+  return proposal.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1").trim()
+}
+
 function fieldsOf(proposal: string) {
-  const text = proposal.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1").trim()
+  const text = proposalText(proposal)
   if (!text.startsWith("{")) return
   const object = parseEvidenceObject(text)
   // Arrays and objects also need a request anchor. An undeclared container

@@ -55,6 +55,7 @@ const configSchema = z.object({
   graphMemory: z.enum(["shadow", "references"]).optional(),
   graphRecovery: z.boolean().default(false),
   decisionCompletion: z.boolean().default(false),
+  independentCalculation: z.boolean().default(false),
   postAnswerLearning: z.boolean().default(false),
   postAnswerNavigationTools: z.array(z.string().regex(/^[\w-]{1,128}$/)).max(16)
     .refine(tools => new Set(tools).size === tools.length && !tools.includes(TOOL) && !tools.includes(reviewTool)).default([]),
@@ -344,6 +345,8 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       !config.readOnlyEvidenceTools.length)) throw new Error("GRAPH_RECOVERY_REQUIRES_REFERENCES_AND_CACHE")
   if (config.decisionCompletion && (!config.graphRecovery || config.readOnlyScreen?.nativeChecker))
     throw new Error("DECISION_COMPLETION_REQUIRES_RECOVERY_AND_ONE_CHECKER")
+  if (config.independentCalculation && !config.decisionCompletion)
+    throw new Error("INDEPENDENT_CALCULATION_REQUIRES_DECISION_COMPLETION")
   const graphReview = !!config.readOnlyScreen?.nativeChecker?.graphReview
   if (config.experienceCapture && !config.methodLearning) throw new Error("EXPERIENCE_CAPTURE_REQUIRES_METHOD_LEARNING")
   if (config.postAnswerLearning && (!config.experienceCapture || !config.readOnlyEvidenceTools.length || config.methodTrial))
@@ -838,8 +841,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
   function decisionAccess(owner: Session, view: V2InvestigationView | null | undefined, active: () => boolean): DecisionAccess {
     return {
       directory, runId: journal(owner.id).runId, history: () => ctx.session.context({ sessionID: owner.id }),
+      independentCalculation: config.independentCalculation,
       scope: sha256Json([runtimeSha256, owner.projectID, owner.id, owner.agent,
-        config.approvedProcedureSha256 ?? null, config.readOnlyEvidenceTools]),
+        config.approvedProcedureSha256 ?? null, config.readOnlyEvidenceTools, config.independentCalculation]),
       async observe(rows) {
         const observed = await observeReads(owner, async () => rows)
         if (config.postAnswerLearning && verifier) {

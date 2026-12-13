@@ -10,11 +10,15 @@ import { limitsFor, nativeModel, type NativeProfile } from "./native-provider.ts
 import type { Message } from "./transport.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest } from "./input-usage.ts"
+import { parseEvidenceObject } from "../src/child-audit.ts"
+import { sha256Json } from "../../../src/persistence.ts"
 
 export const nativeObserverID = "paired-benchmark-native-observer"
 const decisionHeader = "ALG independent decision check v1"
+const calculationHeader = "ALG independent calculation v1"
 const lessonHeader = "ALG independent post-answer proposal v1"
 export const maxDecisionChecks = 2
+export const maxCalculations = 2
 
 function singleText(content: unknown) {
   if (typeof content === "string") return content
@@ -32,15 +36,55 @@ function hasHeader(messages: Message[], native: boolean, header: string) {
 }
 
 export const hasDecisionCheckHeader = (messages: Message[], native: boolean) => hasHeader(messages, native, decisionHeader)
+export const hasCalculationHeader = (messages: Message[], native: boolean) => hasHeader(messages, native, calculationHeader)
 
 export function decisionCheckPacket(messages: Message[], native: boolean, header = decisionHeader) {
   const [system, user] = messages
   if (messages.length !== 2 || !system || !user || !isSystem(system, native) || user.role !== "user" ||
       messages.some(message => message.tool_calls !== undefined || message.tool_call_id !== undefined)) return
   const instructions = singleText(system.content)
-  if (!instructions || !hasHeader([system], native, header) ||
-      !instructions.slice(header.length).trim()) return
+  if (!instructions || !hasHeader([system], native, header) || !instructions.slice(header.length).trim()) return
   return singleText(user.content) || undefined
+}
+
+function evidencePacket(text: string | undefined) {
+  try { return text ? parseEvidenceObject(text) : undefined } catch { return undefined }
+}
+
+export function calculationInputHash(messages: Message[], native: boolean) {
+  const packet = evidencePacket(decisionCheckPacket(messages, native, calculationHeader))
+  if (packet && Object.keys(packet).length === 2 && typeof packet.question === "string" && packet.question.trim() &&
+    Array.isArray(packet.sources) && packet.sources.length > 0 && packet.sources.length <= 8 && packet.sources.every(value => {
+      const source = record(value)
+      return !!source && Object.keys(source).length === 2 &&
+        typeof source.reference === "string" && source.reference.trim() && typeof source.content === "string" && source.content.trim()
+    })) return sha256Json(packet)
+}
+
+type PreviousRequest = Pick<RequestObservation, "phase" | "role" | "kind" | "status" | "finishedAtMs">
+
+export function followsFinalOwner(previous: PreviousRequest | undefined) {
+  return previous?.phase === "final" && completedOwnerRequest(previous)
+}
+
+export function followsCalculation(previous: PreviousRequest | undefined, text: string | undefined, inputHash: string | undefined) {
+  if (previous?.phase !== "calculation" || !completedOwnerRequest(previous) || !inputHash) return false
+  const packet = evidencePacket(text)
+  const clauses = record(packet?.question)
+  const calculation = record(packet?.calculation)
+  if (!packet || !clauses || !calculation || !Array.isArray(packet.sources) ||
+      (packet.header != null && typeof packet.header !== "string")) return false
+  const pieces = Object.values(clauses)
+  if (!pieces.length || !pieces.every(piece => typeof piece === "string")) return false
+  const keys = Object.keys(calculation).length
+  if (!(calculation.status === "calculated" ? keys === 3 && Array.isArray(calculation.steps) && Array.isArray(calculation.results) :
+    keys === 1 && (calculation.status === "none" || calculation.status === "unresolved"))) return false
+  const input = { question: (packet.header ?? "") + pieces.join(""), sources: packet.sources }
+  return sha256Json(input) === inputHash && sha256Json([input, calculation]) === packet.calculationSha256
+}
+
+function completedOwnerRequest(row: PreviousRequest) {
+  return row.role === "root" && row.kind === "ordinary" && row.status === 200 && row.finishedAtMs !== null
 }
 
 // OpenCode 2 selects the Responses route based on the active OAuth method.
@@ -66,6 +110,7 @@ type Beginning = {
   messages: Message[]; tools: string[]
   investigationSchema: ReturnType<typeof investigationSchema>
   decisionCheckIsolated?: boolean
+  calculationIsolated?: boolean
   lessonIsolated?: boolean
 }
 type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string; answerDigest?: string
@@ -155,6 +200,7 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
   const bytes = Buffer.byteLength(text)
   if (bytes > limitsFor(profile).requestBytes) throw new Error("NATIVE_REQUEST_BYTES_EXCEEDED")
   const decisionCheck = hasDecisionCheckHeader(messages, true)
+  const calculation = hasCalculationHeader(messages, true)
   const lesson = hasHeader(messages, true, lessonHeader)
   const items = body.input
   const isolated = (header: string) => decisionCheckPacket(messages, true, header) !== undefined &&
@@ -165,6 +211,7 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
     })
   return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages),
     ...(decisionCheck && {decisionCheckIsolated: isolated(decisionHeader)}),
+    ...(calculation && {calculationIsolated: isolated(calculationHeader) && body.prompt == null}),
     ...(lesson && {lessonIsolated: isolated(lessonHeader)}),
   }
 }
@@ -172,6 +219,7 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
 export function startNativeObserver(options: {
   postAnswer?: true
   decisionCompletion?: true
+  independentCalculation?: true
   id: string; classify: (messages: Message[], requestId: number) => Pick<RequestObservation, "role" | "phase">
   stale: string; correction: string; skill: () => string | undefined
   profile?: NativeProfile
@@ -189,6 +237,7 @@ export function startNativeObserver(options: {
   const deadline = performance.now() + limits.armMs
   let pending: NativeObservation | undefined, baselineSummary: string | undefined
   let root: string | undefined, checker: string | undefined, problem: string | null = null
+  let priorCalculationInputHash: string | undefined
   let requestBytes = 0, responseBytes = 0, outputTokens = 0, outstanding = 0
   const readyPids = new Set<number>()
   let armed = !options.deferSummaryHold
@@ -225,6 +274,18 @@ export function startNativeObserver(options: {
           const generate = input.kind === "generate"
           const decisionHeaderPresent = hasDecisionCheckHeader(input.messages, true)
           const decisionCheck = decisionHeaderPresent || phase === "decision-check"
+          const calculation = hasCalculationHeader(input.messages, true) || phase === "calculation"
+          let inputHash: string | undefined
+          if (calculation) {
+            if (!options.decisionCompletion || !options.independentCalculation) return fail("NATIVE_CALCULATION_DISABLED")
+            if (!generate || options.profile !== "learned-transfer-v1" || role !== "root" || phase !== "calculation" ||
+                decisionCheck || input.tools.length || input.calculationIsolated !== true ||
+                !(inputHash = calculationInputHash(input.messages, true))) return fail("NATIVE_CALCULATION_ISOLATION")
+            if (outstanding) return fail("NATIVE_CALCULATION_OVERLAP")
+            if (requests.filter(row => row.phase === "calculation").length >= maxCalculations)
+              return fail("NATIVE_CALCULATION_LIMIT")
+            if (!followsFinalOwner(requests.at(-1))) return fail("NATIVE_CALCULATION_ORDER")
+          }
           if (decisionCheck) {
             // Refusal precedes admission. Keep only the first failed condition,
             // never request content, tool names, model output or session IDs.
@@ -242,7 +303,12 @@ export function startNativeObserver(options: {
               return fail("NATIVE_DECISION_CHECK_NO_OWNER_TURN")
             if (requests.filter(row => row.phase === "decision-check").length >= maxDecisionChecks)
               return fail("NATIVE_DECISION_CHECK_LIMIT")
+            if (options.independentCalculation &&
+                !followsCalculation(requests.at(-1), decisionCheckPacket(input.messages, true), priorCalculationInputHash))
+              return fail("NATIVE_DECISION_CHECK_CALCULATION")
           }
+          if (requests.some(row => row.phase === "calculation" && row.finishedAtMs === null))
+            return fail("NATIVE_CALCULATION_IN_PROGRESS")
           if (requests.some(row => row.phase === "decision-check" && row.finishedAtMs === null))
             return fail("NATIVE_DECISION_CHECK_IN_PROGRESS")
           if (options.decisionCompletion && options.postAnswer &&
@@ -251,7 +317,7 @@ export function startNativeObserver(options: {
                 requests.at(-1)?.phase !== "final" || requests.at(-1)?.status !== 200 ||
                 !requests.some(row => row.phase === "decision-check" && row.status === 200)))
             return fail("NATIVE_LESSON_UNVERIFIED")
-          if (generate && !decisionCheck && (!options.postAnswer || options.profile !== "learned-transfer-v1" || role !== "root" ||
+          if (generate && !decisionCheck && !calculation && (!options.postAnswer || options.profile !== "learned-transfer-v1" || role !== "root" ||
               !requests.length || outstanding || input.tools.length ||
               input.messages.some(m => m.role === "assistant" || m.role === "tool") ||
               input.messages.filter(m => m.role === "user").length !== 1 ||
@@ -300,6 +366,7 @@ export function startNativeObserver(options: {
             ...screenDelivery(input.messages),
           }
           requests.push(row)
+          if (calculation) priorCalculationInputHash = inputHash
           if (armed && role === "root" && kind === "summary" && row.stale && !row.correction && !pending && !released) {
             pending = row
             await gate

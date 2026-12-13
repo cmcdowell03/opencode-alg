@@ -558,6 +558,55 @@ test("a second objection requires a decision on the evidence without granting ve
     }
   }), ioTimeoutMs)
 
+test("independent calculation requires decision review, seals source-bound work and refuses a missing binding at delivery", () =>
+  isolated(async (directory, attach) => {
+    await expect(attach(directory, {...recoveryOptions, independentCalculation: true})).rejects.toThrow(
+      "INDEPENDENT_CALCULATION_REQUIRES_DECISION_COMPLETION")
+    const h = await attach(directory, {...completionOptions, independentCalculation: true})
+    const id = "reseal"
+    h.user(id, "Assess the delivery from notices.md.")
+    h.markdown(id, "notices.md", "Private shipment observation.")
+    const proposal = "Private direct response"
+    let calculations = 0, checks = 0
+    h.onReview(packet => {
+      if (!Object.hasOwn(packet, "proposal")) {
+        calculations++
+        return {status: "none"}
+      }
+      checks++
+      return {outcome: "supports", issue: "none", source: 1, quote: "shipment observation"}
+    })
+    const result = await h.call(id, "check_decision", {proposal})
+    expect(result).toMatchObject({outcome: "supports", calculation: {comparison: "none"}})
+    expect([calculations, checks]).toEqual([1, 1])
+    const seal = (await readdir(directory, {recursive: true})).find(name => name.endsWith("-calculation.json"))!
+    const bytes = await readFile(join(directory, seal), "utf8")
+    expect(bytes).not.toMatch(/private|observation|response|notices/i)
+    expect(JSON.parse(bytes)).toMatchObject({attempt: result.attempt,
+      proposalSha256: result.proposalSha256, calculationSha256: result.calculation.calculationSha256})
+    await writeFile(join(directory, seal), JSON.stringify({...JSON.parse(bytes), calculationSha256: "f".repeat(64)}))
+    h.answer(id)
+    await h.idle(id)
+    expect((await readdir(directory, {recursive: true})).some(name => name.endsWith("-delivery.json"))).toBeFalse()
+  }), ioTimeoutMs)
+
+test("a source change after calculation makes the second generation ineligible", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, {...completionOptions, independentCalculation: true})
+    const id = "withdrawn"
+    h.user(id, "Decide from data.md.")
+    h.markdown(id, "data.md", "Value 47 verified.")
+    let calls = 0
+    h.onReview(() => {
+      calls++
+      h.blockSourcePath()
+      return {status: "none"}
+    })
+    expect((await h.call(id, "check_decision", {proposal: "Allowed"})).error).toBe("DECISION_CHECK_STALE")
+    expect(calls).toBe(1)
+    expect((await readdir(directory, {recursive: true})).some(name => name.endsWith("-calculation.json"))).toBeFalse()
+  }), ioTimeoutMs)
+
 test("only the reviewed bytes can receive delivery credit at idle and the receipt contains no prompt or answer", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, completionOptions)

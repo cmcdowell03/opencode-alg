@@ -203,6 +203,83 @@ test("question anchors govern coverage, records govern truth, invalid answers ne
   await checker.dispose()
 })
 
+test("blind arithmetic is sealed before disclosure and checks every original decimal at its JSON path", async () => {
+  const question = "What was the net mass? Return grams in net[0]."
+  const sources = [{reference: "lab.md", content: "Gross 2.3 grams. Tare 2 grams."}]
+  const plan = {status: "calculated", steps: [
+    {op: "read", source: 1, quote: "Gross 2.3 grams", literal: "2.3"},
+    {op: "read", source: 1, quote: "Tare 2 grams", literal: "2"},
+    {op: "subtract", inputs: [0, 1]},
+  ], results: [{path: ["net", 0], unit: "g", step: 2}]}
+  const committed: string[] = []
+  let stageOne = JSON.stringify(plan)
+  let challenge = false
+  let reviews = 0
+  const {checker, requests} = await fixture(async (request, hook) => {
+    hook(request)
+    const packet = JSON.parse(request.messages[0]!.content[0]!.text)
+    if (!("proposal" in packet)) {
+      expect(request.messages.length).toBe(1)
+      expect(request.tools).toEqual({})
+      expect(packet).toEqual({question, sources})
+      expect(request.system[0]!.text).toStartWith("ALG independent calculation v1")
+      return stageOne
+    }
+    expect(packet.calculationSha256).toBe(committed[reviews++])
+    expect(packet.calculation.status).toBe(JSON.parse(stageOne).status)
+    if (packet.calculation.status === "calculated") expect(packet.calculation.results[0].value).toBe("0.3")
+    return JSON.stringify({source: 1, quote: sources[0]!.content, ...(challenge ?
+      {outcome: "challenges", issue: "method"} : {outcome: "supports", issue: "none", scope: packet.scopeFields.map(() => 1)})})
+  })
+  const check = (proposal: string) => checker.check({...input, question, sources, proposal, attempt: "c".repeat(64),
+    commitCalculation: async digest => { committed.push(digest) }})
+  expect((await check('{"net":[3e-1]}')).calculation?.comparison).toBe("match")
+  expect((await check('{"net":[0.3],"unit":"g"}')).calculation?.comparison).toBe("match")
+  await expect(check('{"net":[0.3],"unit":"lb"}')).rejects.toThrow("DECISION_CALCULATION_CONFLICT")
+  await expect(check('{"net":[0.3],"citation":{"reference":"lab.md#L1","quote":"Mass 2.3"}}'))
+    .rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  expect((await check(JSON.stringify({net:[0.3], citation:{reference:"lab.md#L1", quote:sources[0]!.content}})))
+    .calculation?.comparison).toBe("match")
+  await expect(check('{"net":[0.3,"USD 900"]}')).rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  for (const value of ["0.30000000000000001", "0.03", "3"])
+    await expect(check('{"net":[' + value + ']}')).rejects.toThrow("DECISION_CALCULATION_CONFLICT")
+  for (const wrong of ['{"net":[0.3,1]}','{"net":{"0":0.3}}','{"net":["0.3"]}','{"net":[]}',"0.3 grams"])
+    await expect(check(wrong)).rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  challenge = true
+  expect(await check('{"net":[2]}')).toMatchObject({outcome: "challenges", calculation: {comparison: "conflict"}})
+  expect(new Set(committed).size).toBe(1)
+  challenge = false
+  stageOne = '{"status":"unresolved"}'
+  await expect(check('{"net":[0.3]}')).rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  stageOne = '{"status":"none"}'
+  await expect(check('{"net":[0.3]}')).rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  await expect(check('{"net":"USD 900"}')).rejects.toThrow("DECISION_CALCULATION_UNRESOLVED")
+  expect(requests.length).toBe(reviews * 2)
+  expect(committed).toHaveLength(reviews)
+  await checker.dispose()
+})
+
+test("an invalid plan, failed seal or withdrawn evidence never reaches proposal review", async () => {
+  for (const fault of ["plan", "commit", "freshness"] as const) {
+    const {checker, requests} = await fixture(async (request, hook) => {
+      hook(request)
+      return fault === "plan" ? "private provider output" : '{"status":"none"}'
+    })
+    let committed = false
+    await expect(checker.check({...input,
+      recheck: async () => { if (committed) throw new Error("stale") },
+      commitCalculation: async () => {
+        if (fault === "commit") throw new Error("DECISION_CALCULATION_UNBOUND")
+        committed = true
+      },
+    })).rejects.toThrow(fault === "plan" ? "DECISION_CALCULATION_INVALID" :
+      fault === "commit" ? "DECISION_CALCULATION_UNBOUND" : "DECISION_CHECK_STALE")
+    expect(requests).toHaveLength(1)
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain(input.proposal)
+    await checker.dispose()
+  }
+})
+
 test("requires exact session, agent and marker binding with one hook use", async () => {
   for (const mode of ["session", "agent", "marker", "extra-part", "duplicate", "skipped"] as const) {
     const { checker, requests } = await fixture(async (request, hook) => {

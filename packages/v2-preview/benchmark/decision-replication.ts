@@ -6,6 +6,7 @@ import { z } from "zod"
 import { sha256 } from "../acceptance/runtime.ts"
 import { MethodMemory } from "../src/method-memory.ts"
 import { defineCase } from "./decision-cases.ts"
+import { calculationCases } from "./calculation-cases.ts"
 
 const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const line = z.string().trim().min(1).max(256).regex(/^[^\r\n]+$/)
@@ -42,8 +43,12 @@ type Target = z.infer<typeof target>
 const evidence = (row: Target) => row.files.map(file => [file.path, file.lines.map(([, text]) => text)])
 
 function rotate(rows: Target[]) {
+  return rotateEntries(bindRows(rows))
+}
+
+function rotateEntries(entries: ReturnType<typeof bindRows>) {
   const arms = ["build", "recovery", "review"] as const
-  return bindRows(rows).flatMap((entry, i) => arms.map((_, j) => ({entry, arm: arms[(i + j) % arms.length]!})))
+  return entries.flatMap((entry, i) => arms.map((_, j) => ({entry, arm: arms[(i + j) % arms.length]!})))
 }
 
 export function pairedTargets(data: unknown) {
@@ -107,7 +112,12 @@ async function loadPairs(file: string, bind: typeof pairedTargets) {
 export const scopePairs = () => loadPairs("scope-cases.json", pairedTargets)
 export const claimPairs = () => loadPairs("claim-cases.json", pairedClaimTargets)
 export const adjudicationPairs = () => loadPairs("adjudication-cases.json", data => pairedClaimTargets(data, "adjudication"))
-export const pairedStudies = {scope: scopePairs, claims: claimPairs, remaining: remainingPairs, adjudication: adjudicationPairs}
+export const calculationPairs = async () => ({
+  rows: rotateEntries(calculationCases),
+  digest: sha256(JSON.stringify(calculationCases.map(({packet, answer}) => [packet, answer]))),
+})
+export const pairedStudies = {scope: scopePairs, claims: claimPairs, remaining: remainingPairs, adjudication: adjudicationPairs,
+  calculation: calculationPairs}
 
 const omittedClaims = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
 const priorClaimsFreeze = "98df534d91a222fc44a5fa3ac13f55ae760c3bbbb1ed570aa8f59934367e6ce3"

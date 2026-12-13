@@ -11,7 +11,9 @@ import { learnedTransferActions, learnedTransferGeneration, learnedTransferGener
 import { scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { methodCandidate } from "./method-transfer-script.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
-import { decisionCheckPacket, hasDecisionCheckHeader, nativeBody, startNativeObserver } from "./native-observer.ts"
+import { calculationInputHash, decisionCheckPacket, hasCalculationHeader, hasDecisionCheckHeader, nativeBody,
+  startNativeObserver } from "./native-observer.ts"
+import { sha256Json } from "../../../src/persistence.ts"
 import { limitsFor } from "./native-provider.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
@@ -239,6 +241,111 @@ test("decision check wire format requires exactly one instruction and one text p
   expect(parseNativeRequest([checkSystem, checkWithImage]).decisionCheckIsolated).toBe(false)
   expect(parseNativeRequest([checkSystem, checkUser, { type: "reasoning", content: [] }]).decisionCheckIsolated).toBe(false)
   expect(parseNativeRequest([checkSystem, checkUser], { previous_response_id: "previous" }).decisionCheckIsolated).toBe(false)
+})
+
+const calculationSystem = { ...checkSystem, content: "ALG independent calculation v1\nSolve from the sources." }
+const questionHeader = 'ALG-Scope {"result":{"anchors":["happened"]}}\n'
+const questionClauses = { 1: "What happened?", 2: " Give a short answer." }
+const calculationInput = { question: questionHeader + Object.values(questionClauses).join(""),
+  sources: [{ reference: "report", content: "The job completed." }] }
+const calculationUser = { role: "user", content: JSON.stringify(calculationInput) }
+const calculation = { status: "none" }
+
+test("calculation admits only the isolated question and source text", () => {
+  const system = { ...calculationSystem, role: "system" }
+  expect(calculationInputHash([system, calculationUser], false)).toBe(sha256Json(calculationInput))
+  for (const content of [
+    JSON.stringify({ ...calculationInput, proposal: "Answer" }),
+    JSON.stringify({ ...calculationInput, sources: [] }),
+    JSON.stringify({ ...calculationInput, sources: [{ ...calculationInput.sources[0], id: 1 }] }),
+    JSON.stringify({ ...calculationInput, question: { 1: "Question" } }),
+    '{"question":"One","question":"Two","sources":[]}',
+  ]) expect(calculationInputHash([system, { ...calculationUser, content }], false)).toBeUndefined()
+  expect(calculationInputHash([system, calculationUser, checkUser], false)).toBeUndefined()
+  expect(calculationInputHash([system, { ...calculationUser, tool_call_id: "prior" }], false)).toBeUndefined()
+
+  const messages = [calculationSystem, calculationUser]
+  expect(parseNativeRequest(messages).calculationIsolated).toBe(true)
+  for (const continuation of [{ previous_response_id: "previous" }, { conversation: "prior" }, { prompt: { id: "cached" } }])
+    expect(parseNativeRequest(messages, continuation).calculationIsolated).toBe(false)
+  expect(parseNativeRequest([...messages, { type: "item_reference", id: "prior" }]).calculationIsolated).toBe(false)
+})
+
+test("native calculations are owner-bound, serial, capped and paired with the exact review input", async () => {
+  const calc = parseNativeRequest([calculationSystem, calculationUser])
+  const review = (mode?: string) => {
+    const sources = mode === "wrong-input" ? [{ reference: "other", content: "The job completed." }] : calculationInput.sources
+    const result = mode === "wrong-shape" ? "none" : calculation
+    const digest = sha256Json([{ question: calculationInput.question, sources }, result])
+    return parseNativeRequest([checkSystem, { role: "user", content: JSON.stringify({
+      header: questionHeader, question: questionClauses, sources, proposal: "Answer", calculation: result,
+      calculationSha256: mode === "wrong-digest" ? "a".repeat(64) : digest,
+    }) }])
+  }
+  for (const mode of ["disabled", "no-owner", "wrong-owner", "tools", "overlap", "review-first",
+    "repeat", "wrong-input", "wrong-digest", "wrong-shape", "abandoned", "paired"]) {
+    const observer = startNativeObserver({
+      id: "fixture", profile: "learned-transfer-v1", decisionCompletion: true,
+      ...(mode !== "disabled" && { independentCalculation: true }),
+      stale: "", correction: "", skill: () => undefined,
+      classify: messages => ({ role: "root", phase: hasCalculationHeader(messages, true) ? "calculation" :
+        hasDecisionCheckHeader(messages, true) ? "decision-check" : "final" }),
+    })
+    try {
+      observer.bindRoot("owner")
+      observer.bindChecker("other")
+      const rpc = async (path: string, value: unknown) => {
+        const response = await fetch(observer.setupOptions.endpoint + path, { method: "POST",
+          headers: { authorization: "Bearer " + observer.setupOptions.key }, body: JSON.stringify(value) })
+        await response.text()
+        return response.status
+      }
+      const begin = (body: typeof calc, kind = "generate", sessionID = "owner") =>
+        rpc("/begin", { ...body, kind, sessionID })
+      const owner = () => begin(parseNativeRequest([checkUser]), "primary")
+      const finish = () => rpc("/finish", { id: observer.requests.length,
+        terminal: { status: 200, bytes: 80, usage: { input: 10, output: 5, total: 15 } } })
+      if (mode !== "no-owner") {
+        expect(await owner()).toBe(200)
+        expect(await finish()).toBe(204)
+      }
+      if (mode === "review-first") {
+        expect(await begin(review())).toBe(409)
+        continue
+      }
+      const rejected = ["disabled", "no-owner", "wrong-owner", "tools"].includes(mode)
+      expect(await begin(mode === "tools" ? { ...calc, tools: ["read"] } : calc, "generate",
+        mode === "wrong-owner" ? "other" : "owner")).toBe(rejected ? 409 : 200)
+      if (rejected) continue
+      if (mode === "overlap") {
+        expect(await begin(review())).toBe(409)
+        continue
+      }
+      expect(await finish()).toBe(204)
+      if (mode === "repeat" || mode.startsWith("wrong-")) {
+        expect(await begin(mode === "repeat" ? calc : review(mode))).toBe(409)
+        continue
+      }
+      if (mode === "paired") {
+        expect(await begin(review())).toBe(200)
+        expect(await finish()).toBe(204)
+      }
+      expect(await owner()).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(calc)).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(review())).toBe(200)
+      expect(await finish()).toBe(204)
+      const phases = observer.requests.map(row => row.phase)
+      expect(phases).toEqual(mode === "paired" ? ["final", "calculation", "decision-check", "final", "calculation", "decision-check"] :
+        ["final", "calculation", "final", "calculation", "decision-check"])
+      expect(learnedTransferRequestMetrics(observer.requests, true, null).usage.total).toBe(phases.length * 15)
+      expect(await owner()).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(calc)).toBe(409)
+      expect(observer.failure()).toBe("NATIVE_CALCULATION_LIMIT")
+    } finally { observer.stop() }
+  }
 })
 
 test("native decision checks are isolated, owner-bound, final-only, serial, capped and metered", async () => {

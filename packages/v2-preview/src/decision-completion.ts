@@ -5,6 +5,7 @@ import { runContainedPath } from "../../../src/store.ts"
 import { parseEvidenceObject } from "./child-audit.ts"
 import { checkPacket, decisionIssue, InvalidDecisionReview, reviewRefusal, type decisionChecker } from "./decision-check.ts"
 import { decisionScope } from "./decision-scope.ts"
+import { calculationReceipt } from "./decision-calculation.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
@@ -15,15 +16,18 @@ type Checker = Awaited<ReturnType<typeof decisionChecker>>
 export type Decision = NonNullable<Awaited<ReturnType<DecisionRecovery["resolve"]>>>
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const claim = z.strictObject({ turn: hash, evidence: hash, proposalSha256: hash, attempt: hash })
+const commitment = claim.extend({calculationSha256: hash})
 export const failedDecision = claim.extend({ failed: z.literal(true), refusal: reviewRefusal.optional() })
 const review = claim.extend({
+  calculation: calculationReceipt.optional(),
   outcome: z.enum(["supports", "challenges", "missing"]),
   issue: decisionIssue,
   source: z.number().int().min(0).max(6), quoteSha256: hash,
   scope: z.array(z.enum(["requested", "excluded"])).min(1).max(12).optional(),
   scopeSha256: hash.optional(),
 }).refine(r => (r.issue === "scope") === (r.source === 0) && (r.outcome === "supports"
-  ? r.issue === "none" && !!r.scope && !!r.scopeSha256
+  ? r.issue === "none" && !!r.scope && !!r.scopeSha256 &&
+    (!r.calculation || ["match", "none"].includes(r.calculation.comparison))
   : !r.scope && !r.scopeSha256 && r.issue !== "none" && (r.outcome === "missing") === (r.issue === "missing")))
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 export const maxProposalBytes = 6144
@@ -70,6 +74,15 @@ function repeated(packet: Decision) {
 
 // A terminal support receipt is specific to the proposed bytes. It never
 // turns a different owner response or a later observation into a checked fact.
+async function verifyCommitment(access: DecisionAccess, slot: 1 | 2, key: z.infer<typeof claim>, result: z.infer<typeof review>) {
+  if (!access.independentCalculation && !result.calculation) return
+  const file = path(access, key.turn, slot + "-calculation")
+  const saved = await readReceipt(file, commitment)
+  if (!access.independentCalculation || !result.calculation || !saved ||
+      sha256Json(saved) !== sha256Json({...key, calculationSha256: result.calculation.calculationSha256}))
+    throw new Error("DECISION_CALCULATION_UNBOUND")
+}
+
 async function decisionSlot(access: DecisionAccess, turn: string, slot: 1 | 2) {
   const entry = await readReceipt(path(access, turn, slot + "-claim"), claim)
   if (!entry) return
@@ -78,6 +91,7 @@ async function decisionSlot(access: DecisionAccess, turn: string, slot: 1 | 2) {
       (terminal && (entry.turn !== terminal.turn || entry.attempt !== terminal.attempt ||
       entry.evidence !== terminal.evidence || entry.proposalSha256 !== terminal.proposalSha256)))
     throw new Error("DECISION_RECEIPT_MISMATCH")
+  if (terminal && "outcome" in terminal) await verifyCommitment(access, slot, entry, terminal)
   return {slot, entry, result: terminal && "outcome" in terminal ? terminal : undefined, pending: !terminal,
     refusal: terminal && "failed" in terminal ? terminal.refusal : undefined}
 }
@@ -233,7 +247,12 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
       throw new Error("DECISION_REVIEW_STALE")
   }
   const retry = state?.current && state.entry.proposalSha256 === proposalSha256 ? state.refusal : undefined
-  const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt, retry}
+  const commitCalculation = access.independentCalculation ? async (calculationSha256: string) => {
+    if (!await publishReceipt(path(access, packet.turn, slot + "-calculation"), {...key, calculationSha256}))
+      throw new Error("DECISION_CALCULATION_UNBOUND")
+  } : undefined
+  const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt, retry,
+    commitCalculation}
   checkPacket(input)
   await recheck()
   if (!await publishReceipt(path(access, packet.turn, slot + "-claim"), key))
@@ -241,12 +260,13 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   const terminal = path(access, packet.turn, slot + "-review")
   let result: z.infer<typeof review>
   try {
-    const { outcome, issue, source, quote, scope } = await checker.check(input)
+    const { outcome, issue, source, quote, scope, calculation } = await checker.check(input)
     const fields = decisionScope(packet.question, proposal).fields
     const roles = scope?.map((w, i) => ({field: fields[i] ?? "$", role: typeof w === "number" ? "requested" : "excluded"}))
       .sort((a, b) => a.field < b.field ? -1 : a.field > b.field ? 1 : 0)
-    result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote),
+    result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote), ...(calculation && {calculation}),
       ...(roles && {scope: roles.map(r => r.role), scopeSha256: sha256Json([fields, scope])})})
+    await verifyCommitment(access, slot, key, result)
     await recheck()
   } catch (error) {
     const refusal = error instanceof InvalidDecisionReview ? {issue: error.reason, detail: error.detail} : undefined
@@ -260,9 +280,12 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   const { outcome, issue, source } = result
   return {
     outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result),
+    ...(result.calculation && {calculation: result.calculation}),
     reference: source === 0 ? "current-request" : packet.sources[source - 1]!.reference,
     ...(result.scope && {scope: result.scope, scopeSha256: result.scopeSha256}),
     next: outcome === "supports" ? "Return the exact proposal now." :
+      slot === 1 && result.calculation?.comparison === "conflict"
+        ? "The independent calculation disagrees. Recompute from the cited sources, including units and dependencies. Recheck only a warranted revision." :
       slot === 1 ? "Test the objection. Recheck only a warranted revision. Never resubmit unchanged text or claim verification without support." :
         finalObjection,
   }

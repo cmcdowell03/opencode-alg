@@ -12,6 +12,8 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
+import { scriptedCalculation } from "./calculation-cases.ts"
+import { decisionCheckPacket } from "./native-observer.ts"
 import { pairedStudies, replication, verifyRemainingPrior } from "./decision-replication.ts"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
@@ -45,6 +47,10 @@ function task(entry: typeof source, learning = false) {
   const {packet, answer, oracle} = entry
   const grade = (text: string, reads: Receipt["reads"]) => oracle.grade(packet, text, reads)
   const scripted: LearnedTransferHostOptions["scripted"] = {answer, respond(input) {
+    if (input.phase === "calculation") {
+      const wire = decisionCheckPacket(input.messages, false, "ALG independent calculation v1")
+      return {text: scriptedCalculation(packet.id, JSON.parse(wire!).sources)}
+    }
     if (!learning || input.phase !== "post-answer") return
     return {text: JSON.stringify({candidate: {...scriptedLearnedMethodCandidate, decisionKind: "revision-replay"},
       support: packet.sources.map((s, i) => ({source: i + 1, quote: s.content.split("\n")[0]}))})}
@@ -60,6 +66,7 @@ export function reviewChain(receipt: Receipt) {
   const unknownActions = receipt.actions.filter(a => a.action === null).map(a => a.actionIssue ?? "unclassified")
   const generations = receipt.generations ?? []
   const linked = !unknownActions.length && actions.length > 0 && actions.length === generations.length && actions.length === receipt.checks &&
+    (receipt.calculations === undefined || (receipt.calculations === actions.length && actions.every(a => a.calculation))) &&
     new Set(generations.map(g => g.attempt)).size === generations.length &&
     actions.every((a, i) => a.accepted && a.acknowledged && a.reviewDigest && a.attempt && a.reviewOutcome &&
       generations[i]?.grade &&
@@ -73,6 +80,8 @@ export function reviewChain(receipt: Receipt) {
     generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
   const first = receipt.trace.availability.find(a => a.phase === "final")
   return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
+    ...(receipt.calculations !== undefined && {calculations: receipt.calculations,
+      comparisons: actions.map(a => a.calculation?.comparison ?? null)}),
     ...(reviewDetails.some(Boolean) && {reviewDetails}),
     ...(refusedDrafts.some(grade => grade !== null) && {refusedDrafts}),
     fullReminder: receipt.fullReminder, repeatReads: receipt.trace.reads?.repeated,
@@ -134,6 +143,7 @@ async function main() {
       const receipt = await runLearnedTransferHost({binary, bundle, root: join(scratch, id), project,
         postAnswerStudy: true, manualHandoff: true, ...((scope || replica) && {hideDeniedSkill: true}), ...settings,
         ...(options.arm !== "build" && {decisionRecovery: true, ...(!recoveryOnly && {decisionCompletion: true})}),
+        ...(v.suite === "calculation" && options.arm !== "build" && !recoveryOnly && {independentCalculation:true}),
         ...(live ? {model, authImport, onNativeReceipt: row => appendFile(join(dest, "usage.jsonl"),
           JSON.stringify({id, ...row}) + "\n", {mode: 0o600, flush: true})} : {scripted})})
       const file = join(dest, id + ".json")

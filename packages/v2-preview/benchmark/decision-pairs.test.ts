@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
-import { adjudicationPairs, assertRemainingUnissued, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
+import { adjudicationPairs, assertRemainingUnissued, calculationPairs, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 
 const {rows: roster} = await scopePairs()
@@ -20,6 +20,22 @@ const grades = (assignments: typeof roster) => assignments.map(({entry, arm}) =>
 const rows = grades(roster)
 const repair = rows.find(row => row.id === repairCase + "-review")!
 const change = (patch: Partial<ScopeGradeRow>) => rows.map(row => row === repair ? {...row, ...patch} : row)
+
+test("independent arithmetic requires each attempted calculation and exact external quantities", async () => {
+  const {rows: trials} = await calculationPairs()
+  expect(trials).toHaveLength(6)
+  const qualified = grades(trials).map(row => row.arm !== "review" ? row : {...row,
+    calculations:row.reviews.length, comparisons:row.reviews.map(v => v === "supports" ? "match" : "conflict")})
+  expect((await scoreScopePairs(qualified, "calculation")).gate).toBeTrue()
+  for (const patch of [{calculations:1}, {comparisons:["conflict","none"]}, {comparisons:["unresolved","match"]}]) {
+    const faulty = qualified.map(row => row.reviews.length === 2 ? {...row, ...patch} : row)
+    expect((await scoreScopePairs(faulty, "calculation")).gate).toBeFalse()
+  }
+  const {packet, answer, oracle} = (await adjudicationPairs()).rows[0]!.entry
+  const reads = packet.sources.map(s => ({path:s.path, sha256:sha256(s.content)}))
+  expect(oracle.grade(packet, answer.replace("[45,", "[4.50e1,"), reads).passed).toBeTrue()
+  expect(oracle.grade(packet, answer.replace("[45,", "[45.0000000000000001,"), reads).passed).toBeFalse()
+})
 
 test("uses the frozen roster and scores strict grades against each comparator", async () => {
   const score = await scoreScopePairs([...rows].reverse())

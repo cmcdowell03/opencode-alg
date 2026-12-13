@@ -41,6 +41,7 @@ const sourceKey = (s: EvidenceSource) => sha256Json([s.tool, s.path, s.sha256, s
 type Prompt = Extract<DeliveryHistory[number], {type: "user"}>
 type Pending = {cut: string; prompt: string; text: string; reads: string[]}
 export type DecisionAccess = {
+  independentCalculation?: boolean
   directory: string; runId: string; scope: string
   history(): Promise<DeliveryHistory>
   observe(rows: DeliveryHistory): Promise<{store: EvidenceReadStore; evidence: EvidenceReadView}>
