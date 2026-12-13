@@ -60,28 +60,31 @@ second calculation after an invalid first attempt. Neither problem
 shows a verified repair. Installed controls also show that a checker
 can support the same faulty formula as the author.
 
-**Next decision.** Can the checker catch and correct a naturally wrong
-draft on a fresh problem while preserving every correct draft? Measure
-first-attempt calculation validity, eligible turns that reach review,
-verified repairs and lost successes separately. Preview.42 reports
-bounded causes for calculation failures and gives one fixed retry hint
-on unchanged evidence. Its live effect remains unknown.
+**Update after preview.42.** The [live Linux comparison](../packages/v2-preview/evidence/decision-verification.md#live-comparison-on-linux)
+found no reviewed accuracy gain over Build on seven graded pairs.
+Terra and Sol answered every problem correctly in every arm. Luna
+stopped on a provider error after five grades. Its recovery-only arm
+missed one measurement despite restoring all six facts. The reviewed
+arm answered correctly in a separate session without a valid calculation.
+None of the three models demonstrated a verified repair.
 
-The [offline controls and qualification](../packages/v2-preview/evidence/decision-verification.md)
-tested changes to formula, units and source values. On the two exact wrong
-historical drafts, a correct calculation blocked approval. A shared error
-allowed both approvals through. When the owner followed a mistaken
-challenge, it could replace a passing draft with a failing one. These
-were scripted decisions. The three fresh problems are frozen for a
-separate live comparison. Require the challenge to lead to a corrected
-measurement and retain every earlier success. Keep transfer, promotion
-and efficiency experiments on hold until the live criteria below pass.
+**Next decision.** Can we preserve the approved answer through delivery
+and reliably obtain a calculation before challenging a draft?
 
-Run the same three problems separately on Luna, Terra and Sol. Only the
-model identifier can vary in the frozen plan. Report successes, lost
-answers and unobserved corrections per model. Require a verified correction
-and preservation of prior successes on each model before advancing.
-Never treat the nine model/problem combinations as nine independent tasks.
+- Reproduce the three Sol whitespace changes offline. Test delivery of
+  approved bytes and require a new review for a changed answer. Keep
+  the exact check, including negative controls for changed numbers,
+  signs and quoted evidence.
+- Exercise the program, dependency and literal failures with synthetic
+  inputs. Keep the [shared-error and mistaken-challenge controls](../packages/v2-preview/evidence/decision-verification.md#historical-errors-reproduced-offline).
+  Valid arithmetic can still encode the wrong formula.
+- Freeze fresh questions with competing plausible calculations before
+  comparing models again. Keep first-draft grades, unresolved reviews,
+  lost successes and verified corrections separate for each model.
+  Require a naturally incorrect measurement, independent disagreement
+  and challenge, a corrected revision and exact supported delivery on
+  each model with no lost successes. Keep transfer, promotion and
+  efficiency experiments on hold pending that evidence.
 
 1. Record which conclusions the user requested, excluded or left ambiguous.
    Separately track which conclusions the available evidence supports.

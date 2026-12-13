@@ -6,9 +6,114 @@ mistake.** These are controlled replays in installed OpenCode. Selecting
 the right formula without help and changing the owner's behavior are still
 open questions.
 
-**Live status for the new problems** — no model calls were issued. The
-scripted tests below demonstrate the behavior of the installed machinery.
-A spontaneous correction after compaction remains unmeasured.
+**[Live results on Linux](#live-comparison-on-linux).** Reviewed ALG and
+Build both passed every graded comparison. Only three of eight issued
+review sessions delivered the exact supported answer. No study showed
+a verified correction. Luna stopped on a provider error.
+
+## Live comparison on Linux
+
+**December 13, 2026.** The [session results](decision-verification-live.csv)
+cover 24 issued assignments in 24 isolated projects. OpenCode 2.3.2 ran
+preview.42 with Bun 1.3.14 on Ubuntu under WSL. The harness came from
+`aa61137` and the read-only audit from `265f2fc`. Each model ran its own
+frozen sequence. The three sequences overlapped in time.
+
+Build ran without ALG. Recovery used the orchestrator with evidence
+recovery alone. Review added independent calculation and checking to
+recovery. The arms ran in separate sessions. The same three questions
+were used across models. No session used a saved method or wrote a lesson.
+
+| Model | Build correct | Recovery correct | Review correct | First comparable calculation | Linked reviews | Exact supported deliveries | Verified numerical repairs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Luna (partial) | 1/1 | 1/2 | 2/2 | 1/3 | 1/3 | 1/3 | 0 |
+| Terra 6.1 | 3/3 | 3/3 | 3/3 | 2/3 | 2/3 | 2/3 | 0 |
+| Sol 6.2 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 0/3 | 0 |
+
+Accuracy denominators count graded answers. The next three columns keep
+all three planned opportunities per model. Review was offered on all
+eight issued review assignments. Luna's third was never issued.
+
+- **Luna.** Build tied Review on Alder. Recovery alone reported 105
+  retries and 213 passes instead of 28 and 225. The separate Review run
+  answered correctly after two invalid calculations (`program`, then
+  `dependency`). There was no graded draft or accepted check on that
+  run. Its win over Recovery cannot establish that a checker corrected
+  a mistake. Both ALG arms passed Thrush with exact support in Review.
+  A provider HTTP 503 on Build's Thrush handoff stopped the study.
+  That assignment is ungraded. All three Sable assignments stayed
+  unissued. No failed assignment was replayed.
+- **Terra.** Review tied both comparators three times. Alder and Thrush
+  had linked support and exact delivery. On Sable, the independent
+  program failed source literal validation (`literal`). Terra delivered
+  a correct answer without a supporting check.
+- **Sol.** Review tied both comparators three times. All three first
+  drafts passed and received support. Every delivered answer had
+  different bytes from its approved draft. Removing only JSON whitespace
+  outside strings from each final answer reproduced the approved SHA-256
+  in all three cases. The original exact-delivery rule still applies.
+
+Across the 23 graded sessions, each had one requested native compaction
+and zero automatic compactions. Both ALG arms restored all six facts in
+each of 16 sessions, including Luna's wrong answer. The number of
+second reads varied by model and arm. For example, Sol repeated six
+file reads in Build and zero in either ALG arm. Terra repeated six in
+both Build and Review. These short, forced handoffs provide no estimate
+of automatic compaction frequency in long sessions.
+
+All six comparable first calculations agreed with correct drafts. The
+other two reviewed sessions yielded no comparable calculation. There
+was no independent challenge, wrong approval, observed loss against
+either comparator or verified repair. Review tied Build in **all seven
+graded pairs**. Review tied Recovery seven times and won once. No
+model met the numerical milestone. A model's correct answer in a
+separate session cannot substitute for a measured revision within
+one review history.
+
+### Usage and audit
+
+| Model | Sessions issued / graded | Requests / metered | Input | Cached subset | Output | Sum of session seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Luna | 6 / 5 | 51 / 50 | 121,654 | 30,208 | 10,128 | 252.4 |
+| Terra | 9 / 9 | 71 / 71 | 151,038 | 50,560 | 11,670 | 312.8 |
+| Sol | 9 / 9 | 63 / 63 | 127,153 | 18,944 | 12,440 | 371.9 |
+
+The 185 benchmark requests include 184 with usage and one 503 without
+usage. Metered totals were 399,845 input tokens (99,712 cached) and
+34,238 output tokens. A separate stateless Luna login check returned
+`OK` before dispatch. It added one provider request without a token
+report and created no benchmark session. These are measured counts,
+not a billing estimate. The largest session counts were 11 requests,
+3,455 reported output tokens and 74.42 seconds. Each study stayed
+within its nine assignments and 144 requests. No reported usage
+approached the 90,000 output token cap per model.
+
+For the complete triplets, Terra used 21 Build requests and 29 Review
+requests (3,057 and 5,468 output tokens). Sol used 21 and 24 (3,327
+and 6,009 output tokens). Review took more requests on both models
+without improving accuracy on these problems. Latency was uncontrolled.
+
+The frozen audit exited 1 as designed. Terra and Sol both failed the
+decision rule and Luna was incomplete. A separate recount checked
+receipt digests, observed source reads, all six citations, measurements
+and decisions for every graded answer, including the partial Luna study.
+It matched the official grades and reconciled every request with its
+admission and terminal records. The 27 scripted and 24 live assignments
+used 51 distinct sessions and projects. The CSV preserves the failed
+request in its session totals and distinguishes missing grades from
+incorrect answers. Proposal and answer hashes make the delivery test
+auditable against the retained local receipts.
+
+| Complete live report | SHA-256 |
+|---|---|
+| Terra | `5e8007649c36c397242d1b56371fa8b84ee76336905cd0bc9cf1fb08aa2cab00` |
+| Sol | `c422180da906b6555974aa327e03a3d08bf234eb14495d96d028d3429a2fd1f6` |
+
+**Next decision.** Test whether ALG can deliver the approved bytes
+unchanged and obtain valid independent calculations without increasing
+wrong approvals. Keep external grading and the exact-delivery rule.
+Use fresh cases with plausible competing formulas to look for a
+naturally wrong first measurement. Leave automatic promotion disabled.
 
 ## Historical errors reproduced offline
 
@@ -123,8 +228,10 @@ Those temporary journals and draft texts are unavailable to the recount.
 A missing or partial live study cannot pass. Exit status zero requires
 every model to pass separately. For a complete study, inspect the per-arm
 successes, supported deliveries, usage totals and individual comparisons
-against both baselines. The three study directories currently return
-`not-issued` with nine qualified and zero live assignments each.
+against both baselines. The live audit returned `incomplete` for
+Luna and `failed` for both Terra and Sol. It evaluates a live study only
+when a complete report exists. The partial Luna figures above come from
+the individual receipts.
 
 ## Archived live comparison on Terra and Sol
 

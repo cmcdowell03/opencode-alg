@@ -5,7 +5,7 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.42, see [replayed decisions and fresh qualification](evidence/decision-verification.md),
+For preview.42, see [live Linux results for Luna, Terra and Sol](evidence/decision-verification.md),
 [independent calculations](evidence/decision-calculation.md),
 [where independent review missed numerical errors](evidence/decision-adjudication.md),
 [request scope and evidence](evidence/decision-claims.md),
