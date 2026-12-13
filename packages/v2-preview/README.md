@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For preview.39, see [request scope and evidence](evidence/decision-claims.md),
+For preview.40, see [where independent review missed numerical errors](evidence/decision-adjudication.md),
+[request scope and evidence](evidence/decision-claims.md),
 [review coverage after compaction](evidence/decision-scope.md),
 [earlier review and transfer results](evidence/decision-milestones.md),
 [study design](benchmark/decision-milestones.md),
@@ -220,6 +221,14 @@ a numbered clause from the current request. ALG verifies that the clause
 exists and records scope coverage. The model still judges relevance,
 nested claims and completeness in prose. Invalid reviews can report a
 fixed `review_issue` of `json`, `verdict`, `quote` or `scope`.
+
+Preview.40 adds a `review_detail` for scope errors. If the owner uses
+the remaining attempt for the same draft and evidence, the checker gets
+a fixed instruction about the format error. It receives no previous
+vote or free text. A recorded refusal can identify the draft for offline
+diagnosis. It earns no review credit and grants no extra attempt.
+Support records the checker's judgment. The [Linux study](evidence/decision-adjudication.md)
+shows why consequential calculations still need independent verification.
 
 For a stronger check on a JSON object, optionally declare its top-level
 fields on the first line of the user message. Put the question below it.

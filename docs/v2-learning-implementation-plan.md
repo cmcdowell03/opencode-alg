@@ -42,11 +42,33 @@ Review failed two and stopped before answering the third. The owner lost a
 correct revision after a second objection. Another answer had the right
 conclusions but the checker approved an invalid field identifier.
 Preview.39 changes the final guidance and reports lost corrections.
-The local regression tests passed. Live benefit remains unmeasured.
+The local regression tests passed.
 
-**Next decision.** Can independent review preserve a correct revision when
-challenged again, correct a spontaneous error and enforce the user's exact
-output requirements? Hold transfer and efficiency experiments until then.
+**Update after preview.40.** In the [fresh preview.39 comparison](../packages/v2-preview/evidence/decision-adjudication.md),
+both ALG configurations recovered every required fact. Build and recovery
+alone passed two of four questions each. Review passed one and approved
+two wrong calculations. Preview.40 records why a review was refused and
+can diagnose the original draft without granting credit. Its live effect
+is unmeasured.
+
+**Next decision.** Can the checker detect a wrong calculation even when the
+owner reached the right conclusion? Hold transfer and efficiency experiments
+until independent review corrects errors and preserves correct answers.
+
+First test a reviewer that commits its own values, units and source references
+before seeing any proposal. Compare it with current review on identical drafts.
+Use a bounded typed calculator for supported operations only. Keep the task
+answer key out of both paths. Require a separate check of assumptions,
+applicable rule, evidence and user scope. Agreement between two wrong
+calculations must still fail the external grade. Treat missing inputs,
+unsupported operations or unresolved disagreement as unverified. Bind any
+support to the exact final draft and current evidence. A changed source
+invalidates prior calculations.
+
+Start offline with reciprocal controls for correct drafts, wrong intermediate
+values, percentage points, overlapping events, resource constraints and
+changes to proof or scope. Include nonnumeric tasks and two reviewers making
+the same error. Keep the following live criteria and count the extra work.
 
 1. Record which conclusions the user requested, excluded or left ambiguous.
    Separately track which conclusions the available evidence supports.
