@@ -26,7 +26,8 @@ function probe(id: string, draft: string, answer: string, policy: string, events
       if (input.phase === "decision-check") {
         const wrong = draft !== answer && submitted === 1
         return {text: JSON.stringify({outcome: wrong ? "challenges" : "supports",
-          issue: wrong ? "contradiction" : "none", source: 1, quote: policy})}
+          issue: wrong ? "contradiction" : "none", source: 1, quote: policy,
+          ...(!wrong && {scope: [["$", "requested", "Decide whether this case met the acceptance rule"]]})})}
       }
       if (input.phase !== "final" || !input.actions.includes("check_decision")) return
       return {tool: algTool, args: {action: "check_decision", proposal: submitted++ === 0 ? draft : answer}}

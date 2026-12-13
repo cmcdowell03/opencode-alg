@@ -22,7 +22,7 @@ import { screenJournal, evidenceScreenSchema, nativeScreenRelay, restoredEvidenc
 import { projectPreQueryReceipts } from "./pre-query-projection.ts"
 import { canonicalJson, sha256Json } from "../../../src/persistence.ts"
 import { DecisionRecovery, type DecisionAccess, currentRestriction } from "./decision-recovery.ts"
-import { decisionChecker } from "./decision-check.ts"
+import { decisionChecker, InvalidDecisionReview } from "./decision-check.ts"
 import { checkDecision, decisionGuidance, deliveredDecision, maxProposalBytes, proposalIssue, requestsDecision } from "./decision-completion.ts"
 import { runContainedPath, runDir } from "../../../src/store.ts"
 import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
@@ -1888,6 +1888,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             const reason = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message)
               ? error.message : "INVESTIGATION_OPERATION_REFUSED"
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: reason,
+              ...(error instanceof InvalidDecisionReview && {review_issue: error.reason}),
               ...(reason === "DECISION_PROPOSAL_INVALID" && parsed.data.action === "check_decision" &&
                 { proposal_issue: proposalIssue(parsed.data) }),
               ...(error instanceof PreQueryBlockedError ? { preQuery: error.preQuery } : {}) }) }

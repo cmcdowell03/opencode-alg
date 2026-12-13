@@ -11,7 +11,7 @@ import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
-import { decisionIssue } from "../src/decision-check.ts"
+import { decisionIssue, invalidReview } from "../src/decision-check.ts"
 import type { MethodProjection } from "../src/method-memory.ts"
 import { deliveredReminders } from "./method-transfer-script.ts"
 import { readReceipt } from "../src/journal.ts"
@@ -146,6 +146,13 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
     const review = accepted && action === "check_decision" ? result : undefined
     const reviewOutcome = review?.outcome
     const reason = review && decisionIssue.safeParse(review.issue)
+    const invalid = action === "check_decision" && errorCode === "DECISION_CHECK_INVALID" &&
+      result?.ok === false ? invalidReview.safeParse(result.review_issue) : undefined
+    const scope = reviewOutcome === "supports" && Array.isArray(review?.scope) &&
+      review.scope.length > 0 && review.scope.length <= 12 &&
+      review.scope.every(role => role === "requested" || role === "excluded") &&
+      typeof review.scopeSha256 === "string" && digestPattern.test(review.scopeSha256)
+      ? {roles: review.scope as ("requested" | "excluded")[], digest: review.scopeSha256} : undefined
     const proposalSha256 = review?.proposalSha256
     const attempt = review?.attempt, reviewDigest = review?.reviewDigest
     return {
@@ -161,6 +168,8 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         issue === "extra_fields") && {proposalIssue: issue}),
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
       ...(reason?.success && {reviewIssue: reason.data}),
+      ...(invalid?.success && {invalidReview: invalid.data}),
+      ...(scope && {scope}),
       ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&
         digestPattern.test(reviewDigest) && {attempt, reviewDigest}),
       ...(typeof proposalSha256 === "string" && digestPattern.test(proposalSha256) && typeof input?.proposal === "string" &&
@@ -359,14 +368,22 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
             }
             const custom = options.scripted?.respond?.({ ...input, phase: "decision-check", actions: [], investigationSchema: undefined })
             if (custom && "text" in custom) return custom
-            const sources = parseObject(packet)?.sources
+            const parsed = parseObject(packet)
+            const sources = parsed?.sources
             const content = Array.isArray(sources) ? asObject(sources[0])?.content : undefined
             const quote = typeof content === "string" ? content.slice(0, 128).trim() : ""
-            if (custom || quote.length < 8) {
+            const keys = parsed?.scopeFields
+            const ask = typeof parsed?.question === "string" ? parsed.question.slice(0, 128) : ""
+            if (custom || quote.length < 8 || !Array.isArray(keys) || !ask) {
               scriptedFailure = "SCRIPTED_DECISION_CHECK_RESPONSE_INVALID"
               throw new Error(scriptedFailure)
             }
-            return { text: JSON.stringify({ outcome: "supports", issue: "none", source: 1, quote }) }
+            // Transport exercise only. Never consult fixture answers to simulate a reviewer.
+            const draft = typeof parsed?.proposal === "string" ? parseObject(parsed.proposal) : undefined
+            const skip = "Use out-of-scope for questions not asked."
+            const scope = keys.map(key => draft?.[key] === "out-of-scope" && String(parsed?.question).includes(skip)
+              ? [key, "excluded", skip] : [key, "requested", ask])
+            return { text: JSON.stringify({ outcome: "supports", issue: "none", source: 1, quote, scope }) }
           }
           if (isProposal(input.messages)) {
             if (input.tools.length || input.summary || input.messages.some(m => m.role === "assistant" || m.role === "tool"))

@@ -135,3 +135,26 @@ of the scope comparison. Keep the first refusal, malformed action or bypass
 in the count even on eventual success. Report acceptance, verified delivery
 and external correctness separately. Never pool these two probes with the
 frozen comparison or interpret them as a generalization test.
+
+## Claims and evidence
+
+Freeze `--suite claims` at preview.37 with these [four tasks](claim-cases.json)
+and [independent derivations](claim-validation.md). Reuse the scope protocol,
+limits, rotation, manual cut and stop rules. One comparison per question,
+three fresh projects per comparison. No seeded draft, learned method,
+declared scope header or tool instruction. Only the tasks and sources
+reach the host. The cases are public development probes.
+
+The dispatch pair removes the last question while keeping a definitive
+negative record. The archive pair changes only a signed proof line while
+keeping the question and eligibility fixed. Check final answers against
+the independent key even if a checker supports them. These cases score
+the requested conclusions and citations. The intermediate reel count at
+the exact time boundary is not separately observable in that answer.
+
+Apply the scope criteria, including one spontaneous verified repair, zero
+false approvals and zero lost successes. Each supported response must
+account for all five fields with a matching scope disposition. Record the
+two controls separately, invalid checks and unmatched drafts included.
+Report refusals even when followed by valid support. A scripted approval
+exercises transport only. Never infer general superiority from two groups.

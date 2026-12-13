@@ -12,7 +12,7 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
-import { replication, scopePairs } from "./decision-replication.ts"
+import { claimPairs, replication, scopePairs } from "./decision-replication.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
@@ -64,10 +64,12 @@ export function reviewChain(receipt: Receipt) {
       generations[i]?.grade &&
       a.attempt === generations[i]?.attempt && a.proposalSha256 === generations[i]?.proposalSha256)
   const reviews = actions.map(a => a.reviewOutcome ?? a.error)
+  const reviewIssues = actions.map(a => a.invalidReview ?? a.reviewIssue ?? null)
+  const coverage = actions.map(a => a.scope?.roles ?? null)
   const wrongSupport = actions.some(a => a.reviewOutcome === "supports" &&
     generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
   const first = receipt.trace.availability.find(a => a.phase === "final")
-  return {linked, reviews, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
+  return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
     fullReminder: receipt.fullReminder, repeatReads: receipt.trace.reads?.repeated,
     cut: receipt.compaction.manualObserved === 1 && first?.summaryRequestId != null,
     visible: first?.evidence?.facts?.filter(f => f.visible).length,
@@ -80,10 +82,11 @@ async function main() {
     study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
   assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" ||
-    v.suite === "replicate" || v.suite === "scope" || v.suite === "admission") &&
+    v.suite === "replicate" || v.suite === "scope" || v.suite === "claims" || v.suite === "admission") &&
     (v.mode === "qualify" || v.mode === "live"))
   const replica = v.suite === "replicate" ? await replication() : undefined
-  const scope = v.suite === "scope" ? await scopePairs() : v.suite === "admission" ? admissionProbes() : undefined
+  const scope = v.suite === "scope" ? await scopePairs() : v.suite === "claims" ? await claimPairs() :
+    v.suite === "admission" ? admissionProbes() : undefined
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
@@ -155,7 +158,7 @@ async function main() {
         assert.ok(decision.passed)
         if (arm !== "build") assert.equal(summary.recovered, settings.trace.facts.length)
         if (arm === "review") assert.ok(offers.length && offers.every(r => r.investigationSchema?.requiresProposal) &&
-          summary.verified && summary.linked && !summary.wrongSupport)
+          summary.verified && summary.linked && !summary.wrongSupport && summary.coverage.at(-1))
       }
     } else if (v.suite === "review") for (const p of reviewProbes) {
       const root = join(scratch, "project-" + p.packet.id)

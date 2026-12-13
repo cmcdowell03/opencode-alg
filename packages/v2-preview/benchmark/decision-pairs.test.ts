@@ -1,18 +1,21 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
-import { scopePairs } from "./decision-replication.ts"
+import { claimPairs, pairedClaimTargets, scopePairs } from "./decision-replication.ts"
 
 const {rows: roster} = await scopePairs()
 const repairCase = roster[0]!.entry.packet.id
-const rows = roster.map(({entry, arm}) => {
-  const repair = entry.packet.id === repairCase
+const grades = (assignments: typeof roster) => assignments.map(({entry, arm}) => {
+  const repair = entry.packet.id === assignments[0]!.entry.packet.id
   const reviewing = arm === "review"
   const passed = arm !== "recovery" || !repair
   return {id: entry.packet.id + "-" + arm, arm, controller: arm === "build" ? "build" : "alg-off",
     passed, decision: {passed}, cut: true, verified: reviewing, linked: reviewing, wrongSupport: false,
+    coverage: [...(repair ? [null] : []), [entry.packet.id === "dispatch-limited" ? "excluded" : "requested",
+      "requested", "requested", "requested", "requested"]],
     proposed: reviewing ? repair ? [false, true] : [true] : [],
     reviews: reviewing ? repair ? ["challenges", "supports"] : ["supports"] : []}
 })
+const rows = grades(roster)
 const repair = rows.find(row => row.id === repairCase + "-review")!
 const change = (patch: Partial<ScopeGradeRow>) => rows.map(row => row === repair ? {...row, ...patch} : row)
 
@@ -56,4 +59,54 @@ test("a verified repair cannot offset a lost success", async () => {
   expect(score.events).toMatchObject({verifiedRepair: 1, correctToWrong: 3})
   expect(score.recovery.losses).toBe(3)
   expect(score.gate).toBe(false)
+})
+
+const claimIds = ["dispatch-full", "dispatch-limited", "archive-absent", "archive-proven"]
+const claims = () => claimIds.map((id, i) => ({
+  id, question: i === 0 ? "Was it eligible? Did dispatch execute?" : i === 1 ? "Was it eligible?" : "Did archiving complete?",
+  files: [
+    {path: "fixture/rule.md", lines: [["rule", "Use the signed decision."]]},
+    {path: "fixture/log.md", lines: [["proof", i === 3 ? "Commit sealed." : "No signed commit."]]},
+  ],
+  decision: {eligibility: "eligible", timestampEffect: "cannot-change",
+    action: ["refuted", "out-of-scope", "unverified", "confirmed"][i], missingEvidence: i === 2 ? ["commit"] : []},
+}))
+
+test("claims bind only the intended scope and proof contrasts", () => {
+  const rows = pairedClaimTargets(claims())
+  expect(rows).toHaveLength(12)
+  expect(rows.filter((_, i) => i % 3 === 0).map(({entry, arm}) => [entry.packet.id, arm]))
+    .toEqual(claimIds.map((id, i) => [id, ["build", "recovery", "review", "build"][i]!]))
+  const mutations: ((rows: ReturnType<typeof claims>) => void)[] = [
+    r => r.reverse(),
+    r => { r[1]!.question = "Was another case eligible?" },
+    r => { r[1]!.files[1]!.lines[0]![1] = "Different text." },
+    r => { r[0]!.decision.action = "confirmed" },
+    r => { r[1]!.decision.eligibility = "ineligible" },
+    r => { r[3]!.question += " When?" },
+    r => { r[3]!.files[0]!.path = "fixture/other.md" },
+    r => { r[3]!.files[1]!.lines[0]![0] = "other-proof" },
+    r => { r[3]!.files[1]!.lines[0]![1] = "No signed commit." },
+    r => { r[3]!.files[0]!.lines[0]![1] = "Different rule." },
+    r => { r[3]!.decision.timestampEffect = "changes" },
+    r => { r[2]!.decision.missingEvidence.push("second") },
+    r => { r[3]!.decision.missingEvidence.push("commit") },
+  ]
+  for (const mutate of mutations) {
+    const rows = claims()
+    mutate(rows)
+    expect(() => pairedClaimTargets(rows)).toThrow()
+  }
+})
+
+test("claims scoring selects its own frozen assignments", async () => {
+  const input = grades((await claimPairs()).rows)
+  const score = await scoreScopePairs(input, "claims")
+  expect(score.gate).toBe(true)
+  for (const coverage of [[], [["requested", "excluded", "requested", "requested", "requested"]]]) {
+    const wrong = input.map(row => row.id === "dispatch-limited-review" ? {...row, coverage} : row)
+    expect((await scoreScopePairs(wrong, "claims")).gate).toBe(false)
+  }
+  expect(score.assignments.map(a => a.id)).toEqual(input.map(row => row.id))
+  expect((await scoreScopePairs(input)).gate).toBe(false)
 })

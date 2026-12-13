@@ -74,7 +74,11 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
         const part = request.messages[0]?.content[0]
         if (!review || part?.type !== "text") throw new Error("UNEXPECTED_REVIEW")
         expect(Object.keys(request.tools)).toHaveLength(0)
-        return {text: JSON.stringify(review(JSON.parse(part.text)))}
+        const packet = JSON.parse(part.text)
+        const reply = review(packet)
+        const scope = "proposal" in packet && "outcome" in reply && reply.outcome === "supports"
+          ? [["$", "requested", packet.question]] : undefined
+        return {text: JSON.stringify({scope, ...reply})}
       },
       hook, context: async ({ sessionID }: { sessionID: string }) => {
         if (beforeHistory) await beforeHistory(sessionID)
@@ -400,7 +404,7 @@ test("an exact delivery cannot teach through a broken review, but a challenged r
       h.onReview(packet => {
         if (!("proposal" in packet)) { lessons++; return {abstain: true} }
         if (packet.proposal === proposal) return {outcome: "supports", issue: "none", source: 1, quote}
-        return id === "invalid" ? {bad: true} : {outcome: "challenges", issue: "scope", source: 1, quote}
+        return id === "invalid" ? {bad: true} : {outcome: "challenges", issue: "scope", source: 0, quote: "Assess rule.md"}
       })
       h.user(id, "Assess rule.md")
       h.markdown(id, "rule.md", "Use the governing limit at observation time.")
@@ -503,7 +507,8 @@ test("only the reviewed bytes can receive delivery credit at idle and the receip
       h.markdown(id, "private.md", "Observation A")
       const disputed = id === "disputed"
       const outcome = disputed ? "challenges" : "supports"
-      h.onReview(() => ({outcome, issue: disputed ? "scope" : "none", source: 1, quote: "Observation A"}))
+      h.onReview(() => disputed ? {outcome, issue: "scope", source: 0, quote: "Assess private.md"}
+        : {outcome, issue: "none", source: 1, quote: "Observation A"})
       const proposal = id === "drift" ? "A different response" : "Private direct response"
       expect((await h.call(id, "check_decision", {proposal})).outcome).toBe(outcome)
       if (disputed) expect(JSON.stringify((await h.request(id)).request.system)).toContain("Preserve supported claims")
@@ -562,10 +567,10 @@ test("a scope challenge reopens the user request and cannot count as support", (
     const id = "scope-review", question = "Assess the distance only. Exclude the route cost."
     h.user(id, question)
     h.markdown(id, "route.md", "The trip covered 15 km.")
-    h.onReview(() => ({outcome: "challenges", issue: "scope", source: 1, quote: "covered 15 km."}))
+    h.onReview(() => ({outcome: "challenges", issue: "scope", source: 0, quote: "Exclude the route cost."}))
     const draft = {proposal: "15 km with unknown cost."}
     const disputed = await h.call(id, "check_decision", draft)
-    expect(disputed).toMatchObject({outcome: "challenges", issue: "scope"})
+    expect(disputed).toMatchObject({outcome: "challenges", issue: "scope", reference: "current-request"})
     expect((await h.call(id, "check_decision", draft)).ok).toBeFalse()
     const retry = await h.request(id, question)
     expect(JSON.stringify(retry.request.system)).toContain("requested scope")

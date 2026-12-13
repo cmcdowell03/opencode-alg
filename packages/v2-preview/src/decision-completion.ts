@@ -18,8 +18,12 @@ const failure = claim.extend({ failed: z.literal(true) })
 const review = claim.extend({
   outcome: z.enum(["supports", "challenges", "missing"]),
   issue: decisionIssue,
-  source: z.number().int().min(1).max(6), quoteSha256: hash,
-})
+  source: z.number().int().min(0).max(6), quoteSha256: hash,
+  scope: z.array(z.enum(["requested", "excluded"])).min(1).max(12).optional(),
+  scopeSha256: hash.optional(),
+}).refine(r => (r.issue === "scope") === (r.source === 0) && (r.outcome === "supports"
+  ? r.issue === "none" && !!r.scope && !!r.scopeSha256
+  : !r.scope && !r.scopeSha256 && r.issue !== "none" && (r.outcome === "missing") === (r.issue === "missing")))
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 export const maxProposalBytes = 6144
 
@@ -172,6 +176,7 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
   const direction = [
     "Follow the current user's request. If asked only to inspect, wait, or acknowledge, do exactly that and skip review.",
     "For a decision, answer every part in the requested format using inspected evidence. Prior waiting instructions have expired.",
+    "Map each conclusion to a specific question. A required field alone does not ask for a judgment. Use the prescribed placeholder for unasked items. Permission, qualification and actual events are separate conclusions.",
     "Use only the steps of a saved method that fit the current question. Distinguish excluded questions from missing evidence. No ledger, status or method feedback is required. Read again only for a concrete gap or freshness need.",
     repeats ? "Repeated calls returned unchanged information. Stop repeating those calls." : "",
     nextStep(),
@@ -230,8 +235,10 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   const terminal = path(access, packet.turn, slot + "-review")
   let result: z.infer<typeof review>
   try {
-    const { outcome, issue, source, quote } = await checker.check(input)
-    result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote)})
+    const { outcome, issue, source, quote, scope } = await checker.check(input)
+    result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote),
+      ...(scope && {scope: [...scope].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, role]) => role),
+        scopeSha256: sha256Json(scope)})})
     await recheck()
   } catch (error) {
     await publishReceipt(terminal, { ...key, failed: true })
@@ -241,7 +248,9 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
     throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
   const { outcome, issue, source } = result
   return {
-    outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result), reference: packet.sources[source - 1]!.reference,
+    outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result),
+    reference: source === 0 ? "current-request" : packet.sources[source - 1]!.reference,
+    ...(result.scope && {scope: result.scope, scopeSha256: result.scopeSha256}),
     next: outcome === "supports" ? "Return the exact proposal now." :
       slot === 1 ? "Test the objection. Recheck only a warranted revision. Never resubmit unchanged text or claim verification without support." :
         "Report the unresolved limitation. No review remains.",

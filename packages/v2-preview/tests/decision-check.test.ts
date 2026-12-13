@@ -3,7 +3,9 @@ import type { Plugin } from "@opencode/plugin"
 import { decisionChecker, decisionHeader } from "../src/decision-check.ts"
 
 const evidence = "Revision B requires independent confirmation."
-const supported = { outcome: "supports", issue: "none", source: 2, quote: "requires independent confirmation" } as const
+const sourceQuote = {source: 2, quote: "requires independent confirmation"}
+const supported = { outcome: "supports" as const, issue: "none" as const, ...sourceQuote,
+  scope: [["$", "requested", "does this require confirmation?"]] as [string, "requested", string][] }
 const valid = JSON.stringify(supported)
 const input = {
   sessionID: "owner",
@@ -79,7 +81,7 @@ test("reviews the exact response in a fresh tool-free packet between authorizati
   expect(decisionHeader).toBe("ALG independent decision check v1")
   expect(request.options.maxTokens).toBeGreaterThan(0)
   expect(request.messages).toEqual([{ role: "user", content: [{ type: "text", text: JSON.stringify({
-    question: input.question, proposal, sources: input.sources,
+    question: input.question, scopeFields: ["$"], proposal, sources: input.sources,
   }) }] }])
   await Promise.all([checker.dispose(), checker.dispose()])
   expect(disposals()).toBe(1)
@@ -90,9 +92,9 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
   let reply = valid
   const { checker } = await fixture(async (request, hook) => { hook(request); return reply })
   for (const result of [
-    { ...supported, outcome: "challenges", issue: "method" },
-    { ...supported, outcome: "challenges", issue: "scope" },
-    { ...supported, outcome: "missing", issue: "missing" },
+    { ...sourceQuote, outcome: "challenges", issue: "method" },
+    { outcome: "challenges", issue: "scope", source: 0, quote: "does this require confirmation?" },
+    { ...sourceQuote, outcome: "missing", issue: "missing" },
   ] as const) {
     reply = JSON.stringify(result)
     expect(await checker.check(input)).toEqual(result)
@@ -108,6 +110,9 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
     JSON.stringify({ ...supported, quote: "confirm" }),
     JSON.stringify({ ...supported, issue: "contradiction" }),
     JSON.stringify({ ...supported, issue: "scope" }),
+    JSON.stringify({ ...sourceQuote, outcome: "challenges", issue: "scope" }),
+    JSON.stringify({ ...supported, scope: undefined }),
+    JSON.stringify({ ...supported, scope: [["$", "requested", sourceQuote.quote]] }),
     JSON.stringify({ ...supported, outcome: "missing", issue: "unsupported" }),
     JSON.stringify({ ...supported, outcome: "challenges" }),
     " ".repeat(4097) + valid,
@@ -115,6 +120,46 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
     reply = invalid
     await expect(checker.check(input)).rejects.toThrow("DECISION_CHECK_INVALID")
   }
+  await checker.dispose()
+})
+
+test("question anchors govern coverage, records govern truth, invalid answers never inherit support", async () => {
+  const ask = "Was the job authorized?"
+  const omit = "Use omitted for anything else."
+  const declared = (extra: unknown) => "ALG-Scope " + JSON.stringify({eligible: ask, ran: extra}) + "\n" + ask + " " + omit
+  const question = declared({excluded: "omitted"})
+  const scope: [string, "requested" | "excluded", string][] = [["eligible", "requested", ask], ["ran", "excluded", omit]]
+  const response = { ...supported, scope }
+  const proposal = '{"eligible":true,"ran":"omitted"}'
+  let reply = JSON.stringify(response)
+  const {checker, requests} = await fixture(async (request, hook) => { hook(request); return reply })
+  const check = (text = proposal, prompt = question) => checker.check({...input, question: prompt, proposal: text})
+  expect((await check()).scope).toEqual(scope)
+  expect((await check(proposal, ask + " " + omit)).scope).toEqual(scope)
+  for (const bad of [
+    '{"eligible":true,"ran":"refuted"}',
+    '{"eligible":true}',
+    '{"eligible":true,"ran":"omitted","extra":{"departure":true}}',
+    '{"eligible":true,"ran":"omitted","extra":[false]}',
+    'Yes and it ran.',
+  ]) await expect(check(bad)).rejects.toMatchObject({reason: "scope"})
+  await expect(check(proposal, declared(null))).rejects.toMatchObject({reason: "scope"})
+  for (const bad of [
+    [scope[0]], [scope[0], scope[0]], [scope[0], ["ran", "requested", ask]],
+    [["eligible", "requested", sourceQuote.quote], scope[1]],
+    [["eligible", "requested", omit], scope[1]],
+  ]) {
+    reply = JSON.stringify({ ...supported, scope: bad })
+    await expect(check()).rejects.toMatchObject({reason: "scope"})
+  }
+  reply = JSON.stringify({outcome: "challenges", issue: "scope", source: 0, quote: ask})
+  expect((await check('{"eligible":true,"ran":"refuted"}')).outcome).toBe("challenges")
+  reply = JSON.stringify({...response, quote: ask})
+  await expect(check()).rejects.toMatchObject({reason: "quote"})
+  const attempts = requests.length
+  for (const invalid of ['{"eligible":true,"eligible":false}', JSON.stringify(Array.from({length: 13}, (_, i) => i)
+    .reduce((v, i) => ({...v, [i]: true}), {}))]) await expect(check(invalid)).rejects.toThrow("DECISION_CHECK_INVALID")
+  expect(requests).toHaveLength(attempts)
   await checker.dispose()
 })
 
