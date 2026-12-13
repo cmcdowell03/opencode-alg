@@ -89,3 +89,36 @@ first two tasks, no losses, no missing pairs, both controls correct, no
 unrelated reminder and no false verification for a positive learning
 signal. Compare Build separately. No promotion or general superiority
 claim follows from four problems.
+
+## Scope and decision preservation
+
+Run `--suite scope` once with preview.34. Use two independent industrial
+problems with identical records within each pair. Ask for execution on
+one version and exclude it on the other. Reverse that order on the second
+problem. Freeze the answer keys as well as prompts. Rotate Build, recovery
+and review across the four questions. The 12 assignments are four matched
+comparisons from **two** independent problems. No sample-size claim follows.
+
+Use a fresh project, host and session for every assignment. Disable method
+retrieval and learning. Keep the denied skill stub hidden for all arms.
+Use the same manual cut, source tools, response format, limits and stop
+rules as above. Build has no ALG. Both ALG arms enable graph recovery.
+Only review enables decision completion. That option changes owner
+guidance and tool availability as well as offering the isolated check.
+Compare the complete path against recovery alone. Separately compare the
+first reviewed proposal with the delivered answer in the same session.
+Record actual restored fact counts for each arm.
+
+Require all scripted cases to pass, both ALG arms to restore all required
+facts and review to have a required proposal on the wire and exact verified
+delivery. Withhold all live assignments otherwise. Report all refusals,
+invalid or missing verdicts, unsupported approvals, unanswered challenges,
+unchanged disputed answers and correct-to-wrong reversals. If no draft
+exists, report that grade as unavailable. A verified repair requires
+an externally incorrect first proposal, a linked challenge, a passing
+revision, support and byte-matched delivery. For a positive result require
+at least one such repair, no loss of a correct first proposal or comparator
+success, no wrong support, no unresolved review and no missing assignments.
+Report strict paired gains, losses and ties against each comparator and
+separate scope errors from incorrect eligibility or computation. Keep
+promotion and context reduction off.

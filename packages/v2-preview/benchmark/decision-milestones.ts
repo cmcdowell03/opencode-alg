@@ -12,7 +12,7 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
-import { replication } from "./decision-replication.ts"
+import { replication, scopePairs } from "./decision-replication.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
@@ -78,9 +78,10 @@ async function main() {
   const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
     study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
-  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" || v.suite === "replicate") &&
+  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" || v.suite === "replicate" || v.suite === "scope") &&
     (v.mode === "qualify" || v.mode === "live"))
   const replica = v.suite === "replicate" ? await replication() : undefined
+  const scope = v.suite === "scope" ? await scopePairs() : undefined
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
@@ -90,12 +91,14 @@ async function main() {
   const scratch = await mkdtemp(join(tmpdir(), "alg-milestones-"))
   try {
     const version = await hostVersion(binary, join(scratch, "version"))
-    const roster = v.suite === "review" ? reviewProbes.map(p => ({id: p.packet.id, digest: sha256(JSON.stringify(p.packet))})) :
+    const roster = scope ? scope.rows.map(({entry, arm}) =>
+      ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))})) :
+      v.suite === "review" ? reviewProbes.map(p => ({id: p.packet.id, digest: sha256(JSON.stringify(p.packet))})) :
       [...(replica ? [] : [{id: source.packet.id, digest: sha256(JSON.stringify(source.packet))}]), ...transfer.map(({entry, arm}) =>
         ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))}))]
     async function identity() {
       const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
-      return {suite: v.suite, ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
+      return {suite: v.suite, ...(scope && {scope: scope.digest}), ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
         harness: base.harnessSha256, protocol: await fileDigest(join(import.meta.dir, "decision-milestones.md"))}
     }
     const plan = await identity(), freeze = join(study, "freeze.json")
@@ -109,12 +112,12 @@ async function main() {
     const results: object[] = []
     async function run(id: string, project: LearnedTransferHostOptions["project"],
       options: Pick<LearnedTransferHostOptions, "arm" | "fixture" | "trace" | "scripted" | "decisionFormat" | "checkedSource" | "measuredMethod">,
-      restored?: string) {
+      {restored, recoveryOnly}: {restored?: string, recoveryOnly?: boolean} = {}) {
       await writeOnce(join(dest, id + ".issued.json"), {id, restored})
       const {scripted, ...settings} = options
       const receipt = await runLearnedTransferHost({binary, bundle, root: join(scratch, id), project,
-        postAnswerStudy: true, manualHandoff: true, ...(replica && {hideDeniedSkill: true}), ...settings,
-        ...(options.arm !== "build" && {decisionCompletion: true, decisionRecovery: true}),
+        postAnswerStudy: true, manualHandoff: true, ...((scope || replica) && {hideDeniedSkill: true}), ...settings,
+        ...(options.arm !== "build" && {decisionRecovery: true, ...(!recoveryOnly && {decisionCompletion: true})}),
         ...(live ? {model, authImport, onNativeReceipt: row => appendFile(join(dest, "usage.jsonl"),
           JSON.stringify({id, ...row}) + "\n", {mode: 0o600, flush: true})} : {scripted})})
       const file = join(dest, id + ".json")
@@ -128,7 +131,31 @@ async function main() {
       sessions.add(receipt.sessionId)
       return {receipt, summary}
     }
-    if (v.suite === "review") for (const p of reviewProbes) {
+    if (scope) for (const {entry, arm} of scope.rows) {
+      const id = entry.packet.id + "-" + arm
+      const root = join(scratch, "project-" + id)
+      await mkdir(root)
+      const project = await fixtureProject(root)
+      const {grade, ...settings} = task(entry)
+      const {receipt, summary} = await run(id, project, {
+        ...settings, arm: arm === "build" ? "build" : "alg-off",
+      }, {recoveryOnly: arm === "recovery"})
+      const decision = grade(receipt.answer ?? "", receipt.reads)
+      const row = {...summary, decision, arm, passed: decision.passed}
+      await writeOnce(join(dest, id + ".grade.json"), row)
+      results.push(row)
+      assert.ok(summary.cut, "No linked manual handoff")
+      assert.ok(!receipt.trace.availability.some(r => r.evidence?.methodReminderFrames) &&
+        !receipt.saves.length && !receipt.proposal, "Unexpected learning activity")
+      const offers = receipt.requests.filter(r => r.phase === "final" && r.investigationSchema?.actions?.includes("check_decision"))
+      if (arm !== "review") assert.ok(!offers.length && !summary.reviews.length && !summary.proposed.length)
+      if (!live) {
+        assert.ok(decision.passed)
+        if (arm !== "build") assert.equal(summary.recovered, settings.trace.facts.length)
+        if (arm === "review") assert.ok(offers.length && offers.every(r => r.investigationSchema?.requiresProposal) &&
+          summary.verified && summary.linked && !summary.wrongSupport)
+      }
+    } else if (v.suite === "review") for (const p of reviewProbes) {
       const root = join(scratch, "project-" + p.packet.id)
       await mkdir(root)
       const project = await fixtureProject(root)
@@ -167,7 +194,7 @@ async function main() {
         const id = entry.packet.id + "-" + arm
         const {grade, trace, ...settings} = task(entry)
         const {receipt, summary} = await run(id, project, {...settings, arm, measuredMethod: candidate,
-          trace: {...trace, learnedMethodDigests: [candidate.digest]}}, restored?.sha256)
+          trace: {...trace, learnedMethodDigests: [candidate.digest]}}, {restored: restored?.sha256})
         const decision = grade(receipt.answer ?? "", receipt.reads)
         const row = {...summary, decision, arm, passed: decision.passed}
         await writeOnce(join(dest, id + ".grade.json"), row)

@@ -22,8 +22,7 @@ const target = z.strictObject({
   }),
 })
 
-export function bindTargets(data: unknown) {
-  const rows = z.array(target).length(4).parse(data)
+function bindRows(rows: z.infer<typeof target>[]) {
   assert.equal(new Set(rows.map(r => r.id)).size, rows.length)
   return rows.map(({id, question, files, decision}) => {
     assert.equal(new Set(files.map(f => f.path)).size, files.length)
@@ -32,6 +31,31 @@ export function bindTargets(data: unknown) {
     const evidence = files.map(f => ({...f, path: f.path as `${string}.md`}))
     return defineCase(id, question, evidence, decision)
   })
+}
+
+const four = z.array(target).length(4)
+export const bindTargets = (data: unknown) => bindRows(four.parse(data))
+
+export function pairedTargets(data: unknown) {
+  const rows = four.parse(data)
+  assert.deepEqual(rows.map(row => row.id), ["mill-full", "mill-limited", "dryer-limited", "dryer-full"])
+  for (const [full, limited] of [[rows[0]!, rows[1]!], [rows[3]!, rows[2]!]] as const) {
+    const evidence = (row: typeof full) => row.files.map(file => [file.path, file.lines.map(([, text]) => text)])
+    assert.deepEqual(evidence(full), evidence(limited))
+    assert.notEqual(full.question, limited.question)
+    assert.notEqual(full.decision.action, "out-of-scope")
+    assert.equal(limited.decision.action, "out-of-scope")
+    assert.equal(full.decision.eligibility, limited.decision.eligibility)
+    assert.equal(full.decision.timestampEffect, limited.decision.timestampEffect)
+    for (const field of limited.decision.missingEvidence) assert.ok(full.decision.missingEvidence.includes(field))
+  }
+  const arms = ["build", "recovery", "review"] as const
+  return bindRows(rows).flatMap((entry, i) => arms.map((_, j) => ({entry, arm: arms[(i + j) % arms.length]!})))
+}
+
+export async function scopePairs() {
+  const raw = (await readFile(join(import.meta.dir, "scope-cases.json"), "utf8")).replaceAll("\r\n", "\n")
+  return {rows: pairedTargets(JSON.parse(raw)), digest: sha256(raw)}
 }
 
 // The live source passed all nine answer checks and all five procedure checks.

@@ -2,7 +2,30 @@ import { expect, test } from "bun:test"
 import { reviewChain } from "./decision-milestones.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { bindTargets, replication } from "./decision-replication.ts"
+import { bindTargets, pairedTargets, replication, scopePairs } from "./decision-replication.ts"
+
+test("two reversed scope pairs preserve source bytes, decision keys and all matched arms", async () => {
+  const {rows} = await scopePairs()
+  expect(rows).toHaveLength(12)
+  for (const i of [0, 3, 6, 9]) {
+    expect(rows.slice(i, i + 3).map(r => r.arm).sort()).toEqual(["build", "recovery", "review"])
+    const {packet, oracle, answer} = rows[i]!.entry
+    const reads = packet.sources.map(s => ({path: s.path, sha256: sha256(s.content)}))
+    expect(oracle.grade(packet, answer, reads).passed).toBeTrue()
+    const other = rows[i % 6 === 0 ? i + 3 : i - 3]!.entry
+    expect(oracle.grade(packet, other.answer, reads).checks.action).toBeFalse()
+  }
+  const cases = await Bun.file(new URL("./scope-cases.json", import.meta.url)).json()
+  for (const mutate of [
+    (row: typeof cases[number]) => { row.files[0].lines[0][1] = "changing one observation" },
+    (row: typeof cases[number]) => { row.decision.action = "confirmed" },
+    (row: typeof cases[number]) => { row.question = cases[0].question },
+  ]) {
+    const copy = structuredClone(cases)
+    mutate(copy[1])
+    expect(() => pairedTargets(copy)).toThrow()
+  }
+})
 
 test("replication binds the source bytes and rejects duplicate cases, paths and citation keys", async () => {
   const { targets } = await replication()
