@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
+import { parseEvidenceObject } from "./child-audit.ts"
 import { checkPacket, decisionIssue, type decisionChecker } from "./decision-check.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
@@ -64,23 +65,62 @@ function repeated(packet: Decision) {
 
 // A terminal support receipt is specific to the proposed bytes. It never
 // turns a different owner response or a later observation into a checked fact.
+async function decisionSlot(access: DecisionAccess, turn: string, slot: 1 | 2) {
+  const entry = await readReceipt(path(access, turn, slot + "-claim"), claim)
+  if (!entry) return
+  const terminal = await readReceipt(path(access, turn, slot + "-review"), z.union([review, failure]))
+  if (entry.turn !== turn || entry.attempt !== sha256Json([turn, entry.evidence, entry.proposalSha256, slot]) ||
+      (terminal && (entry.turn !== terminal.turn || entry.attempt !== terminal.attempt ||
+      entry.evidence !== terminal.evidence || entry.proposalSha256 !== terminal.proposalSha256)))
+    throw new Error("DECISION_RECEIPT_MISMATCH")
+  return {slot, entry, result: terminal && "outcome" in terminal ? terminal : undefined, pending: !terminal}
+}
+
 export async function decisionState(access: DecisionAccess, packet: Decision) {
-  for (const slot of [2, 1]) {
-    const entry = await readReceipt(path(access, packet.turn, slot + "-claim"), claim)
-    if (!entry) continue
-    const terminal = await readReceipt(path(access, packet.turn, slot + "-review"), z.union([review, failure]))
-    if (entry.turn !== packet.turn || (terminal && (entry.turn !== terminal.turn || entry.attempt !== terminal.attempt ||
-        entry.evidence !== terminal.evidence || entry.proposalSha256 !== terminal.proposalSha256)))
-      throw new Error("DECISION_RECEIPT_MISMATCH")
-    const current = entry.evidence === packet.evidence
-    return {slot, entry, current, result: current && terminal && "outcome" in terminal ? terminal : undefined,
-      pending: !terminal}
+  const latest = await decisionSlot(access, packet.turn, 2) ?? await decisionSlot(access, packet.turn, 1)
+  if (!latest) return
+  const current = latest.entry.evidence === packet.evidence
+  return {...latest, current, result: current ? latest.result : undefined}
+}
+
+// A supported delivery and a reliable source for a new lesson are separate
+// decisions. Require the entire review sequence in the native decision turn.
+async function learnableReview(access: DecisionAccess, packet: Decision,
+  last: NonNullable<Awaited<ReturnType<typeof decisionState>>>) {
+  if (packet.inherited || last.result?.outcome !== "supports") return false
+  const expected = [last.result]
+  if (last.slot === 2) {
+    // The challenge can precede a fresh observation. Only the final support
+    // authorizes the current evidence, checked again by the lesson store.
+    const first = await decisionSlot(access, packet.turn, 1)
+    if (first?.result?.outcome !== "challenges" || first.entry.proposalSha256 === last.entry.proposalSha256) return false
+    expected.unshift(first.result)
   }
+  for (const row of packet.history) {
+    if (row.type !== "assistant") continue
+    for (const part of row.content) {
+      if (part.type !== "tool" || part.name !== TOOL) continue
+      const {state} = part
+      if (part.executed || state.status !== "completed" || state.metadata?.truncated) return false
+      const [text] = state.content
+      if (state.content.length !== 1 || text?.type !== "text") return false
+      const receipt = parseEvidenceObject(text.text)
+      if (receipt.ok !== true) return false
+      if (state.input.action !== "check_decision") continue
+      const verdict = expected.shift()
+      if (!verdict || typeof state.input.proposal !== "string" ||
+          digest(state.input.proposal) !== verdict.proposalSha256 || receipt.proposalSha256 !== verdict.proposalSha256 ||
+          receipt.attempt !== verdict.attempt || receipt.reviewDigest !== sha256Json(verdict) ||
+          receipt.outcome !== verdict.outcome || receipt.issue !== verdict.issue) return false
+    }
+  }
+  return expected.length === 0
 }
 
 // A model may answer without calling the tool or change the proposed answer
 // after support. Only a completed owner answer can close this observation.
-export async function deliveredDecision(recovery: DecisionRecovery, agent: string, access: DecisionAccess) {
+export async function deliveredDecision(recovery: DecisionRecovery, agent: string, access: DecisionAccess,
+  purpose: "delivery" | "learning" = "delivery") {
   const rows = await access.history()
   const last = rows.at(-1)?.type === "idle" ? rows.length - 2 : rows.length - 1
   const final = rows[last]
@@ -104,7 +144,9 @@ export async function deliveredDecision(recovery: DecisionRecovery, agent: strin
   const file = path(access, packet.turn, "delivery")
   if (!await publishReceipt(file, record) && sha256Json(await readReceipt(file, z.unknown())) !== sha256Json(record))
     throw new Error("DECISION_DELIVERY_CONFLICT")
-  if (matched) return {packet, answer, answerId: final.id, record}
+  if (!matched || (purpose === "learning" && !await learnableReview(access, packet, state))) return
+  await history()
+  return {packet, answer, answerId: final.id, record}
 }
 
 export async function decisionGuidance(access: DecisionAccess, packet: Decision) {

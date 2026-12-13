@@ -1744,7 +1744,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           }
           await authorize()
           const checked = verifier && resume ? () => deliveredDecision(resume, config.ownerAgent,
-            decisionAccess(owner, view, () => !disposed)) : undefined
+            decisionAccess(owner, view, () => !disposed), "learning") : undefined
           void learner.learn(owner, authorize, checked).catch(() => {})
         }
       } catch { /* The next idle or compaction can reconcile the same committed evidence. */ }

@@ -154,7 +154,7 @@ export class DecisionRecovery {
       !evidence.sources.some(source => current.reads.includes(source.callId) && !selected.some(s => s.source === source))
     const turn = sha256Json([access.scope, current.prompt, current.text])
     return {
-      turn, question: current.text, sources, complete,
+      turn, question: current.text, sources, complete, inherited,
       receipts: snapshot.evidence.map(row => row.source),
       evidence: sha256Json(snapshot.evidence.map(({source}) => [source.tool, source.reference, source.sha256])),
       frame: cut ? frame() : undefined,

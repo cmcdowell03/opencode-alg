@@ -390,6 +390,42 @@ test("combined learning requires a supported delivery across the cut and restore
     expect(request.reminders.join("")).not.toContain("Private direct response")
   }), ioTimeoutMs)
 
+test("an exact delivery cannot teach through a broken review, but a challenged revision can", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, {...completionOptions, experienceCapture: true, postAnswerLearning: true})
+    let lessons = 0
+    const proposal = "Private direct response"
+    const quote = "governing limit"
+    for (const id of ["invalid", "refused", "unlinked", "refreshed", "corrected"]) {
+      h.onReview(packet => {
+        if (!("proposal" in packet)) { lessons++; return {abstain: true} }
+        if (packet.proposal === proposal) return {outcome: "supports", issue: "none", source: 1, quote}
+        return id === "invalid" ? {bad: true} : {outcome: "challenges", issue: "scope", source: 1, quote}
+      })
+      h.user(id, "Assess rule.md")
+      h.markdown(id, "rule.md", "Use the governing limit at observation time.")
+      if (id === "refused") expect((await h.call(id, "unknown")).ok).toBeFalse()
+      else {
+        const first = await h.call(id, "check_decision", {proposal: "First draft"})
+        if (id === "invalid") expect(first.error).toBe("DECISION_CHECK_INVALID")
+        else expect(first.outcome).toBe("challenges")
+      }
+      if (id === "refreshed") h.markdown(id, "update.md", "Additional governing limit evidence.")
+      expect((await h.call(id, "check_decision", {proposal})).outcome).toBe("supports")
+      if (id === "unlinked") h.replace(id, h.history(id).filter((_, i) => i !== 2))
+      h.answer(id)
+      await h.idle(id)
+    }
+    const result = (id: string) => readReceipt(lessonPaths(directory, project, id).result, lessonResult)
+    for (const id of ["refreshed", "corrected"]) {
+      for (let i = 0; i < 200 && !await result(id); i++) await Bun.sleep(20)
+      expect((await result(id))?.status).toBe("abstained")
+    }
+    expect(lessons).toBe(2)
+    for (const id of ["invalid", "refused", "unlinked"])
+      expect(await Bun.file(lessonPaths(directory, project, id).claim).exists()).toBeFalse()
+  }), ioTimeoutMs)
+
 test("checked advice preserves the full exception and ignores schema vocabulary and exclusions", () =>
   isolated(async (directory, attach) => {
     const memory = new MethodMemory({directory, project, enabled: true})

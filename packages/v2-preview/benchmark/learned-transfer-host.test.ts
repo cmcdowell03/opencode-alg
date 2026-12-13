@@ -2,12 +2,12 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { hostVersion, type transcript } from "../acceptance/host.ts"
+import { hostVersion, toolCalls, type transcript } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 import { learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { learnedTransferFacts } from "./learned-transfer-grade.ts"
-import { learnedTransferActions, learnedTransferHistoryPath, learnedTransferNativeLimits, learnedTransferRequestMetrics,
-  runLearnedTransferHost } from "./learned-transfer-host.ts"
+import { learnedTransferActions, learnedTransferGeneration, learnedTransferHistoryPath, learnedTransferNativeLimits,
+  learnedTransferRequestMetrics, runLearnedTransferHost } from "./learned-transfer-host.ts"
 import { scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { methodCandidate } from "./method-transfer-script.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
@@ -63,6 +63,62 @@ test("decision action receipts only disclose acknowledged outcomes and matching 
     ["check_decision", undefined, proposalSha256],
     ["check_decision", undefined, undefined],
   ])
+})
+
+const generationPacket = { attempt: "a".repeat(64), proposal: '{ "missingEvidence": ["café"] }\n' }
+const generationDigest = sha256(generationPacket.proposal)
+const generationResult = { ok: true, runtimeSha256: bundleSha256, attempt: generationPacket.attempt,
+  proposalSha256: generationDigest, reviewDigest: "d".repeat(64), outcome: "supports" }
+
+function generationRows(result: object = generationResult) {
+  const read = (id: string) => ({ type: "tool", name: "sources_discovery_read", id,
+    state: { status: "completed", input: { path: id + ".md" }, content: [] } })
+  return [{ type: "assistant", content: [read("early"), {
+    type: "tool", name: "alg_investigation", id: "check", state: { status: "completed",
+      input: { action: "check_decision", proposal: generationPacket.proposal },
+      content: [{ type: "text", text: JSON.stringify(result) }] },
+  }, read("late")] }] as unknown as Awaited<ReturnType<typeof transcript>>
+}
+
+test("a bound decision generation is graded with strictly earlier reads", () => {
+  const rows = generationRows()
+  const reads = ["early", "late"].map(callId => ({
+    callId, path: callId + ".md", receipt: callId, sha256: methodDigest, role: "root" as const, messageId: "message",
+  }))
+  const generation = learnedTransferGeneration(7, generationPacket, learnedTransferActions(rows, bundleSha256),
+    toolCalls(rows), reads, (proposal, observed) => {
+      expect(proposal).toBe(generationPacket.proposal)
+      expect(observed).toEqual(reads.slice(0, 1))
+      return { passed: true }
+    })
+  expect(generation).toEqual({
+    request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest, grade: { passed: true },
+  })
+})
+
+test("unbound decision generations retain their receipt without invoking the grader", () => {
+  const rows = generationRows()
+  const calls = toolCalls(rows)
+  const [action] = learnedTransferActions(rows, bundleSha256)
+  const failedRows = generationRows({ ok: false, error: "DECISION_CHECK_INVALID" })
+  const cases = [
+    { label: "unacknowledged failure", actions: learnedTransferActions(failedRows, bundleSha256), calls: toolCalls(failedRows) },
+    { label: "rejected action", actions: [{ ...action!, accepted: false }], calls },
+    { label: "wrong attempt", actions: [{ ...action!, attempt: "e".repeat(64) }], calls },
+    { label: "wrong proposal hash", actions: [{ ...action!, proposalSha256: methodDigest }], calls },
+    { label: "ambiguous action", actions: [action!, { ...action!, callId: "other" }], calls },
+    { label: "missing boundary", actions: [action!], calls: calls.filter(call => call.id !== "check") },
+    { label: "ambiguous boundary", actions: [action!], calls: [...calls, { ...calls[0]!, id: "check" }] },
+    { label: "ambiguous read", actions: [action!], calls: [...calls, calls[0]!] },
+  ]
+  for (const fixture of cases) {
+    const generation = learnedTransferGeneration(7, generationPacket, fixture.actions, fixture.calls, [], () => {
+      throw new Error("Graded " + fixture.label)
+    })
+    expect(generation, fixture.label).toEqual({
+      request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest,
+    })
+  }
 })
 
 const checkInstructions = "ALG independent decision check v1\nReturn a JSON review."

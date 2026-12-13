@@ -212,6 +212,33 @@ function scriptedCheckpoint(index: number) {
   ].join("\n")
 }
 
+export function learnedTransferGeneration(
+  request: number, packet: { attempt: string; proposal: string },
+  actions: ReturnType<typeof learnedTransferActions>, calls: ReturnType<typeof toolCalls>,
+  reads: ReturnType<typeof observedReads>, gradeDecision: LearnedTransferTraceInput["gradeDecision"],
+): {
+  request: number
+  attempt: string
+  proposalSha256: string
+  grade?: NonNullable<ReturnType<NonNullable<LearnedTransferTraceInput["gradeDecision"]>>>
+} {
+  const proposalSha256 = createHash("sha256").update(packet.proposal).digest("hex")
+  const generation = { request, attempt: packet.attempt, proposalSha256 }
+  const matches = actions.filter(action => action.action === "check_decision" && action.acknowledged && action.accepted &&
+    action.attempt === packet.attempt && action.proposalSha256 === proposalSha256)
+  const [action] = matches
+  if (matches.length !== 1 || !action) return generation
+
+  // An ID shared by an early and a late read also makes the boundary ambiguous.
+  const end = calls.findIndex(call => call.id === action.callId)
+  if (end < 0 || new Set(calls.map(c => c.id)).size !== calls.length) return generation
+
+  // A later refresh must not repair the evidence grade of an earlier draft.
+  const seen = new Set(calls.slice(0, end).map(call => call.id))
+  const grade = gradeDecision?.(packet.proposal, reads.filter(read => seen.has(read.callId)))
+  return { ...generation, ...(grade && { grade }) }
+}
+
 /** Starts one pinned host and one fresh owner session. The caller owns study sequencing and the store. */
 export async function runLearnedTransferHost(options: LearnedTransferHostOptions) {
   const { fixture, arm } = options
@@ -556,13 +583,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     if (row.phase !== "decision-check" || row.status !== 200 || row.finishedAtMs === null) return []
     const packet = parseObject(decisionCheckPacket(inputs.get(row.id) ?? [], native) ?? "")
     if (typeof packet?.attempt !== "string" || !digestPattern.test(packet.attempt) || typeof packet.proposal !== "string") return []
-    // A later refresh must not repair the evidence grade of an earlier draft.
-    const call = actions.find(a => a.attempt === packet.attempt)
-    const end = calls.findIndex(c => c.id === call?.callId)
-    const seen = new Set(calls.slice(0, Math.max(0, end)).map(c => c.id))
-    const grade = options.trace?.gradeDecision?.(packet.proposal, reads.filter(r => seen.has(r.callId)))
-    return [{request: row.id, attempt: packet.attempt, proposalSha256: createHash("sha256").update(packet.proposal).digest("hex"),
-      ...(grade && {grade})}]
+    return [learnedTransferGeneration(row.id, { attempt: packet.attempt, proposal: packet.proposal },
+      actions, calls, reads, options.trace?.gradeDecision)]
   })
   const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
   const first = ownerRequests.find(row => row.kind === "ordinary" && row.phase === "final")

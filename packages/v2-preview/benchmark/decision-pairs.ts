@@ -30,7 +30,8 @@ function review(row: ScopeGradeRow) {
   const unresolved = !supportedDelivery || proposalMismatch || !legalSequence ||
     proposed.some(p => typeof p !== "boolean")
   return {unresolved, proposalMismatch, unanswered, wrongSupport,
-    absentProposal: Number(typeof first !== "boolean"),
+    absentProposal: Number(!proposed.length),
+    ungradedProposals: proposed.filter(grade => typeof grade !== "boolean").length,
     correctChallenged: aligned ? reviews.filter((v, i) => v === "challenges" && proposed[i] === true).length : 0,
     correctToWrong: Number(first === true && passed === false),
     verifiedRepair: Number(!unresolved && !wrongSupport && first === false && reviews[0] === "challenges" && passed === true)}
@@ -80,7 +81,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
   }
   const recovery = compare("recovery"), build = compare("build")
   const events = {verifiedRepair: 0, correctToWrong: 0, correctChallenged: 0,
-    unanswered: 0, wrongSupport: 0, absentProposal: 0}
+    unanswered: 0, wrongSupport: 0, absentProposal: 0, ungradedProposals: 0}
   for (const {checks, issues} of assignments) {
     if (!checks) continue
     for (const key of Object.keys(events) as (keyof typeof events)[])
