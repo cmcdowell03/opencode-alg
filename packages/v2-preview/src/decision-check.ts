@@ -23,8 +23,8 @@ const instructions = [
   "Challenge the proposal's assumptions. Check whether a change in domain, version, scope, or conditions invalidates the method. Consider plausible alternatives and test the proposal against conflicting evidence.",
   "First identify the conclusions actually requested. A field in an output format is not a request to decide it. Never infer that an event occurred or was disproved from whether it was allowed. Check omissions, unasked claims and the treatment of unknowns.",
   'Return one JSON object with outcome, issue, source, quote. Only for supports, also include scope. No prose or markdown.',
-  'For supports, scope is an array of triples [field,"requested",verbatim request clause] or [field,"excluded",verbatim instruction giving the unused value]. Include each scopeFields key exactly once, even for collections. Check all nested claims. Cite the actual ask, never just the list of allowed values. For prose use "$" for each conclusion. Use 8 to 256 characters per clause.',
-  'If the question starts with ALG-Scope, match each declared field. A string is the exact requested clause to quote, an excluded object gives the only permitted placeholder, null is unresolved. Quote only the question below that line.',
+  'Question keys number the original request clauses. For supports return scope in scopeFields order, one entry per field including collections. Use the integer clause number requesting that conclusion. For an unasked field use {"excluded":N} where clause N instructs the placeholder used. Example for three fields: [1,{"excluded":6},4]. A list of allowed values cannot justify an assertion. Check nested claims too. For prose ($) cite one number per conclusion.',
+  'An optional ALG-Scope header declares the clause to match for each field. An excluded object fixes its placeholder. Null is unresolved. Never cite the header itself.',
   'Use outcome "supports" with issue "none" when the evidence supports the exact response.',
   'Use outcome "challenges" with issue "unsupported", "contradiction", "method", "alternative", "format", or "scope" for a specific defect. Use "scope" for adding excluded claims or omitting a requested decision.',
   'Use outcome "missing" with issue "missing" when a necessary premise or observation is unavailable. Quote the available evidence nearest to the gap.',
@@ -63,8 +63,8 @@ const resultSchema = z.strictObject({
 export function checkPacket(input: Input) {
   try {
     const { question, proposal, sources, attempt } = inputSchema.parse(input)
-    const scopeFields = decisionScope(question, proposal).fields
-    const packet = JSON.stringify({ question, scopeFields, proposal, sources, attempt })
+    const {clauses, fields, header} = decisionScope(question, proposal)
+    const packet = JSON.stringify({ header, question: clauses, scopeFields: fields, proposal, sources, attempt })
     if (Buffer.byteLength(packet) <= maxPacketBytes) return packet
   } catch { /* Return a fixed diagnostic, without the proposed answer. */ }
   throw new Error("DECISION_CHECK_INVALID")
@@ -105,7 +105,9 @@ export async function decisionChecker(ctx: Plugin.Context) {
     request.tools = {}
     request.system = [{ type: "text", text: instructions }]
     request.messages = [{ role: "user", content: [{ type: "text", text: entry.packet }] }]
-    request.options.maxTokens = 768
+    // The generation limit includes reasoning on some hosts. Keep room for
+    // both the independent calculation and the terminal verdict.
+    request.options.maxTokens = 1536
     entry.used = true
   }).catch(() => { throw new Error("DECISION_CHECK_UNAVAILABLE") })
 
@@ -124,8 +126,8 @@ export async function decisionChecker(ctx: Plugin.Context) {
       if (disposed) throw new Error("DECISION_CHECK_STALE")
       const packet = checkPacket(input)
       const { sessionID, agent, recheck } = input
-      const { sources, question, proposal } = JSON.parse(packet) as Pick<Input, "sources" | "question" | "proposal">
-      const scope = decisionScope(question, proposal)
+      const { sources } = JSON.parse(packet) as Pick<Input, "sources">
+      const scope = decisionScope(input.question, input.proposal)
       if (pending.has(sessionID)) throw new Error("DECISION_CHECK_CONCURRENT")
       const controller = new AbortController()
       const { signal } = controller

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
-import { claimPairs, pairedClaimTargets, scopePairs } from "./decision-replication.ts"
+import { assertRemainingUnissued, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
 
 const {rows: roster} = await scopePairs()
 const repairCase = roster[0]!.entry.packet.id
@@ -109,4 +109,23 @@ test("claims scoring selects its own frozen assignments", async () => {
   }
   expect(score.assignments.map(a => a.id)).toEqual(input.map(row => row.id))
   expect((await scoreScopePairs(input)).gate).toBe(false)
+})
+
+test("remaining preserves the claims suffix and rejects overlap or pooled scoring", async () => {
+  const claims = grades((await claimPairs()).rows)
+  const input = grades((await remainingPairs()).rows)
+  const ids = input.map(row => row.id)
+  const issued = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
+  expect(ids).toHaveLength(9)
+  expect([...issued, ...ids]).toEqual(claims.map(row => row.id))
+  assertRemainingUnissued([...issued].reverse(), ids)
+  expect(() => assertRemainingUnissued([...issued, ids[0]!], ids)).toThrow(/overlap/)
+  expect(() => assertRemainingUnissued(issued.slice(1), ids)).toThrow(/issuance/)
+  const score = await scoreScopePairs(input, "remaining")
+  expect(score.gate).toBe(true)
+  expect(score.recovery.pairs).toHaveLength(3)
+  expect(score.build.pairs).toHaveLength(3)
+  expect((await scoreScopePairs([...input, ...claims.slice(0, 3)], "remaining")).gate).toBe(false)
+  const wrong = input.map(row => row.id === "dispatch-limited-review" ? {...row, coverage: []} : row)
+  expect((await scoreScopePairs(wrong, "remaining")).gate).toBe(false)
 })

@@ -75,9 +75,9 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
         if (!review || part?.type !== "text") throw new Error("UNEXPECTED_REVIEW")
         expect(Object.keys(request.tools)).toHaveLength(0)
         const packet = JSON.parse(part.text)
-        const reply = review(packet)
-        const scope = "proposal" in packet && "outcome" in reply && reply.outcome === "supports"
-          ? [["$", "requested", packet.question]] : undefined
+        const reply = review("scopeFields" in packet
+          ? {...packet, question: (packet.header ?? "") + Object.values(packet.question).join("")} : packet)
+        const scope = "proposal" in packet && "outcome" in reply && reply.outcome === "supports" ? [1] : undefined
         return {text: JSON.stringify({scope, ...reply})}
       },
       hook, context: async ({ sessionID }: { sessionID: string }) => {
@@ -493,7 +493,7 @@ test("inspection and status retain their normal tools, and incomplete or omitted
       expect(sources.map(row => row.reference).sort()).toEqual(["counter.md", "packet.json#P", "record.md"])
       return checks === 1 ? {bad: true} : {outcome: "supports", issue: "none", source: 1, quote: "Trusted observation"}
     })
-    expect((await check()).error).toBe("DECISION_CHECK_INVALID")
+    expect(await check()).toMatchObject({error: "DECISION_CHECK_INVALID", review_issue: "verdict"})
     expect((await check()).outcome).toBe("supports")
     expect((await check()).ok).toBeFalse()
     expect(checks).toBe(2)

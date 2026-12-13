@@ -373,16 +373,17 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
             const content = Array.isArray(sources) ? asObject(sources[0])?.content : undefined
             const quote = typeof content === "string" ? content.slice(0, 128).trim() : ""
             const keys = parsed?.scopeFields
-            const ask = typeof parsed?.question === "string" ? parsed.question.slice(0, 128) : ""
-            if (custom || quote.length < 8 || !Array.isArray(keys) || !ask) {
+            const clauses = asObject(parsed?.question)
+            if (custom || quote.length < 8 || !Array.isArray(keys) || !clauses) {
               scriptedFailure = "SCRIPTED_DECISION_CHECK_RESPONSE_INVALID"
               throw new Error(scriptedFailure)
             }
             // Transport exercise only. Never consult fixture answers to simulate a reviewer.
             const draft = typeof parsed?.proposal === "string" ? parseObject(parsed.proposal) : undefined
             const skip = "Use out-of-scope for questions not asked."
-            const scope = keys.map(key => draft?.[key] === "out-of-scope" && String(parsed?.question).includes(skip)
-              ? [key, "excluded", skip] : [key, "requested", ask])
+            const excluded = Object.entries(clauses).find(([, text]) => String(text).includes(skip))?.[0]
+            const scope = keys.map(key => draft?.[key] === "out-of-scope" && excluded
+              ? {excluded: Number(excluded)} : 1)
             return { text: JSON.stringify({ outcome: "supports", issue: "none", source: 1, quote, scope }) }
           }
           if (isProposal(input.messages)) {

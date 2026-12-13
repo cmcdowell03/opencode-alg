@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin"
 import { decisionChecker, decisionHeader } from "../src/decision-check.ts"
+import { decisionScope } from "../src/decision-scope.ts"
 
 const evidence = "Revision B requires independent confirmation."
 const sourceQuote = {source: 2, quote: "requires independent confirmation"}
 const supported = { outcome: "supports" as const, issue: "none" as const, ...sourceQuote,
-  scope: [["$", "requested", "does this require confirmation?"]] as [string, "requested", string][] }
+  scope: [1] }
 const valid = JSON.stringify(supported)
 const input = {
   sessionID: "owner",
@@ -79,9 +80,10 @@ test("reviews the exact response in a fresh tool-free packet between authorizati
   expect(request.system).toHaveLength(1)
   expect(request.system[0]?.text.split("\n")[0]).toBe("ALG independent decision check v1")
   expect(decisionHeader).toBe("ALG independent decision check v1")
-  expect(request.options.maxTokens).toBeGreaterThan(0)
+  expect(request.options.maxTokens).toBe(1536)
   expect(request.messages).toEqual([{ role: "user", content: [{ type: "text", text: JSON.stringify({
-    question: input.question, scopeFields: ["$"], proposal, sources: input.sources,
+    question: {1: "Under revision B, does this require confirmation?", 2: " Answer yes or no."},
+    scopeFields: ["$"], proposal, sources: input.sources,
   }) }] }])
   await Promise.all([checker.dispose(), checker.dispose()])
   expect(disposals()).toBe(1)
@@ -123,12 +125,27 @@ test("accepts grounded challenge and gap results, and rejects malformed or incon
   await checker.dispose()
 })
 
+test("clause addresses reproduce the native request exactly and never absorb quoted field names", () => {
+  const question = "Was 2.5 sufficient?\r\n\r\n  Was it actually used?\nUse omitted for other fields.  "
+  const header = 'ALG-Scope {"pass":"Was 2.5 sufficient?","use":"Was it actually used?"}\r\n'
+  const scoped = decisionScope(header + question, '{"pass":true,"use":false}')
+  expect(scoped.header).toBe(header)
+  expect(Object.values(scoped.clauses).join("")).toBe(question)
+  expect(scoped.covers([1, 2])).toBeTrue()
+  expect(scoped.covers([2, 1])).toBeFalse()
+  expect(scoped.covers([1, 1])).toBeFalse()
+  const free = decisionScope(question, '{"pass":true,"cost":"omitted"}')
+  expect(free.covers([1, {excluded: 3}])).toBeTrue()
+  expect(free.covers([1, {excluded: 2}])).toBeFalse()
+  expect(free.covers([1, 4])).toBeFalse()
+})
+
 test("question anchors govern coverage, records govern truth, invalid answers never inherit support", async () => {
   const ask = "Was the job authorized?"
   const omit = "Use omitted for anything else."
   const declared = (extra: unknown) => "ALG-Scope " + JSON.stringify({eligible: ask, ran: extra}) + "\n" + ask + " " + omit
   const question = declared({excluded: "omitted"})
-  const scope: [string, "requested" | "excluded", string][] = [["eligible", "requested", ask], ["ran", "excluded", omit]]
+  const scope = [1, {excluded: 2}]
   const response = { ...supported, scope }
   const proposal = '{"eligible":true,"ran":"omitted"}'
   let reply = JSON.stringify(response)
@@ -145,9 +162,7 @@ test("question anchors govern coverage, records govern truth, invalid answers ne
   ]) await expect(check(bad)).rejects.toMatchObject({reason: "scope"})
   await expect(check(proposal, declared(null))).rejects.toMatchObject({reason: "scope"})
   for (const bad of [
-    [scope[0]], [scope[0], scope[0]], [scope[0], ["ran", "requested", ask]],
-    [["eligible", "requested", sourceQuote.quote], scope[1]],
-    [["eligible", "requested", omit], scope[1]],
+    [1], [1, 1], [1, 2], [3, {excluded: 2}], [2, {excluded: 2}], [{excluded: 2}, 1],
   ]) {
     reply = JSON.stringify({ ...supported, scope: bad })
     await expect(check()).rejects.toMatchObject({reason: "scope"})

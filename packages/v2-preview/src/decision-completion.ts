@@ -4,6 +4,7 @@ import { sha256Json } from "../../../src/persistence.ts"
 import { runContainedPath } from "../../../src/store.ts"
 import { parseEvidenceObject } from "./child-audit.ts"
 import { checkPacket, decisionIssue, type decisionChecker } from "./decision-check.ts"
+import { decisionScope } from "./decision-scope.ts"
 import { turnRestriction, type DecisionAccess, type DecisionRecovery } from "./decision-recovery.ts"
 import { repeatedSourceReads } from "./evidence-reads.ts"
 import { TOOL } from "./host.ts"
@@ -236,9 +237,11 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
   let result: z.infer<typeof review>
   try {
     const { outcome, issue, source, quote, scope } = await checker.check(input)
+    const fields = decisionScope(packet.question, proposal).fields
+    const roles = scope?.map((w, i) => ({field: fields[i] ?? "$", role: typeof w === "number" ? "requested" : "excluded"}))
+      .sort((a, b) => a.field < b.field ? -1 : a.field > b.field ? 1 : 0)
     result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote),
-      ...(scope && {scope: [...scope].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, role]) => role),
-        scopeSha256: sha256Json(scope)})})
+      ...(roles && {scope: roles.map(r => r.role), scopeSha256: sha256Json([fields, scope])})})
     await recheck()
   } catch (error) {
     await publishReceipt(terminal, { ...key, failed: true })

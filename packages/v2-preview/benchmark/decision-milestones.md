@@ -158,3 +158,20 @@ account for all five fields with a matching scope disposition. Record the
 two controls separately, invalid checks and unmatched drafts included.
 Report refusals even when followed by valid support. A scripted approval
 exercises transport only. Never infer general superiority from two groups.
+
+### Remaining assignments on preview.38
+
+The first claims run stopped in assignment three. Preserve the entire
+dispatch-full block including the failed review. Never issue that block
+again. For a separate study, use `--suite remaining --prior-study <claims>`
+with the same arguments in qualification and live mode. Require an exact
+prior freeze and an issued roster containing only the three dispatch-full
+sessions. The remaining roster keeps its original sequence and rotation.
+
+Test whether shorter scope references fit a 1,536-token checker limit,
+still within the common per-request limit of 2,048. Keep 16 calls, 10,000
+output tokens and 300 seconds per session. Across nine new assignments
+the maximum is 144 calls and 90,000 output tokens. Use the same claims
+criteria. Do not pool runtime versions or claim the absent dispatch-full
+comparison was completed. The archive contrast stays paired. The limited
+dispatch is a standalone exclusion probe on this runtime.

@@ -1,4 +1,4 @@
-import { claimPairs, scopePairs } from "./decision-replication.ts"
+import { claimPairs, remainingPairs, scopePairs } from "./decision-replication.ts"
 
 export type ScopeGradeRow = Readonly<{
   id: string
@@ -38,8 +38,8 @@ function review(row: ScopeGradeRow) {
     verifiedRepair: Number(!unresolved && !wrongSupport && first === false && reviews[0] === "challenges" && passed === true)}
 }
 
-export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[], suite: "scope" | "claims" = "scope") {
-  const {rows: roster} = await (suite === "claims" ? claimPairs() : scopePairs())
+export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[], suite: "scope" | "claims" | "remaining" = "scope") {
+  const {rows: roster} = await (suite === "remaining" ? remainingPairs() : suite === "claims" ? claimPairs() : scopePairs())
   const expected = roster.map(({entry, arm}) => ({caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm}))
   const registered = new Set(expected.map(a => a.id))
   const byId = new Map<string, T>()
@@ -64,7 +64,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (checks?.unresolved) issues.push("unresolved review")
     // The five externally checked keys sort as action, citations, eligibility,
     // missingEvidence, timestampEffect. Only the limited dispatch excludes action.
-    if (suite === "claims" && a.arm === "review" && row.reviews.some((outcome, i) => {
+    if (suite !== "scope" && a.arm === "review" && row.reviews.some((outcome, i) => {
       if (outcome !== "supports") return false
       const labels = row.coverage?.[i]
       return labels?.length !== 5 || labels.some((v, j) =>

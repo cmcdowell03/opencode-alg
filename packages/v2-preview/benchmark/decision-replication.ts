@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
 import { sha256 } from "../acceptance/runtime.ts"
@@ -92,6 +93,43 @@ async function loadPairs(file: string, bind: typeof pairedTargets) {
 
 export const scopePairs = () => loadPairs("scope-cases.json", pairedTargets)
 export const claimPairs = () => loadPairs("claim-cases.json", pairedClaimTargets)
+
+const omittedClaims = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
+const priorClaimsFreeze = "98df534d91a222fc44a5fa3ac13f55ae760c3bbbb1ed570aa8f59934367e6ce3"
+const assignmentId = ({entry, arm}: ReturnType<typeof rotate>[number]) => entry.packet.id + "-" + arm
+
+export async function remainingPairs() {
+  const {rows, digest} = await claimPairs()
+  assert.deepEqual(rows.slice(0, 3).map(assignmentId), omittedClaims)
+  assert.equal(rows.length, 12)
+  return {rows: rows.slice(3), digest}
+}
+
+export function assertRemainingUnissued(issued: readonly string[], remaining: readonly string[]) {
+  const issuedIds = new Set(issued)
+  assert.ok(!remaining.some(id => issuedIds.has(id)), "Remaining assignments overlap prior live issuance")
+  assert.deepEqual([...issued].sort(), [...omittedClaims].sort(), "Unexpected prior live issuance")
+}
+
+export async function verifyRemainingPrior(priorStudy: string, remaining: Awaited<ReturnType<typeof remainingPairs>>) {
+  const freeze = await readFile(join(priorStudy, "freeze.json"))
+  const digest = createHash("sha256").update(freeze).digest("hex")
+  assert.equal(digest, priorClaimsFreeze, "Prior claims freeze mismatch")
+  const {plan} = JSON.parse(freeze.toString("utf8"))
+  const remainingIds = remaining.rows.map(assignmentId)
+  assert.equal(plan.suite, "claims")
+  assert.equal(plan.scope, remaining.digest, "Claims fixture changed")
+  assert.deepEqual(plan.roster.map((row: {id: string}) => row.id), [...omittedClaims, ...remainingIds])
+  const live = join(priorStudy, "live"), files = await readdir(live)
+  assert.ok(!files.includes("report.json"), "Prior claims live report exists")
+  const suffix = ".issued.json"
+  const issued = files.filter(name => name.endsWith(suffix)).map(name => name.slice(0, -suffix.length))
+  assertRemainingUnissued(issued, remainingIds)
+  for (const id of issued) {
+    assert.equal(JSON.parse(await readFile(join(live, id + suffix), "utf8")).id, id)
+  }
+  return {freeze: digest, issued: [...omittedClaims]}
+}
 
 // The live source passed all nine answer checks and all five procedure checks.
 // Rebuild its advisory candidate in a fresh project. No original host state travels.

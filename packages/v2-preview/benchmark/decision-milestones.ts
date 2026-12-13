@@ -12,7 +12,7 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
-import { claimPairs, replication, scopePairs } from "./decision-replication.ts"
+import { claimPairs, remainingPairs, replication, scopePairs, verifyRemainingPrior } from "./decision-replication.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
@@ -79,14 +79,18 @@ export function reviewChain(receipt: Receipt) {
 
 async function main() {
   const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
-    study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
+    study: {type: "string"}, "prior-study": {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
   assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" ||
-    v.suite === "replicate" || v.suite === "scope" || v.suite === "claims" || v.suite === "admission") &&
+    v.suite === "replicate" || v.suite === "scope" || v.suite === "claims" || v.suite === "remaining" || v.suite === "admission") &&
     (v.mode === "qualify" || v.mode === "live"))
+  const priorStudy = v["prior-study"]
+  assert.ok(v.suite === "remaining" ? priorStudy : priorStudy === undefined, "--prior-study is required only for remaining")
   const replica = v.suite === "replicate" ? await replication() : undefined
-  const scope = v.suite === "scope" ? await scopePairs() : v.suite === "claims" ? await claimPairs() :
-    v.suite === "admission" ? admissionProbes() : undefined
+  const remaining = v.suite === "remaining" ? await remainingPairs() : undefined
+  const priorClaims = remaining ? await verifyRemainingPrior(await realpath(priorStudy!), remaining) : undefined
+  const scope = remaining ?? (v.suite === "scope" ? await scopePairs() : v.suite === "claims" ? await claimPairs() :
+    v.suite === "admission" ? admissionProbes() : undefined)
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
@@ -103,7 +107,8 @@ async function main() {
         ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))}))]
     async function identity() {
       const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
-      return {suite: v.suite, ...(scope && {scope: scope.digest}), ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
+      return {suite: v.suite, ...(scope && {scope: scope.digest}), ...(priorClaims && {priorClaims}),
+        ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
         harness: base.harnessSha256, protocol: await fileDigest(join(import.meta.dir, "decision-milestones.md"))}
     }
     const plan = await identity(), freeze = join(study, "freeze.json")

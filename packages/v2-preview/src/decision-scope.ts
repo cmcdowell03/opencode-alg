@@ -3,7 +3,8 @@ import { parseEvidenceObject } from "./child-audit.ts"
 
 const field = z.string().min(1).max(128)
 const anchor = z.string().min(1).max(256).refine(s => !!s.trim())
-export const scopeWitnesses = z.array(z.tuple([field, z.enum(["requested", "excluded"]), anchor])).min(1).max(12)
+const clause = z.number().int().positive().max(128)
+export const scopeWitnesses = z.array(z.union([clause, z.strictObject({excluded: clause})])).min(1).max(12)
 type Witnesses = z.infer<typeof scopeWitnesses>
 
 // Optional user-authored contract on the first native line only. Never read
@@ -40,26 +41,39 @@ export function decisionScope(question: string, proposal: string) {
     if (!contract.size || contract.size > 12) throw new Error("DECISION_SCOPE_INVALID")
   }
 
-  // Keep the owner's field labels in the untrusted JSON packet. Only
-  // dispositions and a digest of the matched anchors may leave the checker.
+  // Split for addressing only. Preserve all whitespace and never derive
+  // permissions, questions or answers by interpreting punctuation.
+  const pieces = request.split(/(?<=\n)|(?<=[?!;.])(?=\s)/u)
+  const clauses: Record<number, string> = {}
+  let count = 0, space = ""
+  for (const piece of pieces) {
+    if (!piece.trim()) { space += piece; continue }
+    if (++count > 128) throw new Error("DECISION_SCOPE_LIMIT")
+    clauses[count] = space + piece
+    space = ""
+  }
+  if (!count) throw new Error("DECISION_SCOPE_INVALID")
+  clauses[count] = clauses[count]! + space
+  const header = declared ? question.slice(0, end + 1) : undefined
+
   function covers(witnesses: Witnesses) {
     if (declared && (!structured || contract.size !== fields.length)) return false
     if (structured && witnesses.length !== fields.length) return false
-    const seen = new Set<string>()
-    for (const [name, disposition, quote] of witnesses) {
-      if (!fields.includes(name) || !request.includes(quote) || quote.trim().length < Math.min(request.trim().length, 8)) return false
-      if (structured && seen.has(name)) return false
-      seen.add(name)
+    for (const [i, witness] of witnesses.entries()) {
+      const name = structured ? fields[i]! : "$"
+      const excluded = typeof witness !== "number"
+      const quote = clauses[excluded ? witness.excluded : witness]
+      if (!quote) return false
       const rule = contract.get(name)
       if (declared && (rule == null || (typeof rule === "string"
-        ? disposition !== "requested" || quote !== rule
-        : disposition !== "excluded" || structured?.object[name] !== rule.excluded))) return false
-      if (disposition === "excluded") {
+        ? excluded || !quote.includes(rule)
+        : !excluded || structured?.object[name] !== rule.excluded))) return false
+      if (excluded) {
         const value = structured?.object[name]
         if (typeof value !== "string" || !value.trim() || (!declared && !quote.includes(value))) return false
       }
     }
     return true
   }
-  return {fields, request, covers}
+  return {fields, request, clauses, header, covers}
 }
