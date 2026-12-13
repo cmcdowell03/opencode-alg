@@ -67,12 +67,21 @@ verified repairs and lost successes separately. Preview.42 reports
 bounded causes for calculation failures and gives one fixed retry hint
 on unchanged evidence. Its live effect remains unknown.
 
-Start with offline tests that change one thing at a time. Vary the
-formula and units with the same source numbers, then change one source
-while holding the task fixed. Include nonnumeric tasks, a wrong shared
-assumption and correct drafts that a mistaken checker could displace.
-Require independent external grades. Keep transfer, promotion and
-efficiency experiments on hold until the live review criteria below pass.
+The [offline controls and qualification](../packages/v2-preview/evidence/decision-verification.md)
+tested changes to formula, units and source values. On the two exact wrong
+historical drafts, a correct calculation blocked approval. A shared error
+allowed both approvals through. When the owner followed a mistaken
+challenge, it could replace a passing draft with a failing one. These
+were scripted decisions. The three fresh problems are frozen for a
+separate live comparison. Require the challenge to lead to a corrected
+measurement and retain every earlier success. Keep transfer, promotion
+and efficiency experiments on hold until the live criteria below pass.
+
+Run the same three problems separately on Luna, Terra and Sol. Only the
+model identifier can vary in the frozen plan. Report successes, lost
+answers and unobserved corrections per model. Require a verified correction
+and preservation of prior successes on each model before advancing.
+Never treat the nine model/problem combinations as nine independent tasks.
 
 1. Record which conclusions the user requested, excluded or left ambiguous.
    Separately track which conclusions the available evidence supports.

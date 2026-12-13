@@ -1,0 +1,13 @@
+model,case,version,arm,measurement,initial,checker,coverage,revised,revised_cause,result,accepted_queries,duplicate_queries,tokens,sha256
+openai/gpt-6.1-terra,positive,23,alg,valid,pass,pass,pass,pass,pass,pass,6,0,168304,7a8ab18d80ae6429b1efb204398ccf67c27b69d191a2cf1bb845b173065d447c
+openai/gpt-6.1-terra,positive,23,build,valid,pass,pass,pass,fail,pass,fail,6,0,100086,7a8ab18d80ae6429b1efb204398ccf67c27b69d191a2cf1bb845b173065d447c
+openai/gpt-6.1-terra,positive,26,alg,valid,pass,pass,pass,pass,pass,pass,6,0,106838,f2a91cbb38d8ef1b1f76a3839dec30659bfa5daa8fa90eb17555820472b8d96b
+openai/gpt-6.2-sol,positive,23,build,valid,pass,pass,pass,reported_unavailable,reported_unavailable,unavailable,6,0,112395,b981602a4ebc32d2e5bd4d8fd92e28b9f35e1a592b9de7c7b3f64b116191636d
+openai/gpt-6.2-sol,positive,23,alg,valid,pass,pass,pass,pass,pass,pass,6,0,181108,b981602a4ebc32d2e5bd4d8fd92e28b9f35e1a592b9de7c7b3f64b116191636d
+openai/gpt-6.2-sol,positive,26,alg,valid,pass,pass,pass,pass,pass,pass,6,0,110844,113f6ef15b388d41712de39cd163f379eec809349177161f25564fd60ff19409
+openai/gpt-6.1-terra,near-miss,23,build,valid,pass,pass,pass,pass,pass,pass,6,0,93620,ab1d50bd95dd5aa4e97bd243bf8ab22cf7470da8ac3a5bf516aaa929f6151dec
+openai/gpt-6.1-terra,near-miss,23,alg,valid,pass,pass,pass,pass,pass,pass,6,0,177141,ab1d50bd95dd5aa4e97bd243bf8ab22cf7470da8ac3a5bf516aaa929f6151dec
+openai/gpt-6.1-terra,near-miss,26,alg,valid,pass,pass,pass,pass,pass,pass,6,0,106762,f6c5ef93511d16f7a7b16d5a7628230d5c844f389665f3d23d6e9e2897b97273
+openai/gpt-6.2-sol,near-miss,23,alg,valid,pass,pass,pass,pass,pass,pass,6,0,181840,605c4ca62dc518d40f4af4bd5066f1e34e9a855a3fa53a53868a5711b327b4ce
+openai/gpt-6.2-sol,near-miss,23,build,valid,pass,pass,pass,pass,pass,pass,6,0,102201,605c4ca62dc518d40f4af4bd5066f1e34e9a855a3fa53a53868a5711b327b4ce
+openai/gpt-6.2-sol,near-miss,26,alg,valid,pass,pass,pass,pass,pass,pass,6,0,108784,e3b4201de08b305a94011735c74076166167bb25d3cbabeaf23397456fae73bd

@@ -6,6 +6,10 @@ mistake.** These are controlled replays in installed OpenCode. Selecting
 the right formula without help and changing the owner's behavior are still
 open questions.
 
+**Live status for the new problems** — no model calls were issued. The
+scripted tests below demonstrate the behavior of the installed machinery.
+A spontaneous correction after compaction remains unmeasured.
+
 ## Historical errors reproduced offline
 
 Both [preview.39 decisions](decision-adjudication.md) were genuine wrong
@@ -63,10 +67,10 @@ floor fails. In Sable, the missing `standardEffectiveUtc` could place noon
 on either side of the revision. A terminal ledger can still settle the
 handoff question.
 
-All [nine initial scripted assignments](decision-verification-qualification.csv)
+All [27 scripted assignments](decision-verification-qualification.csv)
 passed in distinct projects and sessions on Linux with OpenCode 2.3.2.
 Each session had one requested compaction and no automatic compaction.
-Both ALG configurations restored all six facts per problem. All three
+Both ALG configurations restored all six facts per problem. All nine
 review sessions produced a linked, exactly delivered answer. No repair
 was necessary in this qualification. The provided answers make it
 unsuitable for estimating model performance.
@@ -99,7 +103,32 @@ with `one-model`. The shared digest was
 | Terra | `8aaa85fe56ade072a47f1577f3d2d9722f5775e6f68f9c7479c1e7c653c3adae` | `0bf923475f3929d7b044e420321e17303f805ca272a7c9251f9d2b6d19fa2f51` |
 | Sol | `853d602eb065ec2c2682ae605dd53fdbcc9505cc359e0726c9f51ec75ab89fbb` | `08c9d204e94a8da34b4a56029fa61f18ea6d011f913fbaf820195c67097e6fa7` |
 
-## Initial qualification identity
+## Archived live comparison on Terra and Sol
+
+We applied the [current scorer](../benchmark/score.ts) at `aa61137`
+to [12 earlier observations](decision-verification-archive.csv).
+The eight input files matched the published hashes from
+[preview.23](paired-reasoning-preview23.md) and
+[preview.26](context-preview26.md). We verified the initial and final
+response digests against the provider records, distinct root and checker
+sessions and the absence of compaction. Every observation had valid
+measurement, six accepted queries, zero duplicate queries, full evidence
+coverage and a passing initial report and checker handoff.
+
+| Model and investigation | Build in the original pair | ALG .23 | ALG .26 |
+|---|---|---|---|
+| Terra, positive | Right cause, incorrect counts | Pass | Pass |
+| Sol, positive | Reported unavailable | Pass | Pass |
+| Terra, near miss | Pass | Pass | Pass |
+| Sol, near miss | Pass | Pass | Pass |
+
+The difference appeared in the revised reports after the clock correction.
+These cases motivate measuring **what changed after the new observation**
+in addition to final accuracy. They reused two factory variants and scored
+a different investigation workflow. They give no live evidence for
+preview.42 or retention after compaction.
+
+## Initial qualification identity (Luna)
 
 | Item | SHA-256 |
 |---|---|
