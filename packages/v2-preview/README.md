@@ -5,7 +5,8 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
-For the preview.28 candidate, see the [post-answer study](evidence/post-answer-learning.md),
+For the preview.29 candidate, see [decision recovery](evidence/decision-recovery.md),
+the [post-answer study](evidence/post-answer-learning.md),
 [benchmark protocol](benchmark/generalization-protocol.md),
 [learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
 The measured [preview.26 results](evidence/context-preview26.md) cover paired
@@ -121,6 +122,43 @@ observation that would change the conclusion. After a restart or compaction,
 start with `status`. Its receipts describe the version already inspected.
 An observation of changed content invalidates dependent evidence. The
 read-only ledger can run without an external job service.
+
+### Recover a current decision after compaction
+
+Preview.29 adds an optional way to restore previously inspected evidence
+when a new request names it or an active turn was interrupted. For an
+enabled read-only owner, configure these options with your evidence tool.
+
+```json
+{
+  "investigationMode": "read-only",
+  "graphLoop": true,
+  "graphMemory": "references",
+  "readOnlyEvidenceTools": ["sources_discovery_read"],
+  "readOnlyCacheSourceBytes": true,
+  "graphRecovery": true
+}
+```
+
+Enable source caching only where the project may store the source contents
+and send excerpts back to the model. Existing source snapshots live under
+`.opencode/runs/`. Turning recovery off stops projection and leaves the
+cache intact. Turning off caching also disables its existing review features.
+
+After a completed native cut, name an exact Markdown path or JSON row such
+as `spec.md` or `batch.json#reading`. The plugin uses the current owner's
+authorized, unchanged read receipts and the evidence cache. A historical
+snapshot cannot prove that a remote source is still current. Request a
+fresh read for time-sensitive facts. Summary text, tool output and method
+reminders cannot select a source. The new context message is limited to six
+references and 4 KiB, with an omission count when only part fits. An
+oversized source stays out. The server keeps a bounded interrupted request
+in memory for same-turn recovery. After restart, a new user request can
+still select the saved references. Raw prompts are absent from cut receipts.
+
+No extra model call, method approval or source query is required for
+recovery. The [Linux comparison](benchmark/decision-recovery.md) separates
+this mechanism from the optional learned-method reminder.
 
 ### Reuse an investigation method
 
