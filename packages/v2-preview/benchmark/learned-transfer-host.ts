@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises"
 import { delimiter, dirname, isAbsolute, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -9,7 +9,7 @@ import { observeTurn, pluginId, submitTurn, type Host } from "./host.ts"
 import type { LearningCase } from "./learned-transfer-cases.ts"
 import { observeLearningDelivery } from "./learned-transfer-delivery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
-import { nativeObserverID, startNativeObserver } from "./native-observer.ts"
+import { decisionCheckPacket, hasDecisionCheckHeader, maxDecisionChecks, nativeObserverID, startNativeObserver } from "./native-observer.ts"
 import { lessonHeader, lessonPaths, lessonResult } from "../src/post-answer.ts"
 import { readReceipt } from "../src/journal.ts"
 import { wireTextParts } from "./skill-delivery.ts"
@@ -31,7 +31,9 @@ const digestPattern = /^[a-f0-9]{64}$/
 const tokenPattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const errorPattern = /^[A-Z][A-Z0-9_]{2,95}$/
 const knownActions = new Set(["create", "diagnostics", "status", "procedure", "set_next_measurement", "record_finding",
-  "render_report", "method_save", "method_status", "method_feedback", "method_run"])
+  "render_report", "method_save", "method_status", "method_feedback", "method_run", "check_decision"])
+const decisionFormatInstruction =
+  "Supply only the exact missing field names as identifiers in missingEvidence, with no qualifiers or descriptions."
 
 export type LearnedTransferArm = "source" | "build" | "alg-off" | "alg-on"
 export type LearnedTransferNativeReceipt = {
@@ -67,6 +69,9 @@ export type LearnedTransferHostOptions = {
   postAnswerStudy?: true
   /** Both comparison arms cache the same local read bytes. Only treatment can project them. */
   decisionRecovery?: boolean
+  decisionCompletion?: true
+  /** Apply the missing-evidence identifier instruction on the final turn. */
+  decisionFormat?: true
   /** Admission is awaited before provider dispatch. A callback failure stops the incident. */
   onNativeReceipt?: (receipt: LearnedTransferNativeReceipt) => void | Promise<void>
   scripted?: {
@@ -122,6 +127,10 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       asObject(result.method) : undefined
     const saveDigest = typeof save?.digest === "string" && digestPattern.test(save.digest) ? save.digest : null
     const errorCode = acknowledged && typeof result.error === "string" && errorPattern.test(result.error) ? result.error : null
+    const review = accepted && action === "check_decision" ? result : undefined
+    const reviewOutcome = review?.outcome
+    const proposalSha256 = review?.proposalSha256
+    const attempt = review?.attempt, reviewDigest = review?.reviewDigest
     return {
       callId: call.id, action, status: call.state.status, acknowledged, accepted, findingId,
       findingStatus: accepted && ["supported", "unresolved", "contested"].includes(String(result.finding_status))
@@ -130,6 +139,11 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         call.state.status === "completed" ? "UNVERIFIED_INVESTIGATION_RECEIPT" : "HOST_TOOL_" + call.state.status.toUpperCase()),
       saveDigest, decisionKind: safeToken(save?.decisionKind),
       ...(algCreateRejection && { algCreateRejection }),
+      ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),
+      ...(typeof attempt === "string" && digestPattern.test(attempt) && typeof reviewDigest === "string" &&
+        digestPattern.test(reviewDigest) && {attempt, reviewDigest}),
+      ...(typeof proposalSha256 === "string" && digestPattern.test(proposalSha256) && typeof input?.proposal === "string" &&
+        createHash("sha256").update(input.proposal, "utf8").digest("hex") === proposalSha256 && { proposalSha256 }),
     }
   })
 }
@@ -194,9 +208,11 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   let proposal: ReturnType<typeof lessonResult.parse> | undefined
   const isProposal = (messages: Message[]) => learn && messages.some(m =>
     wireTextParts(m.content).some(text => text.includes(lessonHeader)))
+  const isDecisionCheck = (messages: Message[]) => options.decisionCompletion && hasDecisionCheckHeader(messages, native)
   const classify = (messages: Message[], id: number) => {
     inputs.set(id, messages)
-    return { role: "root" as const, phase: isProposal(messages) ? "post-answer" : phase }
+    return { role: "root" as const, phase: isProposal(messages) ? "post-answer" :
+      phase === "final" && isDecisionCheck(messages) ? "decision-check" : phase }
   }
   let sources: ReturnType<typeof startDiscoverySources> | undefined
   let live: ReturnType<typeof startNativeObserver> | undefined
@@ -218,6 +234,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const historySource = options.history === undefined ? undefined :
     { path: learnedTransferHistoryPath, content: options.history }
   let summaryCount = 0
+  let requestedDecisionCheck = false
 
   try {
     if (![options.binary, options.bundle, options.root, options.project.directory].every(isAbsolute) ||
@@ -227,6 +244,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         (options.graphMemory && (!options.assessment || arm !== "alg-off")) ||
         (options.experienceStudy && (arm !== "source" || options.assessment !== undefined)) ||
         (options.decisionRecovery !== undefined && (!options.postAnswerStudy || arm === "source" || options.assessment)) ||
+        (options.decisionCompletion !== undefined && (options.decisionCompletion !== true || options.postAnswerStudy !== true ||
+          options.decisionRecovery !== true || (arm !== "alg-on" && arm !== "alg-off"))) ||
         (options.history !== undefined && fixture.sources.some(row => row.path === learnedTransferHistoryPath))) {
       stage = "INVALID_HOST_OPTIONS"
       throw new Error(stage)
@@ -247,6 +266,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       const onNativeReceipt = options.onNativeReceipt
       live = startNativeObserver({
         ...(learn && { postAnswer: true }),
+        ...(options.decisionCompletion && { decisionCompletion: true }),
         id: model.id, profile, classify, stale: "", correction: "", skill: () => undefined,
         allowedTools: { root: visible, checker: [] }, requiredTools: { root: allowed, checker: [] },
         allowedAgents: { root: owner, checker: "" },
@@ -270,6 +290,27 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       scripted = startTransport({
         id: model.id, seed: 4308, classify, stale: "", correction: "", skill: () => undefined,
         decide(input) {
+          if (isDecisionCheck(input.messages)) {
+            const packet = decisionCheckPacket(input.messages, false)
+            const prior = scripted?.requests.slice(0, -1) ?? []
+            if (phase !== "final" || input.summary || input.tools.length || !packet ||
+                prior.some(row => row.finishedAtMs === null) ||
+                !prior.some(row => row.kind === "ordinary" && row.phase !== "decision-check" && row.status === 200) ||
+                prior.filter(row => row.phase === "decision-check").length >= maxDecisionChecks) {
+              scriptedFailure = "SCRIPTED_DECISION_CHECK_BLOCKED"
+              throw new Error(scriptedFailure)
+            }
+            const custom = options.scripted?.respond?.({ ...input, phase: "decision-check", actions: [], investigationSchema: undefined })
+            if (custom && "text" in custom) return custom
+            const sources = parseObject(packet)?.sources
+            const content = Array.isArray(sources) ? asObject(sources[0])?.content : undefined
+            const quote = typeof content === "string" ? Array.from(content).slice(0, 8).join("") : ""
+            if (custom || quote.length < 8) {
+              scriptedFailure = "SCRIPTED_DECISION_CHECK_RESPONSE_INVALID"
+              throw new Error(scriptedFailure)
+            }
+            return { text: JSON.stringify({ outcome: "supports", issue: "none", source: 1, quote }) }
+          }
           if (isProposal(input.messages)) {
             if (input.tools.length || input.summary || input.messages.some(m => m.role === "assistant" || m.role === "tool"))
               throw new Error("POST_ANSWER_SCOPE")
@@ -294,6 +335,12 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
               return { tool: scopedTools("root").read, args: { path: next.path } }
             }
             if (phase === "intake") return { text: "Evidence inspected for the handoff." }
+            const proposal = options.scripted?.answer
+            if (options.decisionCompletion && phase === "final" && !requestedDecisionCheck &&
+                actions.includes("check_decision") && proposal !== undefined) {
+              requestedDecisionCheck = true
+              return { tool: algTool, args: { action: "check_decision", proposal } }
+            }
             return { text: options.scripted?.answer ?? "Scripted apparatus exercise." }
           } catch {
             scriptedFailure ??= "SCRIPTED_RESPONDER_FAILED"
@@ -308,6 +355,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       enabled: true, ownerAgent: owner, investigationMode: "read-only", graphLoop: true,
       ...(options.graphMemory && { graphMemory: options.graphMemory }),
       ...(options.decisionRecovery !== undefined && {readOnlyCacheSourceBytes: true, graphRecovery: options.decisionRecovery}),
+      ...(options.decisionCompletion && { decisionCompletion: true }),
       ...(options.turnRouting && { turnRouting: options.turnRouting }),
       ...(options.experienceStudy && { graphMemory: "references", experienceCapture: true }),
       ...(options.postAnswerStudy && { graphMemory: "references", ...(learn && { experienceCapture: true, postAnswerLearning: true,
@@ -406,7 +454,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
         "Briefly acknowledge what you inspected. Wait for the next decision request before giving the final assessment.")
       for (let batch = 1; batch <= 3; batch++) await turn("pressure-" + batch, pressurePrompt(batch))
     }
-    const final = await turn("final", fixture.prompt)
+    const final = await turn("final", options.decisionFormat === true
+      ? fixture.prompt + "\n\n" + decisionFormatInstruction : fixture.prompt)
     answer = final.text
     answerId = final.id
     if (learn) {
@@ -449,7 +498,14 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
 
   const requests = live?.requests ?? scripted?.requests ?? []
   const extra = requests.filter(row => row.phase === "post-answer")
-  const ownerRequests = requests.filter(row => row.phase !== "post-answer")
+  const checks = requests.filter(row => row.phase === "decision-check").length
+  const generations = requests.flatMap(row => {
+    if (row.phase !== "decision-check" || row.status !== 200 || row.finishedAtMs === null) return []
+    const packet = parseObject(decisionCheckPacket(inputs.get(row.id) ?? [], native) ?? "")
+    if (typeof packet?.attempt !== "string" || !digestPattern.test(packet.attempt) || typeof packet.proposal !== "string") return []
+    return [{request: row.id, attempt: packet.attempt, proposalSha256: createHash("sha256").update(packet.proposal).digest("hex")}]
+  })
+  const ownerRequests = requests.filter(row => row.phase !== "post-answer" && row.phase !== "decision-check")
   if (learn && (extra.length !== 1 || extra[0]?.tools.length || extra[0]?.id !== requests.at(-1)?.id ||
       !proposal || rootRows?.filter(row => row.type === "user").length !== 1 ||
       rootRows?.filter(row => row.type === "assistant").at(-1)?.id !== answerId)) problem ??= "POST_ANSWER_UNVERIFIED"
@@ -472,6 +528,7 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     row.subsequentRootRequestIds.length > 0 && (row.visibleBefore ?? 0) > 0) : null
   return {
     arm, id: fixture.id, problem, answer, answerId, sessionId, effectiveContext, reads, saves, actions,
+    ...(options.decisionCompletion && { checks, generations }),
     ...(learn && { proposal, proposalUsage: live?.requests.find(row => row.phase === "post-answer")?.usage }),
     ...((options.assessment || options.experienceStudy || options.postAnswerStudy) && { assessment: { agent: owner, projectId: options.project.id, bundleSha256,
       // Never persist an arbitrary model-provided name, argument or skill body.
@@ -482,7 +539,8 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
     savedMethodDigests: [...new Set(saves.map(row => row.digest))], methodSave: {
       advertised, attempted, accepted: actions.filter(row => row.action === "method_save" && row.accepted).map(row => row.callId),
     },
-    learningDelivery: observeLearningDelivery(rootRows, requests, inputs, reads, bundleSha256, performance.timeOrigin),
+    learningDelivery: observeLearningDelivery(rootRows, checks ? requests.filter(row => row.phase !== "decision-check") : requests,
+      inputs, reads, bundleSha256, performance.timeOrigin),
     trace, compaction: trace.compaction, evidenceBearingAutoCut, requests, turns,
     metrics: learnedTransferRequestMetrics(requests, native, problem),
     native, elapsedMs: performance.now() - started,

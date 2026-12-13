@@ -1,0 +1,158 @@
+import { createHash } from "node:crypto"
+import { z } from "zod"
+import { sha256Json } from "../../../src/persistence.ts"
+import { runContainedPath } from "../../../src/store.ts"
+import { checkPacket, type decisionChecker } from "./decision-check.ts"
+import type { DecisionAccess, DecisionRecovery } from "./decision-recovery.ts"
+import { TOOL } from "./host.ts"
+import { publishReceipt, readReceipt } from "./journal.ts"
+import type { DeliveryHistory } from "./delivery.ts"
+
+type Checker = Awaited<ReturnType<typeof decisionChecker>>
+export type Decision = NonNullable<Awaited<ReturnType<DecisionRecovery["resolve"]>>>
+const hash = z.string().regex(/^[a-f0-9]{64}$/)
+const claim = z.strictObject({ turn: hash, evidence: hash, proposalSha256: hash, attempt: hash })
+const failure = claim.extend({ failed: z.literal(true) })
+const review = claim.extend({
+  outcome: z.enum(["supports", "challenges", "missing"]),
+  issue: z.enum(["none", "unsupported", "contradiction", "missing", "method", "alternative", "format"]),
+  source: z.number().int().min(1).max(6), quoteSha256: hash,
+})
+const digest = (text: string) => createHash("sha256").update(text).digest("hex")
+const path = (access: DecisionAccess, turn: string, suffix: string) =>
+  runContainedPath(access.directory, access.runId, "decision-check", turn + "-" + suffix + ".json")
+
+// Don't substitute a review for inspection, a pause, or a ledger operation.
+// This conservatively recognizes decision requests without consulting summaries.
+export function requestsDecision(question: string) {
+  if (/\b(?:alg_investigation|record_finding|render_report|set_next_measurement|method_\w+|diagnostics|procedure|investigation status|status update|progress report|wait|acknowledge|hold off|inspect only|read only|do not answer|don't answer)\b/i.test(question)) return false
+  return /\b(?:decide|assess|reassess|evaluate|determine|conclude|adjudicate|recommend|diagnose|compare|verify|resolve)\b|\b(?:is|are|was|were|does|do|can|could|should|would|did|has|have|which|why|how|what)\b[^?\n]{1,384}\?/i.test(question)
+}
+
+// Only exact, completed, unchanged calls count as repetition. Never block
+// a source refresh or assume that all decision-relevant facts are known.
+function repeated(packet: Decision) {
+  const seen = new Set<string>()
+  let repeats = 0
+  for (const row of packet.history) {
+    if (row.type !== "assistant") continue
+    for (const part of row.content) {
+      if (part.type !== "tool" || part.executed || part.state.status !== "completed") continue
+      const {input, content} = part.state
+      const observation = part.name === TOOL && ["status", "method_status", "method_feedback"].includes(String(input.action))
+      if (!observation && !packet.sources.some(s => s.reference.split("#")[0] === input.path)) continue
+      const key = sha256Json([part.name, input, content])
+      if (seen.has(key)) repeats++
+      seen.add(key)
+    }
+  }
+  return repeats
+}
+
+// A terminal support receipt is specific to the proposed bytes. It never
+// turns a different owner response or a later observation into a checked fact.
+export async function decisionState(access: DecisionAccess, packet: Decision) {
+  for (const slot of [2, 1]) {
+    const entry = await readReceipt(path(access, packet.turn, slot + "-claim"), claim)
+    if (!entry) continue
+    const terminal = await readReceipt(path(access, packet.turn, slot + "-review"), z.union([review, failure]))
+    if (entry.turn !== packet.turn || (terminal && (entry.turn !== terminal.turn || entry.attempt !== terminal.attempt ||
+        entry.evidence !== terminal.evidence || entry.proposalSha256 !== terminal.proposalSha256)))
+      throw new Error("DECISION_RECEIPT_MISMATCH")
+    const current = entry.evidence === packet.evidence
+    return {slot, entry, current, result: current && terminal && "outcome" in terminal ? terminal : undefined,
+      pending: !terminal}
+  }
+}
+
+// A model may answer without calling the tool or change the proposed answer
+// after support. Only a completed owner answer can close this observation.
+export async function deliveredDecision(recovery: DecisionRecovery, agent: string, access: DecisionAccess) {
+  const rows = await access.history()
+  const last = rows.at(-1)?.type === "idle" ? rows.length - 2 : rows.length - 1
+  const final = rows[last]
+  if (final?.type !== "assistant" || final.agent !== agent || final.finish !== "stop" ||
+      final.retry || final.error || !final.time.completed || final.content.some(p => p.type === "tool")) return
+  const answer = final.content.flatMap(p => p.type === "text" ? [p.text] : []).join("\n")
+  if (!answer.trim()) return
+  const history = async (): Promise<DeliveryHistory> => {
+    if (sha256Json(rows) !== sha256Json(await access.history())) throw new Error("DECISION_DELIVERY_STALE")
+    return rows.slice(0, last)
+  }
+  const packet = await recovery.resolve(agent, false, {...access, history}, true)
+  if (!packet?.complete) return
+  const state = await decisionState(access, packet)
+  if (!state) return
+  const matched = state.result?.outcome === "supports" && state.result.proposalSha256 === digest(answer)
+  const record = { turn: packet.turn, evidence: packet.evidence, proposalSha256: state.entry.proposalSha256,
+    answerSha256: digest(answer), message: sha256Json(final.id), review: state.result ? sha256Json(state.result) : null,
+    matched }
+  await history()
+  const file = path(access, packet.turn, "delivery")
+  if (!await publishReceipt(file, record) && sha256Json(await readReceipt(file, z.unknown())) !== sha256Json(record))
+    throw new Error("DECISION_DELIVERY_CONFLICT")
+  if (matched) return {packet, answer, answerId: final.id, record}
+}
+
+export async function decisionGuidance(access: DecisionAccess, packet: Decision) {
+  const state = await decisionState(access, packet)
+  const checked = state?.result
+  const ready = packet.complete && !state?.pending && state?.slot !== 2 && checked?.outcome !== "supports"
+  const repeats = repeated(packet)
+  const direction = [
+    "Follow the current user's request. If asked only to inspect, wait, or acknowledge, do exactly that and skip review.",
+    "For a decision, answer every part in the requested format using inspected evidence. Prior waiting instructions have expired.",
+    "Saved methods are suggestions only. No ledger, status or method feedback is required. Read again only for a concrete gap or freshness need.",
+    repeats ? "Repeated calls returned unchanged information. Stop repeating those calls." : "",
+    !packet.complete ? "Evidence coverage is incomplete. Obtain missing sources or report the limits. No verified result." :
+    checked?.outcome === "supports" ? "The checker supported your proposal. Return its exact text now, with no preface." :
+    (checked ? "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + "). " : "") +
+      (ready ? "Before answering a decision, call check_decision with proposal equal to the complete final response as a string, including citations. If records are insufficient, propose a qualified answer identifying the gap." :
+        "No further review is available. Report the unresolved issue honestly and finish without claiming verification."),
+  ].filter(Boolean).join(" ")
+  return {direction, ready, repeats}
+}
+
+export async function checkDecision(checker: Checker, recovery: DecisionRecovery, access: DecisionAccess,
+  sessionID: string, agent: string, proposal: string) {
+  const resolve = () => recovery.resolve(agent, false, access, true)
+  const packet = await resolve()
+  if (!packet?.complete || !requestsDecision(packet.question) || !proposal.trim() || Buffer.byteLength(proposal) > 6144)
+    throw new Error("DECISION_EVIDENCE_OR_PROPOSAL_INCOMPLETE")
+  const state = await decisionState(access, packet)
+  const proposalSha256 = digest(proposal)
+  if (state?.pending || state?.slot === 2 || state?.result?.outcome === "supports" ||
+      (state?.result && state.entry.proposalSha256 === proposalSha256))
+    throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
+  const slot = state ? 2 : 1
+  const attempt = sha256Json([packet.turn, packet.evidence, proposalSha256, slot])
+  const key = {turn: packet.turn, evidence: packet.evidence, proposalSha256, attempt}
+  const recheck = async () => {
+    const fresh = await resolve()
+    if (!fresh?.complete || fresh.turn !== packet.turn || fresh.evidence !== packet.evidence)
+      throw new Error("DECISION_REVIEW_STALE")
+  }
+  const input = {sessionID, agent, proposal, question: packet.question, sources: packet.sources, recheck, attempt}
+  checkPacket(input)
+  await recheck()
+  if (!await publishReceipt(path(access, packet.turn, slot + "-claim"), key))
+    throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
+  const terminal = path(access, packet.turn, slot + "-review")
+  let result: z.infer<typeof review>
+  try {
+    const { outcome, issue, source, quote } = await checker.check(input)
+    result = review.parse({...key, outcome, issue, source, quoteSha256: digest(quote)})
+    await recheck()
+  } catch (error) {
+    await publishReceipt(terminal, { ...key, failed: true })
+    throw error
+  }
+  if (!await publishReceipt(terminal, result))
+    throw new Error("DECISION_REVIEW_ALREADY_RESERVED")
+  const { outcome, issue, source } = result
+  return {
+    outcome, issue, proposalSha256, attempt, reviewDigest: sha256Json(result), reference: packet.sources[source - 1]!.reference,
+    next: outcome === "supports" ? "Return the exact proposal now." :
+      slot === 1 ? "Revisit this issue and check a revised proposal once." : "Report the unresolved limitation. No review remains.",
+  }
+}

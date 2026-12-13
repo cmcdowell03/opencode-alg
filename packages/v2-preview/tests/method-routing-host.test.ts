@@ -34,6 +34,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   const histories = new Map<string, NativeRow[]>()
   const hooks = new Map<string, (request: SessionContext) => Promise<void>>()
   let registered: Tool | undefined
+  let review: ((packet: {question: string; proposal: string; sources: {reference: string; content: string}[]}) => object) | undefined
   let sequence = 0
   let sourceAllowed = true
   let permitted = true
@@ -65,6 +66,14 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
       location: { directory }, data: [{ id: "trial", name: "Trial", path: join(directory, trialPath), content: trialContent }],
     }) },
     session: {
+      async generate({sessionID, prompt}: {sessionID: string; prompt: string}) {
+        const request = {...makeRequest(sessionID, prompt), options: {}} as SessionContext
+        await hooks.get("generate")?.(request)
+        const part = request.messages[0]?.content[0]
+        if (!review || part?.type !== "text") throw new Error("UNEXPECTED_REVIEW")
+        expect(Object.keys(request.tools)).toHaveLength(0)
+        return {text: JSON.stringify(review(JSON.parse(part.text)))}
+      },
       hook, context: async ({ sessionID }: { sessionID: string }) => {
         if (beforeHistory) await beforeHistory(sessionID)
         return history(sessionID)
@@ -102,6 +111,7 @@ async function host(directory: string, overrides: Record<string, unknown> = {}, 
   }
   return {
     detach,
+    onReview: (callback: NonNullable<typeof review>) => { review = callback },
     callResult,
     history,
     idle: (sessionID: string) => hooks.get("experimental.idle")?.({ sessionID } as SessionContext),
@@ -303,6 +313,132 @@ async function isolated(run: (directory: string, attach: typeof host) => Promise
 const learningSuffix = " " + learningRequestHint
 
 const recoveryOptions = { graphMemory: "references", graphRecovery: true, readOnlyCacheSourceBytes: true }
+const completionOptions = {...recoveryOptions, decisionCompletion: true}
+
+test("inspection and status retain their normal tools, and incomplete or omitted sources cannot be checked", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "mixed"
+    const check = () => h.call(id, "check_decision", {proposal: "No change"})
+    h.user(id, "Evaluate record.md. Inspect only and wait for a decision request.")
+    h.markdown(id, "record.md", "Trusted observation")
+    expect((await h.request(id)).actions).not.toContain("check_decision")
+    expect((await check()).ok).toBeFalse()
+    h.user(id, "What is the investigation status for record.md?")
+    expect((await h.request(id)).actions).toContain("status")
+    expect((await check()).ok).toBeFalse()
+    h.user(id, "Check this. Decide from record.md and packet.json.")
+    expect((await check()).ok).toBeFalse()
+    h.rows(id, [{id: "P", n: 5}])
+    h.markdown(id, "counter.md", "Contradicting observation")
+    let checks = 0
+    h.onReview(({sources}) => {
+      checks++
+      expect(sources.map(row => row.reference).sort()).toEqual(["counter.md", "packet.json#P", "record.md"])
+      return checks === 1 ? {bad: true} : {outcome: "supports", issue: "none", source: 1, quote: "Trusted observation"}
+    })
+    expect((await check()).error).toBe("DECISION_CHECK_INVALID")
+    expect((await check()).outcome).toBe("supports")
+    expect((await check()).ok).toBeFalse()
+    expect(checks).toBe(2)
+  }), ioTimeoutMs)
+
+test("only the reviewed bytes can receive delivery credit at idle and the receipt contains no prompt or answer", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    for (const id of ["exact", "drift"]) {
+      h.user(id, "Assess private.md")
+      h.markdown(id, "private.md", "Observation A")
+      h.onReview(() => ({outcome: "supports", issue: "none", source: 1, quote: "Observation A"}))
+      const proposal = id === "exact" ? "Private direct response" : "A different response"
+      expect((await h.call(id, "check_decision", {proposal})).outcome).toBe("supports")
+      h.answer(id)
+      await h.idle(id)
+      await h.idle(id)
+    }
+    const names = (await readdir(directory, {recursive: true})).filter(name => name.endsWith("-delivery.json"))
+    const rows = await Promise.all(names.map(name => readFile(join(directory, name), "utf8")))
+    expect(rows.map(row => JSON.parse(row).matched).sort()).toEqual([false, true])
+    expect(rows.join("")).not.toMatch(/private|response|Observation/i)
+  }), ioTimeoutMs)
+
+test("decision completion checks the active proposal once per revision and reopens a challenge across a cut", () =>
+  isolated(async (directory, attach) => {
+    const id = "check-after-cut", question = "Decide from notes.md.", content = "The measured value was 12."
+    const h = await attach(directory, completionOptions)
+    h.user(id, question)
+    h.markdown(id, "notes.md", content)
+    let calls = 0
+    h.onReview(packet => {
+      calls++
+      expect(packet).toMatchObject({question, proposal: "It was 13.", sources: [{reference: "notes.md", content}]})
+      return {outcome: "challenges", issue: "contradiction", source: 1, quote: "value was 12."}
+    })
+    const first = await h.request(id, question)
+    expect(first.actions).toEqual(["check_decision"])
+    const proposed = {proposal: "It was 13."}
+    expect((await h.call(id, "check_decision", proposed)).outcome).toBe("challenges")
+    expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
+    h.cut(id, "running")
+    await h.request(id, "Compress", true)
+    h.replace(id, [])
+    h.cut(id, "completed")
+    const resumed = await h.request(id)
+    expect(JSON.stringify(resumed.request.system)).toContain("contradiction")
+    h.onReview(packet => {
+      calls++
+      expect(packet.question).toBe(question)
+      return {outcome: "supports", issue: "none", source: 1, quote: "value was 12."}
+    })
+    const approved = await h.call(id, "check_decision", {proposal: "It was 12."})
+    expect(approved.proposalSha256).toBe(hash("It was 12."))
+    expect((await h.request(id)).actions).not.toContain("check_decision")
+    expect((await h.call(id, "check_decision", {proposal: "Third answer"})).ok).toBeFalse()
+    expect(calls).toBe(2)
+  }), ioTimeoutMs)
+
+test("checks require authorization, complete evidence and the same decision during generation", () =>
+  isolated(async (directory, attach) => {
+    const id = "review-race"
+    const denied = await attach(directory, recoveryOptions)
+    const proposed = {proposal: "Measurement passed."}
+    expect((await denied.call(id, "check_decision", proposed)).ok).toBeFalse()
+    await expect(attach(directory, {decisionCompletion: true})).rejects.toThrow("DECISION_COMPLETION_REQUIRES")
+    const h = await attach(directory, completionOptions)
+    h.user(id, "Evaluate new.md and old.md.")
+    h.markdown(id, "new.md", "Measurement is 8.")
+    expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
+    h.markdown(id, "old.md", "Cutoff is 7.")
+    h.blockSourcePath()
+    expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
+    h.allowSourcePath()
+    let calls = 0
+    h.onReview(() => {
+      calls++
+      h.user(id, "New question")
+      return {outcome: "supports", issue: "none", source: 1, quote: "Measurement is 8."}
+    })
+    expect((await h.call(id, "check_decision", proposed)).ok).toBeFalse()
+    expect(calls).toBe(1)
+    expect((await h.request(id)).actions).not.toContain("check_decision")
+  }), ioTimeoutMs)
+
+test("unchanged observations trigger guidance while a new source or explicit ledger request remains available", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    const id = "repeat"
+    h.user(id, "Evaluate notes.md")
+    h.markdown(id, "notes.md", "First result")
+    await h.call(id, "status")
+    await h.call(id, "status")
+    const {request} = await h.request(id)
+    expect(JSON.stringify(request.system)).toContain("unchanged information")
+    h.user(id, "Call alg_investigation status for notes.md")
+    expect((await h.request(id)).actions).toContain("status")
+    h.markdown(id, "notes.md", "Updated result")
+    expect((await h.call(id, "check_decision", {proposal: "Old answer"})).ok).toBeFalse()
+  }), ioTimeoutMs)
+
 function restored(request: SessionContext) {
   return request.messages.filter(row => JSON.stringify(row).includes("ALG prior observations"))
 }

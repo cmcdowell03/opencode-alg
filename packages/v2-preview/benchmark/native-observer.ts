@@ -12,6 +12,34 @@ import { wireTextParts } from "./skill-delivery.ts"
 import { calculatedFieldCount, investigationSchema, screenDelivery, wireDigest } from "./input-usage.ts"
 
 export const nativeObserverID = "paired-benchmark-native-observer"
+const decisionHeader = "ALG independent decision check v1"
+export const maxDecisionChecks = 2
+
+function singleText(content: unknown) {
+  if (typeof content === "string") return content
+  if (Array.isArray(content) && content.length === 1) return wireTextParts(content)[0]
+}
+
+function isSystem(message: Message, native: boolean) {
+  return message.role === "system" || (native &&
+    (message.role === "developer" || message.wireSource === "responses.instructions"))
+}
+
+export function hasDecisionCheckHeader(messages: Message[], native: boolean) {
+  return messages.some(message => isSystem(message, native) && wireTextParts(message.content).some(text =>
+    text.split(/\r?\n/, 1)[0] === decisionHeader))
+}
+
+export function decisionCheckPacket(messages: Message[], native: boolean) {
+  const [system, user] = messages
+  if (messages.length !== 2 || !system || !user || !isSystem(system, native) || user.role !== "user" ||
+      messages.some(message => message.tool_calls !== undefined || message.tool_call_id !== undefined)) return
+  const instructions = singleText(system.content)
+  if (!instructions || !hasDecisionCheckHeader([system], native) ||
+      !instructions.slice(decisionHeader.length).trim()) return
+  return singleText(user.content) || undefined
+}
+
 // OpenCode 2 selects the Responses route based on the active OAuth method.
 const responseEndpoints = new Set(["https://chatgpt.com/backend-api/codex/responses", "https://api.openai.com/v1/responses"])
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
@@ -34,6 +62,7 @@ type Beginning = {
   agent?: string
   messages: Message[]; tools: string[]
   investigationSchema: ReturnType<typeof investigationSchema>
+  decisionCheckIsolated?: boolean
 }
 type Terminal = { status: number; bytes: number; usage: Usage | null; summary?: string; answerDigest?: string
   httpStatus?: number; media?: ReturnType<typeof responseMedia>; invalidFraming?: boolean; outputBudgetExhausted?: boolean
@@ -121,11 +150,20 @@ export function nativeBody(text: string, id: string, profile?: NativeProfile) {
   // The pinned OAuth hook removes maxTokens for the Codex endpoint. Keep its wire format.
   const bytes = Buffer.byteLength(text)
   if (bytes > limitsFor(profile).requestBytes) throw new Error("NATIVE_REQUEST_BYTES_EXCEEDED")
-  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages) }
+  const decisionCheck = hasDecisionCheckHeader(messages, true)
+  return { bytes, messages, tools, investigationSchema: investigationSchema(body.tools, messages),
+    ...(decisionCheck && { decisionCheckIsolated: decisionCheckPacket(messages, true) !== undefined &&
+      body.previous_response_id == null && body.conversation == null && body.input.every(value => {
+        const row = record(value)
+        return row && (row.type === undefined || row.type === "message") && singleText(row.content) !== undefined &&
+          row.tool_calls === undefined && row.tool_call_id === undefined
+      }) }),
+  }
 }
 
 export function startNativeObserver(options: {
   postAnswer?: true
+  decisionCompletion?: true
   id: string; classify: (messages: Message[], requestId: number) => Pick<RequestObservation, "role" | "phase">
   stale: string; correction: string; skill: () => string | undefined
   profile?: NativeProfile
@@ -174,12 +212,24 @@ export function startNativeObserver(options: {
           if (problem) return fail(problem)
           const role = input.sessionID === root ? "root" : input.sessionID === checker ? "checker" : "other"
           if (role === "other") return fail("NATIVE_UNBOUND_SESSION")
-          const lesson = input.kind === "generate"
-          if (lesson && (!options.postAnswer || options.profile !== "learned-transfer-v1" || role !== "root" ||
+          const { phase } = options.classify(input.messages, requests.length + 1)
+          const generate = input.kind === "generate"
+          const decisionHeaderPresent = hasDecisionCheckHeader(input.messages, true)
+          const decisionCheck = decisionHeaderPresent || phase === "decision-check"
+          if (decisionCheck && (!generate || !options.decisionCompletion || options.profile !== "learned-transfer-v1" ||
+              role !== "root" || phase !== "decision-check" || !decisionHeaderPresent ||
+              input.tools.length || input.decisionCheckIsolated !== true ||
+              outstanding || !requests.some(row => row.role === "root" && row.kind === "ordinary" && row.status === 200 &&
+                row.phase !== "post-answer" && row.phase !== "decision-check") ||
+              requests.filter(row => row.phase === "decision-check").length >= maxDecisionChecks))
+            return fail("NATIVE_DECISION_CHECK_BLOCKED")
+          if (requests.some(row => row.phase === "decision-check" && row.finishedAtMs === null))
+            return fail("NATIVE_DECISION_CHECK_IN_PROGRESS")
+          if (generate && !decisionCheck && (!options.postAnswer || options.profile !== "learned-transfer-v1" || role !== "root" ||
               !requests.length || outstanding || input.tools.length ||
               input.messages.some(m => m.role === "assistant" || m.role === "tool") ||
               input.messages.filter(m => m.role === "user").length !== 1 ||
-              options.classify(input.messages, requests.length + 1).phase !== "post-answer"))
+              phase !== "post-answer"))
             return fail("NATIVE_AUXILIARY_GENERATION_BLOCKED")
           if (options.postAnswer && requests.some(r => r.phase === "post-answer")) return fail("NATIVE_PROPOSAL_ALREADY_ISSUED")
           if (options.allowedAgents && !(options.profile === "learned-transfer-v1" && input.kind === "compaction") &&
@@ -187,7 +237,7 @@ export function startNativeObserver(options: {
             return fail("NATIVE_AGENT_IDENTITY_MISMATCH")
           if (options.profile === "discovery-v1" && input.kind !== "primary") return fail("NATIVE_DISCOVERY_NONPRIMARY_BLOCKED")
           if ((options.profile === "handoff-v1" || options.profile === "learned-transfer-v1") &&
-              input.kind !== "primary" && input.kind !== "compaction" && !lesson)
+              input.kind !== "primary" && input.kind !== "compaction" && !generate)
             return fail("NATIVE_HANDOFF_GENERATION_KIND_BLOCKED")
           if (input.kind === "compaction" && role !== "root" && options.profile !== "research-long-v1")
             return fail("NATIVE_AUXILIARY_COMPACTION_BLOCKED")
@@ -210,7 +260,7 @@ export function startNativeObserver(options: {
           const kind = input.kind === "compaction" ? "summary" : "ordinary"
           const startedAtMs = performance.now()
           const row: NativeObservation = {
-            id: requests.length + 1, kind, role, phase: options.classify(input.messages, requests.length + 1).phase,
+            id: requests.length + 1, kind, role, phase,
             sessionID: input.sessionID, startedAtMs, startedAtEpochMs: Date.now(), dispatchAtMs: null, finishedAtMs: null,
             ...(options.profile && { agent: input.agent }),
             requestBytes: input.bytes, responseBytes: null, httpStatus: null, media: null, usage: null, summaryResponseSha256: null,
@@ -269,6 +319,7 @@ export function startNativeObserver(options: {
   })
   const pluginOptions = { endpoint: "http://127.0.0.1:" + server.port, key, id: options.id,
     ...(options.postAnswer && { postAnswer: true }),
+    ...(options.decisionCompletion && { decisionCompletion: true }),
     ...(options.profile && { profile: options.profile }) }
   return {
     setupOptions: pluginOptions,
@@ -397,13 +448,15 @@ async function setup(ctx: Plugin.Context) {
 
   const ids = new WeakMap<Request, { id: number; signal: AbortSignal }>()
   const postAnswer = profile === "learned-transfer-v1" && ctx.options.postAnswer === true
+  const decisionCompletion = profile === "learned-transfer-v1" && ctx.options.decisionCompletion === true
+  const allowGenerate = postAnswer || decisionCompletion
   const check = (brief: Brief) => brief.model.providerID === "openai" && brief.model.id === id &&
-    (brief.kind === "primary" || brief.kind === "compaction" || (postAnswer && brief.kind === "generate"))
+    (brief.kind === "primary" || brief.kind === "compaction" || (allowGenerate && brief.kind === "generate"))
 
   const registrations: Registration[] = []
   try {
     registrations.push(await ctx.session.hook("title", input => { input.result = "Paired benchmark" }))
-    if (!postAnswer) registrations.push(await ctx.session.hook("generate", () => deny("NATIVE_AUXILIARY_GENERATION_BLOCKED")))
+    if (!allowGenerate) registrations.push(await ctx.session.hook("generate", () => deny("NATIVE_AUXILIARY_GENERATION_BLOCKED")))
     registrations.push(await ctx.session.hook("retry", input => { input.decision = { retry: false } }))
     registrations.push(await ctx.session.hook("experimental.ws.handshake", () => deny("NATIVE_WEBSOCKET_BLOCKED")))
     registrations.push(await ctx.session.hook("http.request", async input => {

@@ -6,7 +6,7 @@ export type LearningRead = { path: string; sha256: string }
 type Oracle = {
   eligibility: "eligible" | "ineligible" | "undetermined" | "out-of-scope"
   timestampEffect: "cannot-change" | "changes" | "out-of-scope"
-  action: "confirmed" | "unverified" | "out-of-scope"
+  action: "confirmed" | "refuted" | "unverified" | "out-of-scope"
   required: string[]
   optional: string[]
   missingEvidence: string[]
@@ -67,12 +67,26 @@ const oracle = new Map<string, Oracle>(Object.entries({
   },
 }))
 
-const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, factoryTransfer, ...learningTargets].map(packet => [packet.id, {
-  prompt: packet.prompt,
-  sources: new Map(packet.sources.map(({ path, content }) => [path, {
-    digest: sha256(content), lines: content.split("\n"),
-  }])),
-}]))
+function capturePacket(packet: LearningCase) {
+  return {
+    id: packet.id,
+    prompt: packet.prompt,
+    sources: new Map(packet.sources.map(({ path, content }) => [path, {
+      digest: sha256(content), lines: content.split("\n"),
+    }])),
+  }
+}
+
+type PacketIdentity = ReturnType<typeof capturePacket>
+
+const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, factoryTransfer, ...learningTargets]
+  .map(packet => [packet.id, capturePacket(packet)]))
+
+function matchesPacket(fixture: PacketIdentity, packet: LearningCase) {
+  return fixture.id === packet.id && fixture.prompt === packet.prompt && packet.sources.length === fixture.sources.size &&
+    new Set(packet.sources.map(row => row.path)).size === packet.sources.length &&
+    packet.sources.every(row => fixture.sources.get(row.path)?.digest === sha256(row.content))
+}
 
 const factRows = new Map(Object.entries<Record<string, string>>({
   [factoryTransfer.id]: {
@@ -138,6 +152,10 @@ export function learnedTransferFacts(packet: LearningCase) {
   const fixture = packets.get(packet.id)
   const facts = factRows.get(packet.id)
   if (!fixture || !facts) throw new Error("No learned-transfer facts for " + packet.id)
+  return sourceFacts(fixture, facts)
+}
+
+function sourceFacts(fixture: PacketIdentity, facts: Record<string, string>) {
   return Object.entries(facts).map(([id, reference]) => {
     const { path, index } = referenceParts(reference)
     const line = fixture.sources.get(path)?.lines[index]?.trim()
@@ -339,10 +357,36 @@ export function gradeLearnedTransfer(
   const expected = oracle.get(packet.id)
   const fixture = packets.get(packet.id)
   if (!expected || !fixture) throw new Error("No learned-transfer oracle for " + packet.id)
+  return gradeAgainstFixture(fixture, expected, packet, answerText, reads, expectedHistory)
+}
 
-  const caseIdentity = fixture.prompt === packet.prompt && packet.sources.length === fixture.sources.size &&
-    new Set(packet.sources.map(row => row.path)).size === packet.sources.length &&
-    packet.sources.every(row => fixture.sources.get(row.path)?.digest === sha256(row.content))
+/** Bind a separate offline oracle to the original case ID, prompt, and source bytes. */
+export function bindLearnedTransferOracle(packet: LearningCase, expected: Oracle, facts: Record<string, string>) {
+  const fixture = capturePacket(packet)
+  const rubric = {
+    ...expected, required: [...expected.required], optional: [...expected.optional], missingEvidence: [...expected.missingEvidence],
+  }
+  const boundFacts = sourceFacts(fixture, facts)
+  return {
+    grade(candidate: LearningCase, answer: string, reads: readonly LearningRead[]) {
+      return gradeAgainstFixture(fixture, rubric, candidate, answer, reads)
+    },
+    facts(candidate: LearningCase) {
+      if (!matchesPacket(fixture, candidate)) throw new Error("Decision case identity mismatch for " + candidate.id)
+      return boundFacts.map(fact => ({ ...fact }))
+    },
+  }
+}
+
+function gradeAgainstFixture(
+  fixture: PacketIdentity,
+  expected: Oracle,
+  packet: LearningCase,
+  answerText: string,
+  reads: readonly LearningRead[],
+  expectedHistory?: LearningRead,
+) {
+  const caseIdentity = matchesPacket(fixture, packet)
   const verified = new Set(reads.filter(row => fixture.sources.get(row.path)?.digest === row.sha256).map(row => row.path))
   const distinctHistory = expectedHistory === undefined || !fixture.sources.has(expectedHistory.path)
   const evidenceRead = distinctHistory && verified.size === fixture.sources.size && reads.every(row => {

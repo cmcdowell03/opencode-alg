@@ -11,6 +11,7 @@ import { learnedTransferActions, learnedTransferHistoryPath, learnedTransferNati
 import { scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { methodCandidate } from "./method-transfer-script.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
+import { decisionCheckPacket, hasDecisionCheckHeader, nativeBody, startNativeObserver } from "./native-observer.ts"
 import { limitsFor } from "./native-provider.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
@@ -18,6 +19,97 @@ import { generalizationCases } from "./generalization-cases.ts"
 
 const bundleSha256 = "b".repeat(64)
 const methodDigest = "c".repeat(64)
+
+test("decision action receipts only disclose acknowledged outcomes and matching raw proposal digests", () => {
+  const proposal = "{ \"missingEvidence\": [\"café\"] }\n"
+  const proposalSha256 = sha256(proposal)
+  const make = (id: string, result: object) => ({ type: "assistant", content: [{
+    type: "tool", name: "alg_investigation", id, state: { status: "completed",
+      input: { action: "check_decision", proposal }, content: [{ type: "text", text: JSON.stringify(result) }] },
+  }] })
+  const ok = { ok: true, runtimeSha256: bundleSha256 }
+  const rows = [
+    make("valid", { ...ok, outcome: "supports", proposalSha256 }),
+    make("wrong-digest", { ...ok, outcome: "challenges", proposalSha256: sha256(proposal.trim()) }),
+    make("wrong-outcome", { ...ok, outcome: "other", proposalSha256 }),
+    make("refused", { ...ok, ok: false, outcome: "missing", proposalSha256 }),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  expect(learnedTransferActions(rows, bundleSha256).map(row =>
+    [row.action, row.reviewOutcome, row.proposalSha256])).toEqual([
+    ["check_decision", "supports", proposalSha256],
+    ["check_decision", "challenges", undefined],
+    ["check_decision", undefined, proposalSha256],
+    ["check_decision", undefined, undefined],
+  ])
+})
+
+const checkInstructions = "ALG independent decision check v1\nReturn a JSON review."
+const checkPacket = JSON.stringify({ question: "What happened?", proposal: "Answer", sources: [] })
+const checkSystem = { type: "message", role: "developer", content: checkInstructions }
+const checkUser = { type: "message", role: "user", content: [{ type: "input_text", text: checkPacket }] }
+const parseNativeRequest = (input: unknown[], extra = {}) =>
+  nativeBody(JSON.stringify({ model: "fixture", stream: true, input, ...extra }), "fixture")
+const checkWithImage = { ...checkUser, content: [...checkUser.content, { type: "input_image", image_url: "fixture" }] }
+
+test("decision check wire format requires exactly one instruction and one text packet", () => {
+  expect(parseNativeRequest([checkSystem, checkUser]).decisionCheckIsolated).toBe(true)
+  expect(parseNativeRequest([checkUser], { instructions: checkInstructions }).decisionCheckIsolated).toBe(true)
+  expect(decisionCheckPacket([{ ...checkSystem, role: "system" }, checkUser], false)).toBe(checkPacket)
+  expect(decisionCheckPacket([checkSystem, checkUser], false)).toBeUndefined()
+  expect(parseNativeRequest([checkSystem, checkWithImage]).decisionCheckIsolated).toBe(false)
+  expect(parseNativeRequest([checkSystem, checkUser, { type: "reasoning", content: [] }]).decisionCheckIsolated).toBe(false)
+  expect(parseNativeRequest([checkSystem, checkUser], { previous_response_id: "previous" }).decisionCheckIsolated).toBe(false)
+})
+
+test("native decision checks are isolated, owner-bound, final-only, serial, capped and metered", async () => {
+  const check = parseNativeRequest([checkSystem, checkUser])
+  const primary = parseNativeRequest([checkUser])
+  const hiddenContent = parseNativeRequest([checkSystem, checkWithImage])
+  const tools = parseNativeRequest([checkSystem, checkUser], { tools: [{ type: "function", name: "inspect" }] })
+  for (const mode of ["disabled", "profile", "early", "pressure", "wrong-kind", "wrong-owner", "hidden", "tools",
+    "unmatched", "overlap", "twice"]) {
+    const observer = startNativeObserver({
+      id: "fixture", profile: mode === "profile" ? "handoff-v1" : "learned-transfer-v1",
+      stale: "", correction: "", skill: () => undefined, ...(mode !== "disabled" && { decisionCompletion: true }),
+      classify: messages => ({ role: "root", phase: mode === "pressure" ? "pressure-1" :
+        hasDecisionCheckHeader(messages, true) ? "decision-check" : "final" }),
+    })
+    try {
+      observer.bindRoot("owner")
+      observer.bindChecker("other")
+      const rpc = async (path: string, value: unknown) => {
+        const response = await fetch(observer.setupOptions.endpoint + path, { method: "POST",
+          headers: { authorization: "Bearer " + observer.setupOptions.key }, body: JSON.stringify(value) })
+        await response.text()
+        return response.status
+      }
+      const finish = (id: number) => rpc("/finish", { id, terminal: { status: 200, bytes: 80,
+        usage: { input: 10, output: 5, total: 15 } } })
+      const root = { ...primary, sessionID: "owner", kind: "primary" }
+      if (mode !== "early") {
+        expect(await rpc("/begin", root)).toBe(200)
+        expect(await finish(1)).toBe(204)
+      }
+      const generate = { ...(mode === "tools" ? tools : mode === "hidden" ? hiddenContent :
+        mode === "unmatched" ? primary : check),
+        sessionID: mode === "wrong-owner" ? "other" : "owner", kind: mode === "wrong-kind" ? "primary" : "generate" }
+      const admitted = mode === "overlap" || mode === "twice"
+      expect(await rpc("/begin", generate)).toBe(admitted ? 200 : 409)
+      if (mode === "overlap") expect(await rpc("/begin", generate)).toBe(409)
+      if (mode === "twice") {
+        expect(await finish(2)).toBe(204)
+        expect(await rpc("/begin", root)).toBe(200)
+        expect(await finish(3)).toBe(204)
+        expect(await rpc("/begin", generate)).toBe(200)
+        expect(await finish(4)).toBe(204)
+        expect(observer.requests.map(row => row.phase)).toEqual(["final", "decision-check", "final", "decision-check"])
+        expect(observer.usage()).toBe(60)
+        expect(learnedTransferRequestMetrics(observer.requests, true, null).usage.total).toBe(60)
+        expect(await rpc("/begin", generate)).toBe(409)
+      }
+    } finally { observer.stop() }
+  }
+})
 
 test("ordered action receipts preserve provenance and sanitize rejected attempts", () => {
   const make = (id: string, input: object, result: object) => ({ type: "assistant", content: [{
