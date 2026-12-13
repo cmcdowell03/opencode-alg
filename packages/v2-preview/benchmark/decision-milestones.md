@@ -122,3 +122,16 @@ success, no wrong support, no unresolved review and no missing assignments.
 Report strict paired gains, losses and ties against each comparator and
 separate scope errors from incorrect eligibility or computation. Keep
 promotion and context reduction off.
+
+## Follow-up on missed proposals
+
+Use `--suite admission` for two development probes after the scope study.
+Take the rehearsal and relay tasks from the original transfer roster. Neither
+reached live dispatch before the earlier scope stop. These are known public
+fixtures. Test only whether the normal owner volunteers a qualifying
+proposal after compaction. Give no draft, tool instruction or saved method.
+Use the review configuration, qualification checks, limits and stop rules
+of the scope comparison. Keep the first refusal, malformed action or bypass
+in the count even on eventual success. Report acceptance, verified delivery
+and external correctness separately. Never pool these two probes with the
+frozen comparison or interpret them as a generalization test.

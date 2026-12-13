@@ -1,0 +1,92 @@
+import { scopePairs } from "./decision-replication.ts"
+
+export type ScopeGradeRow = Readonly<{
+  id: string
+  arm: "build" | "recovery" | "review"
+  passed: boolean
+  decision: Readonly<{passed: boolean}>
+  cut: boolean
+  linked: boolean
+  verified: boolean
+  wrongSupport: boolean
+  proposed: readonly (boolean | null)[]
+  reviews: readonly (string | null | undefined)[]
+  problem?: string | null
+  recovered?: number
+}>
+
+function review(row: ScopeGradeRow) {
+  const {proposed, reviews, linked, verified, passed} = row
+  const first = proposed[0]
+  const aligned = linked === true && proposed.length === reviews.length
+  const last = proposed.at(-1)
+  const supportedDelivery = aligned && verified === true && reviews.at(-1) === "supports"
+  const proposalMismatch = supportedDelivery && last !== passed
+  const challenges = reviews.filter(v => v === "challenges").length
+  const unanswered = supportedDelivery && !proposalMismatch ? 0 : challenges
+  const wrongSupport = Math.max(Number(row.wrongSupport === true), aligned
+    ? reviews.filter((v, i) => v === "supports" && proposed[i] === false).length : 0)
+  const legalSequence = reviews.length === 1 || (reviews.length === 2 && reviews[0] === "challenges")
+  const unresolved = !supportedDelivery || proposalMismatch || !legalSequence ||
+    proposed.some(p => typeof p !== "boolean")
+  return {unresolved, proposalMismatch, unanswered, wrongSupport,
+    absentProposal: Number(typeof first !== "boolean"),
+    correctChallenged: aligned ? reviews.filter((v, i) => v === "challenges" && proposed[i] === true).length : 0,
+    correctToWrong: Number(first === true && passed === false),
+    verifiedRepair: Number(!unresolved && !wrongSupport && first === false && reviews[0] === "challenges" && passed === true)}
+}
+
+export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[]) {
+  const {rows: roster} = await scopePairs()
+  const expected = roster.map(({entry, arm}) => ({caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm}))
+  const registered = new Set(expected.map(a => a.id))
+  const byId = new Map<string, T>()
+  const duplicates = new Set<string>(), unknown = new Set<string>()
+  for (const row of rows) {
+    if (byId.has(row.id)) duplicates.add(row.id)
+    if (!registered.has(row.id)) unknown.add(row.id)
+    byId.set(row.id, row)
+  }
+  const assignments = expected.map(a => {
+    const row = duplicates.has(a.id) ? undefined : byId.get(a.id)
+    const issues: string[] = []
+    if (!row) return {...a, row: undefined, grade: undefined, checks: undefined,
+      issues: [duplicates.has(a.id) ? "duplicate" : "missing"]}
+    if (row.arm !== a.arm) issues.push("arm mismatch")
+    if (row.problem) issues.push("runner problem")
+    if (typeof row.wrongSupport !== "boolean") issues.push("missing support assessment")
+    if (row.cut !== true) issues.push("missing handoff")
+    const gradeOK = typeof row.passed === "boolean" && row.passed === row.decision?.passed
+    if (!gradeOK) issues.push("grade mismatch")
+    const checks = a.arm === "review" ? review(row) : undefined
+    if (checks?.unresolved) issues.push("unresolved review")
+    if (checks?.proposalMismatch) issues.push("delivery/proposal grade mismatch")
+    if (checks?.wrongSupport) issues.push("wrong support")
+    if (checks?.correctToWrong) issues.push("lost first proposal success")
+    if (a.arm !== "review" && (row.reviews.length || row.proposed.length || row.verified || row.linked || row.wrongSupport))
+      issues.push("unexpected review activity")
+    return {...a, row, issues, checks, grade: gradeOK && row.arm === a.arm ? row.passed : undefined}
+  })
+  const compare = (arm: "build" | "recovery") => {
+    const counts = {wins: 0, losses: 0, ties: 0, missing: 0}
+    const pairs = assignments.filter(a => a.arm === "review").map(({caseId, grade, id}) => {
+      const baseline = assignments.find(a => a.caseId === caseId && a.arm === arm)!
+      const outcome = grade === undefined || baseline.grade === undefined ? "missing" :
+        grade === baseline.grade ? "ties" : grade ? "wins" : "losses"
+      counts[outcome]++
+      return {caseId, reviewId: id, comparatorId: baseline.id, outcome}
+    })
+    return {...counts, pairs}
+  }
+  const recovery = compare("recovery"), build = compare("build")
+  const events = {verifiedRepair: 0, correctToWrong: 0, correctChallenged: 0,
+    unanswered: 0, wrongSupport: 0, absentProposal: 0}
+  for (const {checks, issues} of assignments) {
+    if (!checks) continue
+    for (const key of Object.keys(events) as (keyof typeof events)[])
+      events[key] += key === "verifiedRepair" && issues.length ? 0 : checks[key]
+  }
+  const gate = !duplicates.size && !unknown.size && assignments.every(a => !a.issues.length) &&
+    events.verifiedRepair > 0 && !recovery.losses && !build.losses && !recovery.missing && !build.missing
+  return {gate, assignments, events, recovery, build, duplicates: [...duplicates], unknown: [...unknown]}
+}

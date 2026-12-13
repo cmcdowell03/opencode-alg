@@ -78,5 +78,7 @@ test("attempt correlation rejects a missing, reordered, repeated or refused gene
     attempt: undefined, error: "UNSUPPORTED_OR_INVALID_ACTION", proposalIssue: "missing"}
   expect(score({actions: [malformed, actions[1]], generations: generations.slice(1), checks: 1}))
     .toMatchObject({linked: false, reviews: ["UNSUPPORTED_OR_INVALID_ACTION", "supports"], proposed: [true]})
+  expect(score({actions: [{action: null, actionIssue: "missing"}, ...actions]}))
+    .toMatchObject({linked: false, unknownActions: ["missing"], reviews: ["challenges", "supports"]})
   expect(score({actions: actions.map(a => ({...a, reviewOutcome: "supports"}))}).wrongSupport).toBeTrue()
 })

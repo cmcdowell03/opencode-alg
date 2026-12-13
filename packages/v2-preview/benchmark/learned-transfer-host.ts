@@ -139,6 +139,8 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
       asObject(result.method) : undefined
     const saveDigest = typeof save?.digest === "string" && digestPattern.test(save.digest) ? save.digest : null
     const errorCode = acknowledged && typeof result.error === "string" && errorPattern.test(result.error) ? result.error : null
+    const actionIssue = action === null && errorCode === "UNSUPPORTED_OR_INVALID_ACTION" &&
+      result?.ok === false ? result.action_issue : undefined
     const issue = action === "check_decision" && (errorCode === "UNSUPPORTED_OR_INVALID_ACTION" || errorCode === "DECISION_PROPOSAL_INVALID") &&
       result?.ok === false ? result.proposal_issue : undefined
     const review = accepted && action === "check_decision" ? result : undefined
@@ -154,6 +156,7 @@ export function learnedTransferActions(rows: Awaited<ReturnType<typeof transcrip
         call.state.status === "completed" ? "UNVERIFIED_INVESTIGATION_RECEIPT" : "HOST_TOOL_" + call.state.status.toUpperCase()),
       saveDigest, decisionKind: safeToken(save?.decisionKind),
       ...(algCreateRejection && { algCreateRejection }),
+      ...((actionIssue === "missing" || actionIssue === "not_string" || actionIssue === "unknown") && {actionIssue}),
       ...((issue === "missing" || issue === "not_string" || issue === "empty" || issue === "too_large" ||
         issue === "extra_fields") && {proposalIssue: issue}),
       ...((reviewOutcome === "supports" || reviewOutcome === "challenges" || reviewOutcome === "missing") && { reviewOutcome }),

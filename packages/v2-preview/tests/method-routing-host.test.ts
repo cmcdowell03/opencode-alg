@@ -495,6 +495,14 @@ test("decision-only offers require the exact proposal and reject malformed argum
     const offer = (await h.request(id, question)).request.tools[TOOL]!.input
     expect(offer).toMatchObject({required: ["action", "proposal"], additionalProperties: false,
       properties: {proposal: {type: "string", minLength: 1, maxLength: 6144}}})
+    for (const [value, reason] of [[undefined, "missing"], [{privateKey: 1}, "not_string"], ["privateKey", "unknown"]] as const) {
+      const refusal = await h.call(id, "privateKey", {action: value, proposal: "sensitive"})
+      expect(refusal).toMatchObject({ok: false, error: "UNSUPPORTED_OR_INVALID_ACTION", action_issue: reason})
+      expect(JSON.stringify(refusal)).not.toMatch(/privateKey|sensitive/)
+    }
+    const retry = await h.request(id, question)
+    expect(JSON.stringify(retry.request.system)).toContain(TOOL)
+    expect(retry.request.tools[TOOL]!.description).toContain('action="check_decision"')
     for (const [fields, issue] of [
       [{}, "missing"], [{proposal: {privateValue: true}}, "not_string"],
       [{proposal: "  "}, "empty"], [{proposal: "é".repeat(3073)}, "too_large"],

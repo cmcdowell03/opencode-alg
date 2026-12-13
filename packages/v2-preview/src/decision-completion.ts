@@ -117,7 +117,7 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
     if (checked?.outcome === "supports") return "The checker supported your proposal. Return its exact text now, with no preface."
     const closed = "No further review is available. Report the unresolved issue honestly and finish without claiming verification."
     if (!checked) return ready
-      ? "Before answering a decision, call check_decision with proposal equal to the complete final response as a string, including citations. If records are insufficient, propose a qualified answer identifying the gap."
+      ? `Before answering, call ${TOOL} with exactly two fields. Set action to "check_decision" and proposal to the complete final response as a string, including citations. If the arguments are invalid, correct them once. A refusal earns no review credit. Identify any evidence gaps in the proposal.`
       : closed
     const focus = checked.issue === "scope"
       ? "Compare the proposal to the user's requested scope. Apply any specified treatment of excluded questions."

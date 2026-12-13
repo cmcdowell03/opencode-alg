@@ -20,6 +20,20 @@ import { generalizationCases } from "./generalization-cases.ts"
 const bundleSha256 = "b".repeat(64)
 const methodDigest = "c".repeat(64)
 
+test("unrecognized actions keep a fixed reason without echoing the argument or trusting foreign tool results", () => {
+  const rows = ["missing", "not_string", "unknown", "private", "missing"].map((reason, i) => ({
+    type: "assistant", content: [{type: "tool", name: "alg_investigation", id: "c" + i, state: {
+      status: "completed", input: {action: "private"}, content: [{type: "text", text: JSON.stringify({
+        ok: false, runtimeSha256: i === 4 ? "foreign" : bundleSha256,
+        error: "UNSUPPORTED_OR_INVALID_ACTION", action_issue: reason,
+      })}],
+    }}],
+  })) as unknown as Awaited<ReturnType<typeof transcript>>
+  const receipts = learnedTransferActions(rows, bundleSha256)
+  expect(receipts.map(a => a.actionIssue)).toEqual(["missing", "not_string", "unknown", undefined, undefined])
+  expect(JSON.stringify(receipts)).not.toContain("private")
+})
+
 test("decision action receipts only disclose acknowledged outcomes and matching raw proposal digests", () => {
   const proposal = "{ \"missingEvidence\": [\"café\"] }\n"
   const proposalSha256 = sha256(proposal)

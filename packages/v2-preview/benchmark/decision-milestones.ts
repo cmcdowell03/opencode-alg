@@ -56,8 +56,9 @@ function task(entry: typeof source, learning = false) {
 
 export function reviewChain(receipt: Receipt) {
   const actions = receipt.actions.filter(a => a.action === "check_decision")
+  const unknownActions = receipt.actions.filter(a => a.action === null).map(a => a.actionIssue ?? "unclassified")
   const generations = receipt.generations ?? []
-  const linked = actions.length > 0 && actions.length === generations.length && actions.length === receipt.checks &&
+  const linked = !unknownActions.length && actions.length > 0 && actions.length === generations.length && actions.length === receipt.checks &&
     new Set(generations.map(g => g.attempt)).size === generations.length &&
     actions.every((a, i) => a.accepted && a.acknowledged && a.reviewDigest && a.attempt && a.reviewOutcome &&
       generations[i]?.grade &&
@@ -66,7 +67,7 @@ export function reviewChain(receipt: Receipt) {
   const wrongSupport = actions.some(a => a.reviewOutcome === "supports" &&
     generations.some(g => g.attempt === a.attempt && g.grade?.passed === false))
   const first = receipt.trace.availability.find(a => a.phase === "final")
-  return {linked, reviews, wrongSupport, proposed: generations.map(g => g.grade?.passed ?? null),
+  return {linked, reviews, wrongSupport, unknownActions, proposed: generations.map(g => g.grade?.passed ?? null),
     fullReminder: receipt.fullReminder, repeatReads: receipt.trace.reads?.repeated,
     cut: receipt.compaction.manualObserved === 1 && first?.summaryRequestId != null,
     visible: first?.evidence?.facts?.filter(f => f.visible).length,
@@ -78,10 +79,11 @@ async function main() {
   const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
     study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
-  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" || v.suite === "replicate" || v.suite === "scope") &&
+  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" ||
+    v.suite === "replicate" || v.suite === "scope" || v.suite === "admission") &&
     (v.mode === "qualify" || v.mode === "live"))
   const replica = v.suite === "replicate" ? await replication() : undefined
-  const scope = v.suite === "scope" ? await scopePairs() : undefined
+  const scope = v.suite === "scope" ? await scopePairs() : v.suite === "admission" ? admissionProbes() : undefined
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
@@ -218,3 +220,10 @@ async function main() {
 }
 
 if (import.meta.main) await main()
+
+function admissionProbes() {
+  const targets = transferDecisions.slice(2)
+  assert.deepEqual(targets.map(e => e.packet.id), ["rehearsal-allocation-j39", "orchard-relay-n82"])
+  return {rows: targets.map(entry => ({entry, arm: "review" as const})),
+    digest: sha256(JSON.stringify(targets.map(e => [e.packet, e.answer])))}
+}

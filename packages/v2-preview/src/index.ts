@@ -1388,7 +1388,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
           const projected = request.tools[TOOL]
           if (projected && projected !== original) {
             const focused = { ...projected, description: guidance.ready
-              ? "Independently check a proposed decision against inspected sources. Use only when a decision is requested."
+              ? 'For an independent review send action="check_decision" and proposal containing the complete answer as one string. Use only for a requested decision.'
               : "Review is closed. Answer directly. Use status only for an explicit status request." }
             decisionTools.set(focused, original)
             request.tools = { ...request.tools, [TOOL]: focused }
@@ -1863,7 +1863,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             } : undefined
             const invalidCreate = known.success && known.data.action === "create"
             const proposalError = known.success && known.data.action === "check_decision" ? proposalIssue(input) : undefined
+            const action = input && typeof input === "object" ? Object.getOwnPropertyDescriptor(input, "action")?.value : undefined
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: "UNSUPPORTED_OR_INVALID_ACTION", contract,
+              ...(!known.success && {
+                action_issue: action === undefined ? "missing" : typeof action !== "string" ? "not_string" : "unknown",
+                retry: "No action ran. Use the exact action string offered in the current tool schema and supply its required fields.",
+              }),
               ...(proposalError && { proposal_issue: proposalError,
                 retry: "Send only action and proposal. Put the complete answer in a single nonempty string within the byte limit." }),
               ...(invalidCreate && { retry_arguments: createArguments }) }),
