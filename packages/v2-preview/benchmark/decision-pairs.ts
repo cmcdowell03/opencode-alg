@@ -35,6 +35,9 @@ function review(row: ScopeGradeRow) {
     ungradedProposals: proposed.filter(grade => typeof grade !== "boolean").length,
     correctChallenged: aligned ? reviews.filter((v, i) => v === "challenges" && proposed[i] === true).length : 0,
     correctToWrong: Number(first === true && passed === false),
+    // Count a lost revision separately from a lost initial success. A
+    // draft without a grade cannot establish a wrong-to-right transition.
+    lostCorrection: Number(aligned && first === false && proposed[1] === true && passed === false),
     verifiedRepair: Number(!unresolved && !wrongSupport && first === false && reviews[0] === "challenges" && passed === true)}
 }
 
@@ -73,6 +76,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (checks?.proposalMismatch) issues.push("delivery/proposal grade mismatch")
     if (checks?.wrongSupport) issues.push("wrong support")
     if (checks?.correctToWrong) issues.push("lost first proposal success")
+    if (checks?.lostCorrection) issues.push("lost corrected proposal")
     if (a.arm !== "review" && (row.reviews.length || row.proposed.length || row.verified || row.linked || row.wrongSupport))
       issues.push("unexpected review activity")
     return {...a, row, issues, checks, grade: gradeOK && row.arm === a.arm ? row.passed : undefined}
@@ -89,7 +93,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     return {...counts, pairs}
   }
   const recovery = compare("recovery"), build = compare("build")
-  const events = {verifiedRepair: 0, correctToWrong: 0, correctChallenged: 0,
+  const events = {verifiedRepair: 0, correctToWrong: 0, lostCorrection: 0, correctChallenged: 0,
     unanswered: 0, wrongSupport: 0, absentProposal: 0, ungradedProposals: 0}
   for (const {checks, issues} of assignments) {
     if (!checks) continue

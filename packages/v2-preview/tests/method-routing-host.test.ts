@@ -499,6 +499,30 @@ test("inspection and status retain their normal tools, and incomplete or omitted
     expect(checks).toBe(2)
   }), ioTimeoutMs)
 
+test("a second objection requires a decision on the evidence without granting verification or another check", () =>
+  isolated(async (directory, attach) => {
+    const h = await attach(directory, completionOptions)
+    for (const [id, verdict] of [
+      ["challenge", {outcome: "challenges", issue: "contradiction", source: 1, quote: "Gate A opened"}],
+      ["gap", {outcome: "missing", issue: "missing", source: 1, quote: "Gate A opened"}],
+    ] as const) {
+      h.user(id, "Did the gate open? Use gate.md.")
+      h.markdown(id, "gate.md", "Gate A opened")
+      h.onReview(() => verdict)
+      const check = (proposal: string) => h.call(id, "check_decision", {proposal})
+      expect((await check("Closed")).outcome).toBe(verdict.outcome)
+      const last = await check("Open")
+      expect(last.outcome).toBe(verdict.outcome)
+      expect(last.next).toContain("Preserve supported claims")
+      expect(last.next).toContain("report only genuine gaps")
+      expect(last.next).toContain("without claiming verification")
+      const after = await h.request(id)
+      expect(JSON.stringify(after.request.system)).toContain(last.next)
+      expect(after.actions).not.toContain("check_decision")
+      expect((await check("Try again")).error).toBe("DECISION_REVIEW_ALREADY_RESERVED")
+    }
+  }), ioTimeoutMs)
+
 test("only the reviewed bytes can receive delivery credit at idle and the receipt contains no prompt or answer", () =>
   isolated(async (directory, attach) => {
     const h = await attach(directory, completionOptions)

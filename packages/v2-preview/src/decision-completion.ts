@@ -154,6 +154,10 @@ export async function deliveredDecision(recovery: DecisionRecovery, agent: strin
   return {packet, answer, answerId: final.id, record}
 }
 
+// Exhausting review attempts says nothing about the sufficiency of the evidence.
+// The tool and the next owner turn must agree, including after a second challenge.
+const finalObjection = "No review remains. Test the objection against the request and sources. Preserve supported claims. Correct errors and report only genuine gaps. Disagreement alone does not make a conclusion unknown. Finish without claiming verification."
+
 export async function decisionGuidance(access: DecisionAccess, packet: Decision) {
   const state = await decisionState(access, packet)
   const checked = state?.result
@@ -162,16 +166,15 @@ export async function decisionGuidance(access: DecisionAccess, packet: Decision)
   function nextStep() {
     if (!packet.complete) return "Evidence coverage is incomplete. Obtain missing sources or report the limits. No verified result."
     if (checked?.outcome === "supports") return "The checker supported your proposal. Return its exact text now, with no preface."
-    const closed = "No further review is available. Report the unresolved issue honestly and finish without claiming verification."
     if (!checked) return ready
       ? `Before answering, call ${TOOL} with exactly two fields. Set action to "check_decision" and proposal to the complete final response as a string, including citations. If the arguments are invalid, correct them once. A refusal earns no review credit. Identify any evidence gaps in the proposal.`
-      : closed
+      : "No review is available. Decide from current evidence and report genuine gaps without claiming verification."
     const focus = checked.issue === "scope"
       ? "Compare the proposal to the user's requested scope. Apply any specified treatment of excluded questions."
       : "Reopen only the disputed point (" + checked.issue + ", source " + checked.source + ")."
     const response = ready
       ? "Test the objection against the request and sources. Preserve supported claims. If a correction is warranted, check the revised answer once. Otherwise keep the supported answer without claiming verification."
-      : closed
+      : finalObjection
     return focus + " " + response
   }
   const direction = [
@@ -256,6 +259,6 @@ export async function checkDecision(checker: Checker, recovery: DecisionRecovery
     ...(result.scope && {scope: result.scope, scopeSha256: result.scopeSha256}),
     next: outcome === "supports" ? "Return the exact proposal now." :
       slot === 1 ? "Test the objection. Recheck only a warranted revision. Never resubmit unchanged text or claim verification without support." :
-        "Report the unresolved limitation. No review remains.",
+        finalObjection,
   }
 }

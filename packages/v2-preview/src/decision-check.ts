@@ -25,6 +25,7 @@ const instructions = [
   'Return one JSON object with outcome, issue, source, quote. Only for supports, also include scope. No prose or markdown.',
   'Question keys number the original request clauses. For supports return scope in scopeFields order, one entry per field including collections. Use the integer clause number requesting that conclusion. For an unasked field use {"excluded":N} where clause N instructs the placeholder used. Example for three fields: [1,{"excluded":6},4]. A list of allowed values cannot justify an assertion. Check nested claims too. For prose ($) cite one number per conclusion.',
   'An optional ALG-Scope header declares the clause to match for each field. An excluded object fixes its placeholder. Null is unresolved. Never cite the header itself.',
+  'Check literal output constraints on every value, including list items. Challenge a format violation even if the conclusion is correct. Challenge a factual claim only when the evidence or reasoning warrants it.',
   'Use outcome "supports" with issue "none" when the evidence supports the exact response.',
   'Use outcome "challenges" with issue "unsupported", "contradiction", "method", "alternative", "format", or "scope" for a specific defect. Use "scope" for adding excluded claims or omitting a requested decision.',
   'Use outcome "missing" with issue "missing" when a necessary premise or observation is unavailable. Quote the available evidence nearest to the gap.',

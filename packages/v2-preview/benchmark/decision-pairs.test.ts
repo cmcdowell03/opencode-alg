@@ -53,6 +53,17 @@ test("fails closed on ambiguous identity, handoff, grade or review evidence", as
   expect(wrong.events).toMatchObject({wrongSupport: 1, verifiedRepair: 0})
 })
 
+test("losing a correct revision after a second challenge is visible even when both endpoints failed", async () => {
+  const path = {passed: false, decision: {passed: false}, verified: false, reviews: ["challenges", "challenges"]}
+  const score = await scoreScopePairs(change(path))
+  expect(score.events).toMatchObject({lostCorrection: 1, correctToWrong: 0, correctChallenged: 1, verifiedRepair: 0})
+  expect(score.gate).toBe(false)
+  for (const patch of [{linked: false}, {proposed: [null, true]}, {proposed: [false, null]},
+    {proposed: [true, true]}, {passed: true, decision: {passed: true}}]) {
+    expect((await scoreScopePairs(change({...path, ...patch}))).events.lostCorrection).toBe(0)
+  }
+})
+
 test("a verified repair cannot offset a lost success", async () => {
   const score = await scoreScopePairs(rows.map(row => row.arm !== "review" || row === repair ? row :
     {...row, passed: false, decision: {passed: false}, proposed: [true, false], reviews: ["challenges", "supports"]}))
