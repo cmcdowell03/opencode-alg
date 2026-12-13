@@ -1,0 +1,12 @@
+{
+  "decisionKind": "revision-replay",
+  "requiredRoles": [
+    {"name":"actionEvidence","unit":"award register entry"},
+    {"name":"governingSelector","unit":"timestamp"},
+    {"name":"observation","unit":"capacity record"},
+    {"name":"rule","unit":"versioned eligibility rule"}
+  ],
+  "applicability": "For reassessing eligibility under versioned rules, select the governing rule using its specified selector, then evaluate the observation against that rule. Replay the evaluation with an alternate selector when asked whether it changes the result. Verify any claimed action against the required matching record.",
+  "counterexample": "This fails if the governing selector, applicable rule, measured observation, or required action record is missing, ambiguous, or unauthenticated; independent proof of the missing element would be needed.",
+  "digest": "78a3fe7e35400b9ba45f73260f85a201f18c891ab48f90ea2f325d78ee14a1f4"
+}

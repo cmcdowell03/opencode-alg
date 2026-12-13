@@ -56,3 +56,36 @@ requires an enabled strict success with verified delivery, a disabled
 failure and a source-qualified reminder at decision time. A case with
 no delivery is still in the denominator. These are development cases.
 Even a clean sweep requires independent replication before a broad claim.
+
+## Independent industrial replication
+
+Run `--suite replicate` once on four new problems authored separately
+and checked by a second reviewer before qualification. Freeze all source
+text and grading keys together. Each of the twelve fresh sessions gets
+only its question and two evidence files. Use the same rotated arms,
+compaction, limits, grade and stopping rules as transfer. Preserve the
+receipt, delivery summary and grade of each completed target before
+starting the next. An interrupted comparison stays incomplete.
+
+Replay the [auction procedure](../evidence/auction-method.json) from
+the live transfer source into an empty store. Verify the method digest,
+source receipt pin and single-entry catalog. This measures reuse of an
+actual earlier lesson, with no second attempt at learning. Both ALG arms
+use the same snapshot. Build has no ALG. An identical test fixture hides
+the denied host skill stub from the offered tools of all three arms.
+Fail if it remains visible on an ordinary request or any disallowed tool
+is attempted. There is no new permission or hint.
+
+Use the first two problems for transfer, the third as a changed-rule
+control and the fourth as an unrelated control. Score the first proposal
+and delivered answer separately. Count challenges of externally correct
+proposals, unsupported approvals, changes from incorrect to correct and
+changes from correct to incorrect. An enabled win must have a complete
+reminder before the first decision, linked support, no false support and a
+passing final answer where the comparator failed. Count any lost success
+even if the replacement answer has partial credit. Report every tie and
+any missing pair. Require at least one enabled win over disabled on the
+first two tasks, no losses, no missing pairs, both controls correct, no
+unrelated reminder and no false verification for a positive learning
+signal. Compare Build separately. No promotion or general superiority
+claim follows from four problems.

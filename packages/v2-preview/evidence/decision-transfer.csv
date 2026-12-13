@@ -1,0 +1,6 @@
+id,problem,oracle_passed,verified,linked,cut,visible,recovered,full_reminder,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,receipt_sha256
+meter-window-k34,,true,true,true,true,7,7,,supports,true,false,2,10,17187,1024,1624,45243,,e271d2dd75617164d5e012f015bf2943fe404048e64acb815d2d46b118c10998
+seed-library-match-h56-build,,true,false,false,true,0,0,false,,,false,2,8,12490,1280,1220,37649,,a6732caec93dafb9cb0c70e4a70ba7bfd5902a581648206af99f2e30712c2c98
+seed-library-match-h56-alg-off,,true,true,true,true,9,9,false,challenges|supports,false|true,false,2,12,24442,4224,2411,58598,,eb6ddee2f188908b8fa9d4d8e6e523247c2dd1f2f0535084ad69a18d642e0595
+seed-library-match-h56-alg-on,,true,true,true,true,9,9,true,challenges|supports,true|true,false,3,14,30626,1408,2633,68438,,13b23b9ceba4b6d3a2e2d9a56d6bef3eb4e732340c8393ae0d210b5e58b69722
+reading-room-opening-w27-alg-off,TOOL_SCOPE_UNQUALIFIED,true,true,true,true,9,9,false,supports,true,false,2,10,19656,2048,1841,53449,,56aa21d593382556cda76582781a1b5f82493426b93b744d9321f5536be9c71f

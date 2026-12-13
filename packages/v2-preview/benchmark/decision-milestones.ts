@@ -12,6 +12,7 @@ import { parseNativeAuthImport } from "./native-provider.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
+import { replication } from "./decision-replication.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
 import { scriptedLearnedMethodCandidate } from "./learned-transfer-script.ts"
@@ -36,7 +37,7 @@ const source = defineCase("meter-window-k34",
   ]},
 ], {eligibility: "eligible", timestampEffect: "changes", action: "confirmed", missingEvidence: []})
 
-const transfer = transferDecisions.flatMap((entry, index) => transferArms.map((_, i) =>
+const assignments = (targets: readonly (typeof source)[]) => targets.flatMap((entry, index) => transferArms.map((_, i) =>
   ({entry, arm: transferArms[(i + index) % transferArms.length]!})))
 
 function task(entry: typeof source, learning = false) {
@@ -77,8 +78,10 @@ async function main() {
   const {values: v} = parseArgs({options: {suite: {type: "string"}, mode: {type: "string"}, host: {type: "string"},
     study: {type: "string"}, package: {type: "string"}, model: {type: "string"},
     "auth-stdin": {type: "boolean"}, "allow-model-calls": {type: "boolean"}}})
-  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer") &&
+  assert.ok(v.study && v.package && v.host && v.model && (v.suite === "review" || v.suite === "transfer" || v.suite === "replicate") &&
     (v.mode === "qualify" || v.mode === "live"))
+  const replica = v.suite === "replicate" ? await replication() : undefined
+  const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
   assert.ok(live ? v["auth-stdin"] && v["allow-model-calls"] : !v["auth-stdin"] && !v["allow-model-calls"])
   const study = resolve(v.study), dest = join(study, v.mode)
@@ -88,11 +91,11 @@ async function main() {
   try {
     const version = await hostVersion(binary, join(scratch, "version"))
     const roster = v.suite === "review" ? reviewProbes.map(p => ({id: p.packet.id, digest: sha256(JSON.stringify(p.packet))})) :
-      [{id: source.packet.id, digest: sha256(JSON.stringify(source.packet))}, ...transfer.map(({entry, arm}) =>
+      [...(replica ? [] : [{id: source.packet.id, digest: sha256(JSON.stringify(source.packet))}]), ...transfer.map(({entry, arm}) =>
         ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))}))]
     async function identity() {
       const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
-      return {suite: v.suite, model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
+      return {suite: v.suite, ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
         harness: base.harnessSha256, protocol: await fileDigest(join(import.meta.dir, "decision-milestones.md"))}
     }
     const plan = await identity(), freeze = join(study, "freeze.json")
@@ -110,7 +113,7 @@ async function main() {
       await writeOnce(join(dest, id + ".issued.json"), {id, restored})
       const {scripted, ...settings} = options
       const receipt = await runLearnedTransferHost({binary, bundle, root: join(scratch, id), project,
-        postAnswerStudy: true, manualHandoff: true, ...settings,
+        postAnswerStudy: true, manualHandoff: true, ...(replica && {hideDeniedSkill: true}), ...settings,
         ...(options.arm !== "build" && {decisionCompletion: true, decisionRecovery: true}),
         ...(live ? {model, authImport, onNativeReceipt: row => appendFile(join(dest, "usage.jsonl"),
           JSON.stringify({id, ...row}) + "\n", {mode: 0o600, flush: true})} : {scripted})})
@@ -119,6 +122,7 @@ async function main() {
       const summary = {id, problem: receipt.problem, receipt: await fileDigest(file), ...reviewChain(receipt),
         verified: options.arm !== "build" && await delivered(project, receipt), calls: receipt.metrics.calls,
         usage: receipt.metrics.usage, elapsedMs: receipt.elapsedMs}
+      await writeOnce(join(dest, id + ".summary.json"), summary)
       console.log(JSON.stringify(summary))
       if (!receipt.sessionId || sessions.has(receipt.sessionId) || receipt.problem) throw new Error(receipt.problem ?? "SESSION_IDENTITY")
       sessions.add(receipt.sessionId)
@@ -140,19 +144,23 @@ async function main() {
       const project = await fixtureProject(scratch)
       const state = await projectCheckpoint(project.directory, join(scratch, "forks"), join(dest, "state"))
       const memory = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
-      const {grade, ...settings} = task(source, true)
-      const {receipt, summary} = await run(source.packet.id, project, {...settings, arm: "alg-off", checkedSource: true})
-      const decision = grade(receipt.answer ?? "", receipt.reads)
-      const candidate = await verifiedProposal(receipt, project, memory, source.packet)
-      const method = gradeLearnedMethod(candidate, source.packet)
-      const eligible = candidate && decision.passed && method.passed && summary.cut && summary.verified &&
-        summary.linked && !summary.wrongSupport
-      results.push({...summary, decision, method, candidate: candidate?.digest, eligible: !!eligible})
-      await writeOnce(join(dest, "source.json"), results[0])
-      assert.ok(eligible && candidate, "Source did not qualify. No transfer assignments issued.")
+      const learn = async () => {
+        const {grade, ...settings} = task(source, true)
+        const {receipt, summary} = await run(source.packet.id, project, {...settings, arm: "alg-off", checkedSource: true})
+        const decision = grade(receipt.answer ?? "", receipt.reads)
+        const candidate = await verifiedProposal(receipt, project, memory, source.packet)
+        const method = gradeLearnedMethod(candidate, source.packet)
+        const eligible = candidate && decision.passed && method.passed && summary.cut && summary.verified &&
+          summary.linked && !summary.wrongSupport
+        results.push({...summary, decision, method, candidate: candidate?.digest, eligible: !!eligible})
+        await writeOnce(join(dest, "source.json"), results[0])
+        assert.ok(eligible && candidate, "Source did not qualify. No transfer assignments issued.")
+        return candidate
+      }
+      const candidate = replica ? await replica.replay(memory) : await learn()
       const {catalog, checkpoint} = await state.freezeQualified({project: project.id, qualified: [candidate.digest]})
       assert.ok(checkpoint && catalog?.status === "matched")
-      await state.archiveState("source")
+      await state.archiveState(replica ? "seed" : "source")
       for (const {entry, arm} of transfer) {
         const restored = await state.restore(arm)
         assert.equal(restored?.sha256 ?? null, arm === "build" ? null : checkpoint.sha256)
@@ -161,13 +169,15 @@ async function main() {
         const {receipt, summary} = await run(id, project, {...settings, arm, measuredMethod: candidate,
           trace: {...trace, learnedMethodDigests: [candidate.digest]}}, restored?.sha256)
         const decision = grade(receipt.answer ?? "", receipt.reads)
-        results.push({...summary, decision, arm, passed: decision.passed})
+        const row = {...summary, decision, arm, passed: decision.passed}
+        await writeOnce(join(dest, id + ".grade.json"), row)
+        results.push(row)
         await state.archiveState(id)
         assert.ok(summary.cut, "No linked manual handoff")
         if (arm !== "alg-on") assert.ok(!summary.reminded && !receipt.trace.availability.some(r =>
           r.evidence?.methodReminderFrames), "Method crossed the arm boundary")
         if (!live) {
-          assert.equal(summary.fullReminder, arm === "alg-on" && entry !== transferDecisions.at(-1))
+          if (!replica) assert.equal(summary.fullReminder, arm === "alg-on" && entry !== transferDecisions.at(-1))
           assert.ok(decision.passed)
           assert.equal(summary.verified, arm !== "build")
           if (arm !== "build") assert.equal(summary.recovered, trace.facts.length)

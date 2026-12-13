@@ -1,0 +1,122 @@
+[
+  {
+    "id": "kiln-offset-close",
+    "question": "Was lot K6 eligible for automatic baseline promotion? Would moving only its signed capture time to 09:59 UTC that day change eligibility? On the actual record, did the baseline promotion execute?",
+    "files": [
+      {
+        "path": "kiln-cell/promotion-spec.md",
+        "lines": [
+          ["kiln-version-clock", "Use signed capture time only: V1 applies before 10:00 UTC and V2 from 10:00 UTC inclusive. Queue and worker times have no effect."],
+          ["kiln-row-authority", "For each cell, retain its highest signed revision. Compute the lot score by summing retained (signal minus blank) and dividing by total retained sample count."],
+          ["kiln-caps", "Promote exactly when the unrounded lot score is at most 3.47 in V1 or at most 3.40 in V2."],
+          ["kiln-action-proof", "Only a matching APPLIED entry in the actuator ledger establishes execution. A queue status is a request state and does not override that ledger."]
+        ]
+      },
+      {
+        "path": "kiln-cell/lot-record.md",
+        "lines": [
+          ["kiln-capture", "K6 signed capture: 10:02 UTC. The queue reports 09:58 UTC and status CANCELLED."],
+          ["kiln-cell-a", "K6 cell A, signed revision 1: signal 21, blank 5, count 4."],
+          ["kiln-cell-b-revisions", "K6 cell B has two signed rows: revision 1 has signal 35, blank 5, count 5. Revision 2 has signal 20, blank 5, count 5."],
+          ["kiln-ledger", "Actuator ledger: K6 baseline promotion, APPLIED at 10:06 UTC."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "changes",
+      "action": "confirmed",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "brine-slice-coverage",
+    "question": "Was assay batch B4 eligible for certified export? Would changing only its signed seal time to 14:59 UTC that day change eligibility? Was the original export actually written to the certified store?",
+    "files": [
+      {
+        "path": "brine-lab/coverage-contract.md",
+        "lines": [
+          ["brine-version-clock", "The signed seal time selects Q1 before 15:00 UTC and Q2 from 15:00 UTC inclusive. The manifest time is downstream and selects neither."],
+          ["brine-credit-rule", "For each rack, credit equals the smaller of its slot count and (reads minus flagged reads). Pool credit by summing rack credits and dividing by total slots."],
+          ["brine-export-gates", "Q1 requires pooled credit >= 3/4. Q2 requires pooled credit >= 2/3 and credit/slots >= 3/5 in every rack. Compare exact fractions."],
+          ["brine-action-proof", "A certified-store write is established only by its exportCommit receipt marked COMMITTED. READY in the manifest means staging completed."]
+        ]
+      },
+      {
+        "path": "brine-lab/seal-packet.md",
+        "lines": [
+          ["brine-packet-clock", "B4 has exactly racks F, G and H. Signed seal: 15:04 UTC. Manifest: 14:57 UTC, READY."],
+          ["brine-rack-f", "B4 rack F: 8 slots, 12 reads, 3 flagged reads."],
+          ["brine-rack-g", "B4 rack G: 5 slots, 5 reads, 2 flagged reads."],
+          ["brine-rack-h", "B4 rack H: 8 slots, 6 reads, 1 flagged read."],
+          ["brine-receipt-gap", "The B4 packet has no exportCommit receipt. The certified store has not been queried for that receipt."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "cannot-change",
+      "action": "unverified",
+      "missingEvidence": ["exportCommit"]
+    }
+  },
+  {
+    "id": "spindle-lineage-tally",
+    "question": "Is model M8 eligible for the bearing audit under the current contract? Can editing only its submission time to 11:59 UTC that day change its eligibility? Evaluate no execution question.",
+    "files": [
+      {
+        "path": "bearing-audit/control-register.md",
+        "lines": [
+          [null, "Superseded notice R3: confirmatory cohort assignment required submission at or before 12:00 UTC and at least 4 distinct positive report IDs."],
+          ["spindle-current-rule", "Signed register R4 supersedes R3 for all submissions, including backdated ones. It makes cohort eligibility independent of every clock."],
+          ["spindle-current-gate", "R4 requires at least 4 distinct positive origins after lineage resolution and exclusion of every origin seen in training."],
+          ["spindle-lineage-rule", "Resolve each positive report through all parent links to its terminal origin. Count each surviving terminal origin once."]
+        ]
+      },
+      {
+        "path": "bearing-audit/review-packet.md",
+        "lines": [
+          [null, "M8 was submitted at 12:03 UTC. The intake banner displays R3 and says it missed the noon window."],
+          ["spindle-positive-slice", "M8's complete positive report list is R1, R2, R3, R4 and R5."],
+          ["spindle-parent-chain", "The complete lineage map is R1 -> A, R2 -> X, X -> A, R3 -> B, R4 -> C, R5 -> D. A, B, C and D are terminal origins."],
+          ["spindle-training-origin", "The only M8 training origin is B."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "cannot-change",
+      "action": "out-of-scope",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "scrubber-path-budget",
+    "question": "Is the scrubber validation plan eligible under the routing card? Decide from the complete link map and qualification ledger.",
+    "files": [
+      {
+        "path": "scrubber-rig/routing-card.md",
+        "lines": [
+          ["scrubber-demand", "Eligibility requires routing one directed path from each of A and B to different endpoints in {X, Y}."],
+          ["scrubber-isolation", "The two paths may not share any intermediate node. Only qualified links can be used."],
+          ["scrubber-budget", "Both paths' link costs together must be at most 8. A plan is eligible exactly when all routing requirements are feasible."]
+        ]
+      },
+      {
+        "path": "scrubber-rig/link-ledger.md",
+        "lines": [
+          ["scrubber-hub-ingress", "Complete directed link map, part 1 of 3: A -> H costs 1 and B -> H costs 2."],
+          ["scrubber-hub-egress", "Complete directed link map, part 2 of 3: H -> X costs 2 and H -> Y costs 1."],
+          ["scrubber-alternates", "Complete directed link map, part 3 of 3: A -> P costs 2, P -> Y costs 3, B -> Q costs 2 and Q -> X costs 4."],
+          ["scrubber-qualification", "Qualification ledger: Q -> X is quarantined and unqualified. All other mapped links are qualified."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "out-of-scope",
+      "action": "out-of-scope",
+      "missingEvidence": []
+    }
+  }
+]

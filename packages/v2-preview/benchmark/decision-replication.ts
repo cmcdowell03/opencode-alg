@@ -1,0 +1,57 @@
+import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { z } from "zod"
+import { sha256 } from "../acceptance/runtime.ts"
+import { MethodMemory } from "../src/method-memory.ts"
+import { defineCase } from "./decision-cases.ts"
+
+const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
+const line = z.string().trim().min(1).max(256).regex(/^[^\r\n]+$/)
+const target = z.strictObject({
+  id: slug, question: z.string().min(1).max(1024),
+  files: z.array(z.strictObject({
+    path: z.string().regex(/^[a-z0-9-]+\/[a-z0-9-]+\.md$/),
+    lines: z.array(z.tuple([slug.nullable(), line])).min(1).max(24),
+  })).length(2),
+  decision: z.strictObject({
+    eligibility: z.enum(["eligible", "ineligible", "undetermined", "out-of-scope"]),
+    timestampEffect: z.enum(["cannot-change", "changes", "out-of-scope"]),
+    action: z.enum(["confirmed", "refuted", "unverified", "out-of-scope"]),
+    missingEvidence: z.array(z.string().min(1)).max(8),
+  }),
+})
+
+export function bindTargets(data: unknown) {
+  const rows = z.array(target).length(4).parse(data)
+  assert.equal(new Set(rows.map(r => r.id)).size, rows.length)
+  return rows.map(({id, question, files, decision}) => {
+    assert.equal(new Set(files.map(f => f.path)).size, files.length)
+    const facts = files.flatMap(f => f.lines.flatMap(([key]) => key === null ? [] : [key]))
+    assert.ok(facts.length && new Set(facts).size === facts.length)
+    const evidence = files.map(f => ({...f, path: f.path as `${string}.md`}))
+    return defineCase(id, question, evidence, decision)
+  })
+}
+
+// The live source passed all nine answer checks and all five procedure checks.
+// Rebuild its advisory candidate in a fresh project. No original host state travels.
+const sourceReceipt = "e271d2dd75617164d5e012f015bf2943fe404048e64acb815d2d46b118c10998"
+const methodDigest = "78a3fe7e35400b9ba45f73260f85a201f18c891ab48f90ea2f325d78ee14a1f4"
+
+export async function replication() {
+  const load = async (name: string) => (await readFile(join(import.meta.dir, name), "utf8")).replaceAll("\r\n", "\n")
+  const raw = await load("industrial-cases.json")
+  const targets = bindTargets(JSON.parse(raw))
+  const {digest, ...idea} = JSON.parse(await load("../evidence/auction-method.json"))
+  assert.equal(digest, methodDigest)
+  return {
+    targets,
+    identity: {sourceReceipt, methodDigest, cases: sha256(raw)},
+    async replay(memory: MethodMemory) {
+      const saved = await memory.saveCandidate(idea, {sessionId: "replay", findingId: "auction", provenanceSha256: sourceReceipt})
+      assert.ok(saved && saved.digest === methodDigest)
+      return saved
+    },
+  }
+}

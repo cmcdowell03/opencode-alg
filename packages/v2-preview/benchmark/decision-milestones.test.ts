@@ -2,6 +2,30 @@ import { expect, test } from "bun:test"
 import { reviewChain } from "./decision-milestones.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { sha256 } from "../acceptance/runtime.ts"
+import { bindTargets, replication } from "./decision-replication.ts"
+
+test("replication binds the source bytes and rejects duplicate cases, paths and citation keys", async () => {
+  const { targets } = await replication()
+  expect(targets).toHaveLength(4)
+  for (const {packet, answer, oracle} of targets) {
+    const reads = packet.sources.map(s => ({path: s.path, sha256: sha256(s.content)}))
+    expect(oracle.grade(packet, answer, reads).passed).toBeTrue()
+    expect(oracle.grade(packet, answer, reads.slice(1)).passed).toBeFalse()
+    expect(oracle.grade(packet, answer.replace("#L", "#L0"), reads).passed).toBeFalse()
+    expect(oracle.grade({...packet, prompt: "another question"}, answer, reads).passed).toBeFalse()
+  }
+  const cases = await Bun.file(new URL("./industrial-cases.json", import.meta.url)).json()
+  expect(() => bindTargets([...cases.slice(0, 3), cases[0]])).toThrow()
+  const [file, other] = cases[0].files
+  file.lines = [["fact", "first"]]
+  other.lines = [["fact", "second"]]
+  expect(() => bindTargets(cases)).toThrow()
+  other.lines = [["other", "second"]]
+  other.path = file.path
+  expect(() => bindTargets(cases)).toThrow()
+  other.path = "../outside.md"
+  expect(() => bindTargets(cases)).toThrow()
+})
 
 test("the analyst controls require both original files and distinguish the two errors from a true draft", () => {
   expect(reviewProbes.map(probe => {

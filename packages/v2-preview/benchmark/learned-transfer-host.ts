@@ -17,6 +17,7 @@ import { readReceipt } from "../src/journal.ts"
 import { sha256Json } from "../../../src/persistence.ts"
 import { importNativeCredential, learnedTransferNativeLimits, nativeModel, nativeProviderConfig, stageNativeCredential } from "./native-provider.ts"
 import { observedReads, type RequestRow } from "./natural-long-metrics.ts"
+import { scopedStubID, stageScopedStub } from "./scoped-stub.ts"
 import { startTransport, type Completion, type Message, type TurnInput } from "./transport.ts"
 
 export { learnedTransferNativeLimits }
@@ -71,6 +72,8 @@ export type LearnedTransferHostOptions = {
   /** Both comparison arms cache the same local read bytes. Only treatment can project them. */
   decisionRecovery?: boolean
   decisionCompletion?: true
+  /** Benchmark only. Hide the denied skill stub in every arm of the pilot. */
+  hideDeniedSkill?: true
   /** A matched, explicit native cut after inspection. Count separately from automatic cuts. */
   manualHandoff?: true
   /** One source session may learn after the exact checked delivery. */
@@ -211,11 +214,12 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
   const deadline = started + (native ? caps.armMs : 90_000)
   const allowed = [...sourceTools, ...(installed ? [algTool] : [])]
   // OpenCode advertises its skill stub even with all skill permissions denied.
-  const visible = [...allowed, "skill"]
+  const visible = options.hideDeniedSkill ? allowed : [...allowed, "skill"]
   const scoped = (label: string | null, tools: readonly string[]) => {
     if (options.decisionCompletion && label?.startsWith("pressure-")) return tools.length === 0
     const expected: readonly string[] = options.decisionCompletion && label === "intake" ? sourceTools : allowed
-    return tools.every(t => expected.includes(t) || t === "skill") && expected.every(t => tools.includes(t))
+    return tools.every(t => expected.includes(t) || (!options.hideDeniedSkill && t === "skill")) &&
+      expected.every(t => tools.includes(t))
   }
   const inputs = new Map<number, Message[]>()
   let phase = "setup"
@@ -387,6 +391,10 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       else await stageNativeCredential(env, options.credential)
       plugins.push(await live.stage(join(root, "observer")))
     }
+    if (options.hideDeniedSkill) {
+      stage = "SCOPED_STUB_SETUP_FAILED"
+      plugins.push(await stageScopedStub(join(root, "scoped-stub")))
+    }
     stage = "HOST_CONFIG_FAILED"
     const configPath = join(root, "opencode.json")
     const password = randomBytes(24).toString("hex")
@@ -425,6 +433,11 @@ export async function runLearnedTransferHost(options: LearnedTransferHostOptions
       const plugins = (await active.client.plugin.list({ location }, requestOptions())).data
       const preview = plugins.find(item => item.id === pluginId)
       if (preview?.state.status === "failed" || (!installed && preview)) throw new Error(stage)
+      if (options.hideDeniedSkill) {
+        const stub = plugins.find(item => item.id === scopedStubID)
+        if (stub?.state.status === "failed") throw new Error(stage)
+        if (stub?.state.status !== "active") return
+      }
       if ((installed && preview?.state.status !== "active") || (live && (!live.ready(active.info.pid) ||
           !plugins.some(item => item.id === nativeObserverID && item.state.status === "active")))) return
       const remotes = (await active.client.mcp.list({ location }, requestOptions())).data
