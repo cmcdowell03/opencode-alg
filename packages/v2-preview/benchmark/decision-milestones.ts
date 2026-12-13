@@ -100,10 +100,13 @@ async function main() {
     v.suite === "replicate" || paired || v.suite === "admission") &&
     (v.mode === "qualify" || v.mode === "live"))
   const priorStudy = v["prior-study"]
-  assert.ok(v.suite === "remaining" ? priorStudy : priorStudy === undefined, "--prior-study is required only for remaining")
+  const suffix = paired === "remaining" || paired === "calculation-remaining"
+  const arithmetic = paired === "calculation" || paired === "calculation-remaining"
+  assert.ok(suffix ? priorStudy : priorStudy === undefined, "--prior-study is required only for a remaining roster")
   const replica = v.suite === "replicate" ? await replication() : undefined
   const pairs = paired && await pairedStudies[paired]()
-  const priorClaims = paired === "remaining" && pairs ? await verifyRemainingPrior(await realpath(priorStudy!), pairs) : undefined
+  const prior = suffix && pairs ? await verifyRemainingPrior(await realpath(priorStudy!), pairs,
+    arithmetic ? "calculation" : "claims") : undefined
   const scope = pairs ?? (v.suite === "admission" ? admissionProbes() : undefined)
   const transfer = assignments(replica?.targets ?? transferDecisions)
   const live = v.mode === "live"
@@ -121,7 +124,8 @@ async function main() {
         ({id: entry.packet.id + "-" + arm, digest: sha256(JSON.stringify(entry.packet))}))]
     async function identity() {
       const base = await transferProtocol(binary, bundle, version, model, limits, "post-answer")
-      return {suite: v.suite, ...(scope && {scope: scope.digest}), ...(priorClaims && {priorClaims}),
+      return {suite: v.suite, ...(scope && {scope: scope.digest}),
+        ...(prior && (arithmetic ? {priorCalculations:prior} : {priorClaims:prior})),
         ...(replica && {replication: replica.identity}), model, limits, roster, runtime: base.runtime, bun: base.bun, lock: base.packageLock,
         harness: base.harnessSha256, protocol: await fileDigest(join(import.meta.dir, "decision-milestones.md"))}
     }
@@ -143,7 +147,7 @@ async function main() {
       const receipt = await runLearnedTransferHost({binary, bundle, root: join(scratch, id), project,
         postAnswerStudy: true, manualHandoff: true, ...((scope || replica) && {hideDeniedSkill: true}), ...settings,
         ...(options.arm !== "build" && {decisionRecovery: true, ...(!recoveryOnly && {decisionCompletion: true})}),
-        ...(v.suite === "calculation" && options.arm !== "build" && !recoveryOnly && {independentCalculation:true}),
+        ...(arithmetic && options.arm !== "build" && !recoveryOnly && {independentCalculation:true}),
         ...(live ? {model, authImport, onNativeReceipt: row => appendFile(join(dest, "usage.jsonl"),
           JSON.stringify({id, ...row}) + "\n", {mode: 0o600, flush: true})} : {scripted})})
       const file = join(dest, id + ".json")

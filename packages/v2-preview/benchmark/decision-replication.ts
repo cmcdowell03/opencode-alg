@@ -117,10 +117,12 @@ export const calculationPairs = async () => ({
   digest: sha256(JSON.stringify(calculationCases.map(({packet, answer}) => [packet, answer]))),
 })
 export const pairedStudies = {scope: scopePairs, claims: claimPairs, remaining: remainingPairs, adjudication: adjudicationPairs,
-  calculation: calculationPairs}
+  calculation: calculationPairs, "calculation-remaining": remainingCalculations}
 
 const omittedClaims = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
 const priorClaimsFreeze = "98df534d91a222fc44a5fa3ac13f55ae760c3bbbb1ed570aa8f59934367e6ce3"
+const priorCalculationsFreeze = "787e52e6ab8cfdd260a0021979c1e0e7a05f00c197642944c50a6cd547a1d263"
+const omittedCalculations = ["paint-pool-wren-build","paint-pool-wren-recovery","paint-pool-wren-review"]
 const assignmentId = ({entry, arm}: ReturnType<typeof rotate>[number]) => entry.packet.id + "-" + arm
 
 export async function remainingPairs() {
@@ -130,30 +132,39 @@ export async function remainingPairs() {
   return {rows: rows.slice(3), digest}
 }
 
-export function assertRemainingUnissued(issued: readonly string[], remaining: readonly string[]) {
-  const issuedIds = new Set(issued)
-  assert.ok(!remaining.some(id => issuedIds.has(id)), "Remaining assignments overlap prior live issuance")
-  assert.deepEqual([...issued].sort(), [...omittedClaims].sort(), "Unexpected prior live issuance")
+export async function remainingCalculations() {
+  const {rows, digest} = await calculationPairs()
+  assert.deepEqual(rows.slice(0, 3).map(assignmentId), omittedCalculations)
+  assert.equal(rows.length, 6)
+  return {rows: rows.slice(3), digest}
 }
 
-export async function verifyRemainingPrior(priorStudy: string, remaining: Awaited<ReturnType<typeof remainingPairs>>) {
+export function assertRemainingUnissued(issued: readonly string[], remaining: readonly string[], expected = omittedClaims) {
+  const issuedIds = new Set(issued)
+  assert.ok(!remaining.some(id => issuedIds.has(id)), "Remaining assignments overlap prior live issuance")
+  assert.deepEqual([...issued].sort(), [...expected].sort(), "Unexpected prior live issuance")
+}
+
+export async function verifyRemainingPrior(priorStudy: string, remaining: Awaited<ReturnType<typeof remainingPairs>>,
+  suite: "calculation" | "claims" = "claims") {
+  const omitted = suite === "calculation" ? omittedCalculations : omittedClaims
   const freeze = await readFile(join(priorStudy, "freeze.json"))
   const digest = createHash("sha256").update(freeze).digest("hex")
-  assert.equal(digest, priorClaimsFreeze, "Prior claims freeze mismatch")
+  assert.equal(digest, suite === "calculation" ? priorCalculationsFreeze : priorClaimsFreeze, "Prior freeze mismatch")
   const {plan} = JSON.parse(freeze.toString("utf8"))
   const remainingIds = remaining.rows.map(assignmentId)
-  assert.equal(plan.suite, "claims")
-  assert.equal(plan.scope, remaining.digest, "Claims fixture changed")
-  assert.deepEqual(plan.roster.map((row: {id: string}) => row.id), [...omittedClaims, ...remainingIds])
+  assert.equal(plan.suite, suite)
+  assert.equal(plan.scope, remaining.digest, "Prior fixture changed")
+  assert.deepEqual(plan.roster.map((row: {id: string}) => row.id), [...omitted, ...remainingIds])
   const live = join(priorStudy, "live"), files = await readdir(live)
-  assert.ok(!files.includes("report.json"), "Prior claims live report exists")
+  assert.ok(!files.includes("report.json"), "Prior live report exists")
   const suffix = ".issued.json"
   const issued = files.filter(name => name.endsWith(suffix)).map(name => name.slice(0, -suffix.length))
-  assertRemainingUnissued(issued, remainingIds)
+  assertRemainingUnissued(issued, remainingIds, omitted)
   for (const id of issued) {
     assert.equal(JSON.parse(await readFile(join(live, id + suffix), "utf8")).id, id)
   }
-  return {freeze: digest, issued: [...omittedClaims]}
+  return {freeze: digest, issued: [...omitted]}
 }
 
 // The live source passed all nine answer checks and all five procedure checks.

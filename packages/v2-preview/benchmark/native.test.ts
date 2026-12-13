@@ -43,9 +43,11 @@ test("stdin OAuth import keeps only the active OpenAI row and required fields", 
   expect(() => parseNativeAuthImport(JSON.stringify([row]), 100_000)).toThrow("too close to expiry")
 })
 
-async function fixture(profile?: "research-long-v1", deferSummaryHold = false) {
+async function fixture(profile?: "research-long-v1" | "learned-transfer-v1", deferSummaryHold = false,
+  terminal?: () => Promise<void>) {
   const observer = startNativeObserver({
     profile, deferSummaryHold,
+    async onReceipt(_row, stage) { if (stage === "terminal") await terminal?.() },
     id: model.id, classify: messages => ({
       phase: messages.some(message => String(message.content).includes("revise")) ? "revision" : null, role: "other",
     }), stale: "stale-evidence", correction: "corrected-evidence", skill: () => "skill payload",
@@ -88,6 +90,54 @@ async function fixture(profile?: "research-long-v1", deferSummaryHold = false) {
   }
   return { observer, hooks, request, response, async stop() { await cleanup?.(); observer.stop() } }
 }
+
+test("a streamed owner tool call cannot start calculation before terminal usage is durable", async () => {
+  for (const reject of [false, true]) {
+    let resolve!: () => void
+    const promise = new Promise<void>(release => { resolve = release })
+    let finishing = false, exposed = false
+    const f = await fixture("learned-transfer-v1", false, async () => {
+      finishing = true
+      await promise
+      if (reject) throw new Error("unavailable")
+    })
+    try {
+      const owner = f.request("primary", "final decision")
+      await owner.admission
+      const call = 'data: {"type":"response.function_call_arguments.done","arguments":"{}"}\n\n'
+      const end = 'data: {"type":"response.completed","response":{"usage":{"input_tokens":16,"output_tokens":8,"total_tokens":24}}}\n\n'
+      const parts = new TransformStream<Uint8Array, Uint8Array>()
+      const writer = parts.writable.getWriter()
+      const wire = {...owner.input, response: new Response(parts.readable, {headers: {"content-type":"text/event-stream"}})}
+      const body = f.hooks["http.response"]!(wire).then(async () => {
+        const reader = wire.response.body!.getReader()
+        const first = await reader.read()
+        exposed = !!first.value
+        let text = new TextDecoder().decode(first.value)
+        for (;;) {
+          const next = await reader.read()
+          if (next.done) return text
+          text += new TextDecoder().decode(next.value)
+        }
+      })
+      await writer.write(new TextEncoder().encode(call))
+      await writer.write(new TextEncoder().encode(end))
+      await admissionReady(() => finishing)
+      const premature = exposed
+      resolve()
+      if (reject) {
+        await expect(body).rejects.toThrow()
+        expect(f.observer.failure()).toBe("NATIVE_TERMINAL_RECEIPT_FAILED")
+        expect(exposed).toBeFalse()
+      } else {
+        expect(await body).toBe(call + end)
+        expect(f.observer.usage()).toBe(24)
+      }
+      expect(premature).toBeFalse()
+      expect(f.observer.requests).toHaveLength(1)
+    } finally { resolve(); await f.stop() }
+  }
+})
 
 test("the alternate native Responses route requires an exact match", async () => {
   const f = await fixture()

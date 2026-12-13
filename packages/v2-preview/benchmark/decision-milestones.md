@@ -240,3 +240,20 @@ pass. They also exercise a challenge and correction and a shared mistake.
 These controls carry no live repair credit. The live questions measure
 the combined design. They do not isolate the effect of calculation alone
 or justify a broad superiority claim.
+
+### Observer timing repair
+
+Stop the original calculation study at the third assignment. A second
+calculation was refused while the owner response was still being metered.
+Preserve all issued attempts. For the separate `calculation-remaining`
+study, require `--prior-study` to match the original freeze and exactly
+the three issued coating assignments. Preserve the original library
+rotation, runtime, prompts, evidence, grading, budgets and isolation.
+Requalify all three unissued assignments with the corrected observer
+before live use. Issue each once. Never pool the results.
+
+For every arm of the learned-transfer profile, release primary response
+bytes only after bounded framing, usage validation and successful terminal
+receipt. This may delay the first streamed text or tool event. Keep
+overlap refusals and caps in force. This change is confined to the
+benchmark. No recovery, calculation, review or delivery rules change.

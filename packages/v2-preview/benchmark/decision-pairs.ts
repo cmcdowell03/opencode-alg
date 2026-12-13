@@ -71,7 +71,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (!gradeOK) issues.push("grade mismatch")
     const checks = a.arm === "review" ? review(row) : undefined
     if (checks?.unresolved) issues.push("unresolved review")
-    if (suite === "calculation") {
+    if (suite === "calculation" || suite === "calculation-remaining") {
       if (a.arm === "review") {
         if (row.calculations !== row.reviews.length || row.comparisons?.length !== row.reviews.length ||
             row.reviews.some((vote,i) => vote === "supports" ? row.comparisons?.[i] !== "match" :

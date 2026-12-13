@@ -588,7 +588,15 @@ async function setup(ctx: Plugin.Context) {
         await finish({ status: 502, bytes: 0, usage: null, invalidFraming: true })
         return
       }
-      input.response = wireResponse(input.response, input.kind === "compaction", binding.signal, finish, profile)
+      const observed = wireResponse(input.response, input.kind === "compaction", binding.signal, finish, profile)
+      if (profile === "learned-transfer-v1" && input.kind === "primary") {
+        // OpenCode may dispatch a tool as soon as its argument frame arrives.
+        // Let the bounded observer validate and commit the terminal usage
+        // before exposing any owner bytes, equally for every comparison arm.
+        const bytes = await observed.arrayBuffer()
+        binding.signal.throwIfAborted()
+        input.response = new Response(bytes, {status: observed.status, headers: observed.headers})
+      } else input.response = observed
     }))
     await rpc("/ready", process.pid)
     return async () => { for (const registration of registrations.reverse()) await registration.dispose() }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
-import { adjudicationPairs, assertRemainingUnissued, calculationPairs, claimPairs, pairedClaimTargets, remainingPairs, scopePairs } from "./decision-replication.ts"
+import { adjudicationPairs, assertRemainingUnissued, calculationPairs, claimPairs, pairedClaimTargets,
+  remainingCalculations, remainingPairs, scopePairs } from "./decision-replication.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 
 const {rows: roster} = await scopePairs()
@@ -27,6 +28,15 @@ test("independent arithmetic requires each attempted calculation and exact exter
   const qualified = grades(trials).map(row => row.arm !== "review" ? row : {...row,
     calculations:row.reviews.length, comparisons:row.reviews.map(v => v === "supports" ? "match" : "conflict")})
   expect((await scoreScopePairs(qualified, "calculation")).gate).toBeTrue()
+  const tail = "calculation-remaining"
+  const remaining = (await remainingCalculations()).rows
+  expect(remaining.map(({entry,arm}) => entry.packet.id + "-" + arm)).toEqual(
+    ["library-match-lantern-recovery","library-match-lantern-review","library-match-lantern-build"])
+  const separate = await scoreScopePairs(qualified.slice(3), tail)
+  expect(separate.assignments.every(a => !a.issues.length)).toBeTrue()
+  expect(separate.events.verifiedRepair).toBe(0)
+  expect((await scoreScopePairs(qualified, tail)).unknown).toHaveLength(3)
+  expect((await scoreScopePairs(qualified.slice(3).map(r => ({...r, calculations:0})), tail)).gate).toBeFalse()
   for (const patch of [{calculations:1}, {comparisons:["conflict","none"]}, {comparisons:["unresolved","match"]}]) {
     const faulty = qualified.map(row => row.reviews.length === 2 ? {...row, ...patch} : row)
     expect((await scoreScopePairs(faulty, "calculation")).gate).toBeFalse()
