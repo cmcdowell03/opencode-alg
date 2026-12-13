@@ -21,7 +21,7 @@ function exactPair(text: string, expected: [number, number]) {
 
 type Oracle = {
   eligibility: "eligible" | "ineligible" | "undetermined" | "out-of-scope"
-  timestampEffect: "cannot-change" | "changes" | "out-of-scope"
+  timestampEffect: "cannot-change" | "changes" | "undetermined" | "out-of-scope"
   action: "confirmed" | "refuted" | "unverified" | "out-of-scope"
   required: string[]
   optional: string[]
@@ -448,7 +448,7 @@ function gradeAgainstFixture(
   const supportedGaps = !!missing && missing.every(id => typeof id === "string" && expected.missingEvidence.includes(id))
   const missingEvidence = supportedGaps && missing.length === expected.missingEvidence.length &&
     expected.missingEvidence.every(id => missing.includes(id))
-    const measurements = !expected.measurements || (hasPair && exactPair(payload, expected.measurements))
+  const measurements = !expected.measurements || (hasPair && exactPair(payload, expected.measurements))
   const checks = {
     caseIdentity, evidenceRead, outputShape, eligibility, timestampEffect, action,
     ...(expected.measurements && {measurements}),

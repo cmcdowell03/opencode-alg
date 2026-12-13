@@ -257,3 +257,36 @@ bytes only after bounded framing, usage validation and successful terminal
 receipt. This may delay the first streamed text or tool event. Keep
 overlap refusals and caps in force. This change is confined to the
 benchmark. No recovery, calculation, review or delivery rules change.
+
+## Numerical verification on preview.42
+
+Use `--suite verification` with the [three fresh packets](verification-cases.ts).
+All three require two quantities, an eligibility decision, a counterfactual
+and an event disposition. Reverse source order offline. Validate each key
+independently, then qualify all nine sessions on the installed host. Keep
+all previous cases closed. No supplied drafts, solution hints, method
+catalogs or personal data. Only the question and source files enter the
+problem workspace. Use the existing rotated Build, recovery and recovery
+with independent calculation and review arms. Each arm runs once per
+problem with one requested native compaction. Stop on a runner, identity,
+authorization, transport or budget failure. Preserve partial results.
+The ceilings are 16 calls, 10,000 output tokens and 300 seconds per session,
+or 144 calls and 90,000 output tokens across the nine live assignments.
+
+Retain the calculation and adjudication criteria. Both ALG arms must
+recover all six facts. Count all three review opportunities, including
+any missed tool offers, refused calculations or missing sessions. Report
+the first comparable calculation (match or conflict), a linked review
+history, exact supported delivery and external correctness separately.
+A fixed diagnostic on a rejected calculation earns no comparison credit.
+
+For the numerical milestone require a naturally occurring first draft
+with correct structure and observed source reads, an externally incorrect
+measurement, a conflicting calculation and an independent challenge.
+Only a strictly passing revision with a matching second calculation,
+a linked supporting verdict and byte-exact delivery completes the repair.
+Report other verified corrections separately. Require zero wrong approvals,
+lost correct answers, lost corrections or losses against either baseline.
+Scripted corrections never count. Keep personal learning and automatic
+promotion disabled. A clean study can establish feasibility on these
+problems only. It cannot establish a population advantage over Build.

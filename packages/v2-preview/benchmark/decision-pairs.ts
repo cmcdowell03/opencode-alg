@@ -1,4 +1,4 @@
-import { pairedStudies } from "./decision-replication.ts"
+import { calculates, pairedStudies } from "./decision-replication.ts"
 
 export type ScopeGradeRow = Readonly<{
   id: string
@@ -11,6 +11,8 @@ export type ScopeGradeRow = Readonly<{
   wrongSupport: boolean
   calculations?: number
   comparisons?: readonly (string | null)[]
+  measurementGrades?: readonly (boolean | null)[]
+  reviewOffered?: boolean
   coverage?: readonly (readonly string[] | null)[]
   proposed: readonly (boolean | null)[]
   reviews: readonly (string | null | undefined)[]
@@ -48,7 +50,7 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
   const expected = roster.map(({entry, arm}) => {
     const answer = JSON.parse(entry.answer)
     const fields = Object.keys(answer).sort().map(key => answer[key] === "out-of-scope" ? "excluded" : "requested")
-    return {caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm, fields}
+    return {caseId: entry.packet.id, arm, id: entry.packet.id + "-" + arm, fields, facts: entry.oracle.facts(entry.packet).length}
   })
   const registered = new Set(expected.map(a => a.id))
   const byId = new Map<string, T>()
@@ -71,7 +73,14 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     if (!gradeOK) issues.push("grade mismatch")
     const checks = a.arm === "review" ? review(row) : undefined
     if (checks?.unresolved) issues.push("unresolved review")
-    if (suite === "calculation" || suite === "calculation-remaining") {
+    if (suite === "verification") {
+      if (a.arm !== "build" && row.recovered !== a.facts) issues.push("incomplete recovery")
+      if (row.reviewOffered !== (a.arm === "review")) issues.push("review offer mismatch")
+      if (a.arm === "review" && (row.measurementGrades?.length !== row.reviews.length ||
+          row.reviews.some((v,i) => v === "supports" && row.measurementGrades?.[i] !== true)))
+        issues.push("missing measurement grade")
+    }
+    if (calculates(suite)) {
       if (a.arm === "review") {
         if (row.calculations !== row.reviews.length || row.comparisons?.length !== row.reviews.length ||
             row.reviews.some((vote,i) => vote === "supports" ? row.comparisons?.[i] !== "match" :
@@ -112,7 +121,19 @@ export async function scoreScopePairs<T extends ScopeGradeRow>(rows: readonly T[
     for (const key of Object.keys(events) as (keyof typeof events)[])
       events[key] += key === "verifiedRepair" && issues.length ? 0 : checks[key]
   }
-  const gate = !duplicates.size && !unknown.size && assignments.every(a => !a.issues.length) &&
+  // The denominator includes missing and refused reviews. Exclude a formatting
+  // repair, an ungraded draft and agreement on a shared mistake from numerical credit.
+  const eligible = assignments.filter(a => a.arm === "review")
+  const verification = suite === "verification" ? {
+    eligible: eligible.length,
+    offered: eligible.filter(a => a.row?.reviewOffered).length,
+    firstComparable: eligible.filter(a => ["match", "conflict"].includes(a.row?.comparisons?.[0] ?? "")).length,
+    linked: eligible.filter(a => a.row?.linked).length,
+    measurementRepairs: eligible.filter(a => !a.issues.length && a.checks?.verifiedRepair &&
+      a.row?.measurementGrades?.[0] === false && a.row.comparisons?.[0] === "conflict").length,
+  } : undefined
+  const gate = (!verification || verification.measurementRepairs > 0) &&
+    !duplicates.size && !unknown.size && assignments.every(a => !a.issues.length) &&
     events.verifiedRepair > 0 && !recovery.losses && !build.losses && !recovery.missing && !build.missing
-  return {gate, assignments, events, recovery, build, duplicates: [...duplicates], unknown: [...unknown]}
+  return {gate, assignments, events, verification, recovery, build, duplicates: [...duplicates], unknown: [...unknown]}
 }

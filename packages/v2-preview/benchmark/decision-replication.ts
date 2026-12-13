@@ -7,6 +7,7 @@ import { sha256 } from "../acceptance/runtime.ts"
 import { MethodMemory } from "../src/method-memory.ts"
 import { defineCase } from "./decision-cases.ts"
 import { calculationCases } from "./calculation-cases.ts"
+import { verificationCases } from "./verification-cases.ts"
 
 const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const line = z.string().trim().min(1).max(256).regex(/^[^\r\n]+$/)
@@ -18,7 +19,7 @@ const target = z.strictObject({
   })).length(2),
   decision: z.strictObject({
     eligibility: z.enum(["eligible", "ineligible", "undetermined", "out-of-scope"]),
-    timestampEffect: z.enum(["cannot-change", "changes", "out-of-scope"]),
+    timestampEffect: z.enum(["cannot-change", "changes", "undetermined", "out-of-scope"]),
     action: z.enum(["confirmed", "refuted", "unverified", "out-of-scope"]),
     missingEvidence: z.array(z.string().min(1)).max(8),
     measurements: z.tuple([z.number(), z.number()]).optional(),
@@ -46,7 +47,7 @@ function rotate(rows: Target[]) {
   return rotateEntries(bindRows(rows))
 }
 
-function rotateEntries(entries: ReturnType<typeof bindRows>) {
+function rotateEntries(entries: Readonly<ReturnType<typeof bindRows>>) {
   const arms = ["build", "recovery", "review"] as const
   return entries.flatMap((entry, i) => arms.map((_, j) => ({entry, arm: arms[(i + j) % arms.length]!})))
 }
@@ -112,12 +113,16 @@ async function loadPairs(file: string, bind: typeof pairedTargets) {
 export const scopePairs = () => loadPairs("scope-cases.json", pairedTargets)
 export const claimPairs = () => loadPairs("claim-cases.json", pairedClaimTargets)
 export const adjudicationPairs = () => loadPairs("adjudication-cases.json", data => pairedClaimTargets(data, "adjudication"))
-export const calculationPairs = async () => ({
-  rows: rotateEntries(calculationCases),
-  digest: sha256(JSON.stringify(calculationCases.map(({packet, answer}) => [packet, answer]))),
+const fixedPairs = (cases: Readonly<typeof calculationCases>) => async () => ({
+  rows: rotateEntries(cases),
+  digest: sha256(JSON.stringify(cases.map(({packet, answer}) => [packet, answer]))),
 })
+export const calculationPairs = fixedPairs(calculationCases)
+export const verificationPairs = fixedPairs(verificationCases)
+export const calculates = (suite: string | undefined) =>
+  suite === "calculation" || suite === "calculation-remaining" || suite === "verification"
 export const pairedStudies = {scope: scopePairs, claims: claimPairs, remaining: remainingPairs, adjudication: adjudicationPairs,
-  calculation: calculationPairs, "calculation-remaining": remainingCalculations}
+  calculation: calculationPairs, "calculation-remaining": remainingCalculations, verification: verificationPairs}
 
 const omittedClaims = ["dispatch-full-build", "dispatch-full-recovery", "dispatch-full-review"]
 const priorClaimsFreeze = "98df534d91a222fc44a5fa3ac13f55ae760c3bbbb1ed570aa8f59934367e6ce3"

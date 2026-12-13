@@ -13,8 +13,9 @@ import { fixtureProject } from "./turn-routing-host.ts"
 import { reviewProbes } from "./review-probes.ts"
 import { defineCase } from "./decision-cases.ts"
 import { scriptedCalculation } from "./calculation-cases.ts"
+import { scriptedVerification } from "./verification-cases.ts"
 import { decisionCheckPacket } from "./native-observer.ts"
-import { pairedStudies, replication, verifyRemainingPrior } from "./decision-replication.ts"
+import { calculates, pairedStudies, replication, verifyRemainingPrior } from "./decision-replication.ts"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
 import { transferDecisions } from "./transfer-decisions.ts"
 import { projectCheckpoint, transferArms } from "./learned-transfer-state.ts"
@@ -43,13 +44,13 @@ const source = defineCase("meter-window-k34",
 const assignments = (targets: readonly (typeof source)[]) => targets.flatMap((entry, index) => transferArms.map((_, i) =>
   ({entry, arm: transferArms[(i + index) % transferArms.length]!})))
 
-function task(entry: typeof source, learning = false) {
+function task(entry: typeof source, learning = false, calculate = scriptedCalculation) {
   const {packet, answer, oracle} = entry
   const grade = (text: string, reads: Receipt["reads"]) => oracle.grade(packet, text, reads)
   const scripted: LearnedTransferHostOptions["scripted"] = {answer, respond(input) {
     if (input.phase === "calculation") {
       const wire = decisionCheckPacket(input.messages, false, "ALG independent calculation v1")
-      return {text: scriptedCalculation(packet.id, JSON.parse(wire!).sources)}
+      return {text: calculate(packet.id, JSON.parse(wire!).sources)}
     }
     if (!learning || input.phase !== "post-answer") return
     return {text: JSON.stringify({candidate: {...scriptedLearnedMethodCandidate, decisionKind: "revision-replay"},
@@ -88,6 +89,10 @@ export function reviewChain(receipt: Receipt) {
   const first = receipt.trace.availability.find(a => a.phase === "final")
   return {linked, reviews, reviewIssues, coverage, wrongSupport, unknownActions, proposed: slots.map(g => g?.grade?.passed ?? null),
     ...(receipt.calculations !== undefined && {calculations: receipt.calculations,
+      measurementGrades: slots.map(g => {
+        const checks = g?.grade?.checks
+        return checks?.outputShape && checks.caseIdentity && checks.evidenceRead ? checks.measurements ?? null : null
+      }),
       calculationIssues: actions.map(a => a.calculationIssue ?? null),
       comparisons: actions.map(a => a.calculation?.comparison ?? null)}),
     ...(reviewDetails.some(Boolean) && {reviewDetails}),
@@ -109,7 +114,7 @@ async function main() {
     (v.mode === "qualify" || v.mode === "live"))
   const priorStudy = v["prior-study"]
   const suffix = paired === "remaining" || paired === "calculation-remaining"
-  const arithmetic = paired === "calculation" || paired === "calculation-remaining"
+  const arithmetic = calculates(paired)
   assert.ok(suffix ? priorStudy : priorStudy === undefined, "--prior-study is required only for a remaining roster")
   const replica = v.suite === "replicate" ? await replication() : undefined
   const pairs = paired && await pairedStudies[paired]()
@@ -174,19 +179,20 @@ async function main() {
       const root = join(scratch, "project-" + id)
       await mkdir(root)
       const project = await fixtureProject(root)
-      const {grade, ...settings} = task(entry)
+      const {grade, ...settings} = task(entry, false, paired === "verification" ? scriptedVerification : scriptedCalculation)
       const {receipt, summary} = await run(id, project, {
         ...settings, arm: arm === "build" ? "build" : "alg-off",
       }, {recoveryOnly: arm === "recovery"})
       const decision = grade(receipt.answer ?? "", receipt.reads)
-      const row = {...summary, decision, arm, passed: decision.passed}
+      const offers = receipt.requests.filter(r => r.phase === "final" && r.investigationSchema?.actions?.includes("check_decision"))
+      const row = {...summary, decision, arm, passed: decision.passed,
+        ...(paired === "verification" && {reviewOffered: offers.length > 0 && offers.every(r => r.investigationSchema?.requiresProposal)})}
       if (paired) pairedResults.push(row)
       await writeOnce(join(dest, id + ".grade.json"), row)
       results.push(row)
       assert.ok(summary.cut, "No linked manual handoff")
       assert.ok(!receipt.trace.availability.some(r => r.evidence?.methodReminderFrames) &&
         !receipt.saves.length && !receipt.proposal, "Unexpected learning activity")
-      const offers = receipt.requests.filter(r => r.phase === "final" && r.investigationSchema?.actions?.includes("check_decision"))
       if (arm !== "review") assert.ok(!offers.length && !summary.reviews.length && !summary.proposed.length)
       if (!live) {
         assert.ok(decision.passed)
@@ -254,6 +260,7 @@ async function main() {
     const score = paired ? await scoreScopePairs(pairedResults, paired) : undefined
     if (!live && score) assert.ok(score.assignments.every(a => !a.issues.length), "Invalid scripted comparison")
     const comparison = score && {events: score.events, build: score.build, recovery: score.recovery,
+      ...(score.verification && {verification: score.verification}),
       issues: score.assignments.filter(a => a.issues.length).map(({id, issues}) => ({id, issues})),
       ...(live && {gate: score.gate})}
     await writeOnce(join(dest, "report.json"), {live, results, comparison})

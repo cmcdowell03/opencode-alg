@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import { scoreScopePairs, type ScopeGradeRow } from "./decision-pairs.ts"
 import { adjudicationPairs, assertRemainingUnissued, calculationPairs, claimPairs, pairedClaimTargets,
-  remainingCalculations, remainingPairs, scopePairs } from "./decision-replication.ts"
+  remainingCalculations, remainingPairs, scopePairs, verificationPairs } from "./decision-replication.ts"
 import { sha256 } from "../acceptance/runtime.ts"
+import { scriptedVerification, verificationCases } from "./verification-cases.ts"
+import { compareCalculation, solveCalculation } from "../src/decision-calculation.ts"
 
 const {rows: roster} = await scopePairs()
 const repairCase = roster[0]!.entry.packet.id
@@ -45,6 +47,48 @@ test("independent arithmetic requires each attempted calculation and exact exter
   const reads = packet.sources.map(s => ({path:s.path, sha256:sha256(s.content)}))
   expect(oracle.grade(packet, answer.replace("[45,", "[4.50e1,"), reads).passed).toBeTrue()
   expect(oracle.grade(packet, answer.replace("[45,", "[45.0000000000000001,"), reads).passed).toBeFalse()
+})
+
+test("verification packets have six distinct facts and exact arithmetic in either source order", () => {
+  expect(new Set(verificationCases.map(c => c.packet.id)).size).toBe(3)
+  for (const {packet, answer, oracle} of verificationCases) {
+    const reads = packet.sources.map(s => ({path:s.path, sha256:sha256(s.content)}))
+    expect(oracle.grade(packet, answer, reads).passed).toBeTrue()
+    expect(new Set(oracle.facts(packet).map(f => JSON.stringify(f))).size).toBe(6)
+    const wrong = JSON.parse(answer)
+    wrong.measurements.reverse()
+    expect(oracle.grade(packet, JSON.stringify(wrong), reads).checks.measurements).toBeFalse()
+    const records = packet.sources.map(s => ({reference:s.path, content:s.content}))
+    for (const sources of [records, [...records].reverse()]) {
+      const script = scriptedVerification(packet.id, sources)
+      expect(Buffer.byteLength(script)).toBeLessThanOrEqual(4096)
+      const solution = solveCalculation(JSON.stringify({question:packet.prompt, sources}), script)
+      expect(compareCalculation(solution, answer, sources)).toBe("match")
+      expect(compareCalculation(solution, JSON.stringify(wrong), sources)).toBe("conflict")
+    }
+  }
+})
+
+test("a numerical correction requires an observed conflicting draft and preserves the whole eligible denominator", async () => {
+  const {rows} = await verificationPairs()
+  expect(rows).toHaveLength(9)
+  const qualified = grades(rows).map(row => ({
+    ...row, reviewOffered: row.arm === "review", recovered: row.arm === "build" ? 0 : 6,
+    ...(row.arm === "review" && {calculations: row.reviews.length, measurementGrades: row.proposed,
+      comparisons: row.reviews.map(v => v === "supports" ? "match" : "conflict")}),
+  }))
+  const score = (patch: Partial<ScopeGradeRow>) => scoreScopePairs(qualified.map(row =>
+    row.reviews.length === 2 ? {...row, ...patch} : row), "verification")
+  expect(await score({})).toMatchObject({gate: true,
+    verification: {eligible: 3, offered: 3, firstComparable: 3, linked: 3, measurementRepairs: 1}})
+  for (const patch of [{measurementGrades: [true, true]}, {measurementGrades: [null, true]},
+    {measurementGrades: [false, null]}, {measurementGrades: undefined}, {comparisons: ["match", "match"]},
+    {reviewOffered: false}, {recovered: 5}, {linked: false}, {verified: false}]) {
+    expect(await score(patch)).toMatchObject({gate: false, verification: {measurementRepairs: 0}})
+  }
+  const missing = qualified.filter(row => row.reviews.length !== 2)
+  expect(await scoreScopePairs(missing, "verification")).toMatchObject({gate: false,
+    verification: {eligible: 3, offered: 2, linked: 2, measurementRepairs: 0}})
 })
 
 test("uses the frozen roster and scores strict grades against each comparator", async () => {

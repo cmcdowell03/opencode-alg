@@ -123,4 +123,11 @@ test("attempt correlation rejects a missing, reordered, repeated or refused gene
     .toMatchObject({linked: false, calculationIssues: ["quote", null], proposed: [null, true]})
   expect(score({calculations: 2, generations: [generations[1], generations[1]]}))
     .toMatchObject({linked: false, proposed: [null, null]})
+  const measures = (changes = {}) => score({calculations: 2, generations: generations.map(g => ({...g,
+    grade: {...g.grade, checks: {caseIdentity: true, evidenceRead: true, outputShape: true,
+      measurements: g.grade.passed, ...changes}},
+  }))}).measurementGrades
+  expect(measures()).toEqual([false, true])
+  for (const key of ["caseIdentity", "evidenceRead", "outputShape"])
+    expect(measures({[key]: false})).toEqual([null, null])
 })
