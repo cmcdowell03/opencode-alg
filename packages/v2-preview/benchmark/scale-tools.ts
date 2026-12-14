@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import type { ScaleRecord } from "./scale-cases.ts"
+import { MAX_SCALE_SIZE, type ScaleRecord } from "./scale-cases.ts"
 
 /** MCP server name; OpenCode exposes the tools as records_list, records_read and records_read_many. */
 export const RECORDS_SERVER = "records"
@@ -22,7 +22,7 @@ const definitions = [
 
 /** Same read-only tools for every arm and every worker. Counts calls and distinct reads. */
 export function startRecords(records: readonly ScaleRecord[]) {
-  if (!records.length || records.length > 1000) throw new Error("Expected 1 to 1000 records")
+  if (!records.length || records.length > MAX_SCALE_SIZE) throw new Error("Expected 1 to " + MAX_SCALE_SIZE + " records")
   const contents = new Map(records.map(r => {
     if (!/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(r.path) || Buffer.byteLength(r.content) > 16 * 1024)
       throw new Error("Invalid record")

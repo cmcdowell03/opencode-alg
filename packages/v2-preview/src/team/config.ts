@@ -34,6 +34,8 @@ export const teamConfigSchema = z.object({
   concurrency: z.number().int().min(1).max(8).default(4),
   maxWorkersPerRun: z.number().int().min(1).max(64).default(24),
   maxDispatchesPerSession: z.number().int().min(1).max(256).default(64),
+  /** Fresh workers a task may get after a failed session or a report that stayed unusable. */
+  retries: z.number().int().min(0).max(3).default(1),
   waitMs: z.number().int().min(1_000).max(3_600_000).default(900_000),
   learning: z.object({
     promotion: z.enum(["off", "owner", "corroborated"]).default("owner"),
@@ -62,7 +64,7 @@ export const DISPATCH_POLICY = [
   "Size first: dispatch one fast scout to inventory the sources before committing a team.",
   "Answer directly when the evidence fits comfortably in your own context.",
   "For moderate work use one specialist with a check by an independent checker.",
-  "Fan out with items when the evidence is larger than half your context, one slice per worker. Add a task that depends on the fan-out to combine the results, and check it.",
+  "Fan out when the evidence is larger than half your context: one task with range or items, one slice per worker, and reduce \"sum\" when workers report numbers. Answer from the result; do not read the same evidence yourself.",
   "Ask two specialists the same question when the answer is high-stakes; the digest reports disagreement.",
   "Give feedback on reports you used or rejected so the roster's track record stays honest.",
 ]

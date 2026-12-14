@@ -24,6 +24,10 @@ export type TaskState = {
   specialist: string
   task: string
   item?: string
+  /** The fan-out task this slice was expanded from. */
+  fan?: string
+  /** Fresh workers started after a failed session or a report that stayed unusable. */
+  retried?: number
   depends_on: string[]
   check?: { specialist: string; max_attempts: number }
   status: TaskStatus
@@ -51,6 +55,8 @@ export type RunState = {
   updated: number
   status: "running" | "done" | "cancelled"
   tasks: TaskState[]
+  /** Fan-out tasks by id. With reduce, the host combines the slices' data. */
+  fans?: Record<string, { reduce?: "sum" }>
 }
 
 export type LessonEntry = {

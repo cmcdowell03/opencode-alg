@@ -7,6 +7,8 @@
  * final results give the right answer. Every record matters to the totals.
  */
 
+/** Record paths stay four digits wide, so they sort in lot order. */
+export const MAX_SCALE_SIZE = 5000
 export const TOOLS = ["T1", "T2", "T3", "T4", "T5", "T6"] as const
 export type Tool = typeof TOOLS[number]
 export type ScaleRecord = { path: string; content: string }
@@ -73,7 +75,7 @@ const best = (totals: ToolTotals, metric: (row: ToolTotals[Tool]) => number) =>
 
 /** Deterministic case. Re-seeds until the answer is unambiguous and differs from the naive reading. */
 export function scaleCase(size: number, seed = 1): ScaleCase {
-  if (!Number.isSafeInteger(size) || size < 2 || size > 1000) throw new Error("Invalid scale case size")
+  if (!Number.isSafeInteger(size) || size < 2 || size > MAX_SCALE_SIZE) throw new Error("Invalid scale case size")
   for (let attempt = 0; attempt < 200; attempt++) {
     const random = rng(seed * 7919 + size * 104729 + attempt)
     const lots = Array.from({ length: size }, (_, i) => {

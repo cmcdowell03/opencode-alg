@@ -15,10 +15,12 @@ function textOf(content: unknown): string {
 
 /**
  * Transport rehearsal only. Each role takes a fixed path through the real host:
- * Build lists and reads, the owner dispatches a fan-out team, workers read their
- * slice and report, the checker passes. Final answers are supplied by the caller.
+ * Build lists and reads; the owner dispatches one range fan-out that the plugin
+ * reduces, with a sampled check; each worker reads the first record of its slice
+ * and reports how many records the slice holds; the checker passes. The final
+ * answer is supplied by the caller, so nothing here measures reasoning.
  */
-export function startScaleScript(options: { answer: string; slices: string[]; firstPaths: Record<string, string> }) {
+export function startScaleScript(options: { answer: string; paths: string[]; sliceSize: number }) {
   const requests: { role: Role; turn: number; tools: string[] }[] = []
   let failure: string | null = null
   const server = Bun.serve({
@@ -47,27 +49,33 @@ export function startScaleScript(options: { answer: string; slices: string[]; fi
         failure = "SCRIPTED_TOOL_SCOPE_UNEXPECTED"
         return new Response(null, { status: 400 })
       }
-      const item = /Item assigned to you: (\S+)/.exec(firstUser)?.[1]
+      const slice = /Item assigned to you: (\d+)-(\d+)/.exec(firstUser)
       let step: { tool: string; args: unknown } | { content: string }
       if (role === "build") {
         step = turn === 0 ? { tool: recordTools.list, args: {} }
-          : turn === 1 ? { tool: recordTools.read, args: { path: Object.values(options.firstPaths)[0] } }
+          : turn === 1 ? { tool: recordTools.read, args: { path: options.paths[0] } }
           : { content: options.answer }
       } else if (role === "owner") {
         step = turn === 0 ? { tool: "alg_team", args: { action: "run", goal: "Find the tool with the highest final reject rate.", tasks: [
-          { id: "count", specialist: "counter", task: "Count final rejects and units per tool in your slice of records.", items: options.slices },
-          { id: "total", specialist: "counter", task: "Sum the per-tool counts from the slices and name the worst tool.",
-            depends_on: ["count"], check: { specialist: "verifier", max_attempts: 2 } },
+          { id: "count", specialist: "counter",
+            task: "Your slice is a range of zero-based positions in the order records_list returns paths. Read every record in it and report data {records}.",
+            range: { from: 0, to: options.paths.length - 1, size: options.sliceSize }, reduce: "sum",
+            check: { specialist: "verifier", sample: 2 } },
         ] } } : { content: options.answer }
       } else if (role === "worker") {
-        const first = item ? options.firstPaths[item] : undefined
-        step = turn === 0 && first ? { tool: recordTools.read, args: { path: first } }
-          : { content: "```json\n" + JSON.stringify({ summary: "Counted " + (item ?? "the totals"), answer: "T4",
-            findings: [{ claim: "Counted the assigned records", evidence: [first ?? "slices"], confidence: "high" }],
+        const first = slice ? options.paths[Number(slice[1])] : undefined
+        if (!slice || !first) {
+          failure = "SCRIPTED_WORKER_WITHOUT_SLICE"
+          return new Response(null, { status: 400 })
+        }
+        step = turn === 0 ? { tool: recordTools.read, args: { path: first } }
+          : { content: "```json\n" + JSON.stringify({ summary: "Counted positions " + slice[1] + " to " + slice[2],
+            data: { records: Number(slice[2]) - Number(slice[1]) + 1 },
+            findings: [{ claim: "Read the assigned records", evidence: [first], confidence: "high" }],
             lessons: [{ kind: "gotcha", text: "A reject followed by a passing rework row is a pass; count the last row per unit." }],
             open_questions: [], skills_used: [] }) + "\n```" }
       } else {
-        step = { content: "```json\n" + JSON.stringify({ summary: "Sums verified", findings: [], open_questions: [], lessons: [],
+        step = { content: "```json\n" + JSON.stringify({ summary: "Counts verified", findings: [], open_questions: [], lessons: [],
           skills_used: [], verdict: { result: "pass", failures: [] } }) + "\n```" }
       }
       return respond(step)

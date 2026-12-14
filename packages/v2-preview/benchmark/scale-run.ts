@@ -10,7 +10,7 @@ import { fixtureProject, hostVersion, requestOptions, startHost } from "../accep
 import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
 import { pluginId } from "./host.ts"
 import { importNativeCredential, nativeModel, nativeProviderConfig, parseNativeAuthImport } from "./native-provider.ts"
-import { formatAnswer, gradeScale, scaleCase, type ScaleCase } from "./scale-cases.ts"
+import { formatAnswer, gradeScale, MAX_SCALE_SIZE, scaleCase, type ScaleCase } from "./scale-cases.ts"
 import { scriptedScaleModel, startScaleScript } from "./scale-script.ts"
 import { RECORDS_SERVER, recordTools, startRecords } from "./scale-tools.ts"
 
@@ -28,11 +28,11 @@ export const scaleTeam = {
     { id: "scout", agent: "alg-team-scout", when: "First look at a record set of unknown size or format",
       instructions: "Size an unfamiliar record set: page through the list, read a few records, and report how many there are, their format and any pitfalls in reading them." },
     { id: "counter", agent: "alg-team-counter", when: "Exact counts or extraction over an assigned slice of records",
-      instructions: "Read every record in your assigned slice with the record tools and count exactly. Put per-group counts in findings, cite record paths, and give the slice totals in answer." },
+      instructions: "Read every record in your assigned slice with the record tools and count exactly. Report the numbers the task asks for, and cite the first and last record path you read." },
     { id: "verifier", agent: "alg-team-verifier", kind: "checker", when: "Independent check of counts and arithmetic",
-      instructions: "Re-read a sample of the cited records and recompute the arithmetic. Fail only on specific, evidenced errors." },
+      instructions: "Re-read the records the report covers and recompute its numbers. Fail only on specific, evidenced errors." },
   ],
-  concurrency: 6, maxWorkersPerRun: 40, maxDispatchesPerSession: 80, waitMs: 25 * 60_000,
+  concurrency: 6, maxWorkersPerRun: 64, maxDispatchesPerSession: 200, waitMs: 30 * 60_000,
   learning: { promotion: "corroborated", minCorroboration: 2 },
 }
 
@@ -64,9 +64,20 @@ function finishedTurn(rows: SessionMessageInfo[], promptId: string): Turn | unde
   return { text, rows: turn }
 }
 
+/** Characters a tool result put into the agent's context. */
+function resultChars(state: unknown) {
+  const content = (state as { content?: unknown } | undefined)?.content
+  if (!Array.isArray(content)) return 0
+  return content.reduce((sum: number, part) => {
+    const text = (part as { text?: unknown } | null)?.text
+    return sum + (typeof text === "string" ? text.length : JSON.stringify(part ?? null).length)
+  }, 0)
+}
+
 export function usage(rows: readonly SessionMessageInfo[]) {
-  let input = 0, output = 0, cached = 0, calls = 0
+  let input = 0, output = 0, cached = 0, calls = 0, peak = 0
   const tools: Record<string, number> = {}
+  const toolChars: Record<string, number> = {}
   for (const row of rows) {
     if (row.type !== "assistant") continue
     calls++
@@ -74,10 +85,15 @@ export function usage(rows: readonly SessionMessageInfo[]) {
     input += tokens?.input ?? 0
     output += tokens?.output ?? 0
     cached += tokens?.cache?.read ?? 0
-    for (const part of row.content) if (part.type === "tool") tools[part.name] = (tools[part.name] ?? 0) + 1
+    // One request's whole prompt: the largest is how full the agent's context got.
+    peak = Math.max(peak, (tokens?.input ?? 0) + (tokens?.cache?.read ?? 0))
+    for (const part of row.content) if (part.type === "tool") {
+      tools[part.name] = (tools[part.name] ?? 0) + 1
+      toolChars[part.name] = (toolChars[part.name] ?? 0) + resultChars((part as { state?: unknown }).state)
+    }
   }
   const compactions = rows.filter(row => row.type === "compaction").length
-  return { calls, input, output, cached, compactions, tools }
+  return { calls, input, output, cached, compactions, tools, peak, toolChars }
 }
 
 const clipText = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text
@@ -89,8 +105,11 @@ export function trace(rows: readonly SessionMessageInfo[]) {
     if (row.type !== "assistant") return []
     return row.content.flatMap(part => {
       if (part.type === "tool") {
-        const state = (part as { state?: { status?: string; input?: unknown } }).state
-        return [["tool", part.name, state?.status ?? "", clipText(JSON.stringify(state?.input ?? {}), part.name === "alg_team" ? 1500 : 160)]]
+        const state = (part as { state?: { status?: string; input?: unknown; content?: { text?: string }[] } }).state
+        const team = part.name === "alg_team"
+        return [["tool", part.name, state?.status ?? "", clipText(JSON.stringify(state?.input ?? {}), team ? 2500 : 160),
+          // What the team handed back is the point of the measurement; keep it.
+          ...(team ? [clipText((state?.content ?? []).map(c => c.text ?? "").join("\n"), 2500)] : [])]]
       }
       return part.type === "text" && part.text.trim() ? [["text", clipText(part.text, 300)]] : []
     })
@@ -108,10 +127,13 @@ async function teamJournal(directory: string) {
   }
   const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
   type Task = { id: string; specialist: string; item?: string; task: string; depends_on: string[]; status: string; attempt: number; error?: string
-    report?: { summary: string; answer?: string }; tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[] }
+    retried?: number; report?: { summary: string; answer?: string; data?: unknown }; checkerReport?: { verdict?: { result: string } }
+    tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[] }
   const tasks: Task[] = results.flatMap(run => run.tasks)
   return {
     runs: results.length,
+    fans: results.flatMap(run => Object.entries(run.fans ?? {}).map(([id, fan]) => ({ id, ...(fan as object) }))),
+    retried: tasks.reduce((sum, t) => sum + (t.retried ?? 0), 0),
     tasks: tasks.length,
     statuses: tasks.reduce<Record<string, number>>((all, t) => ({ ...all, [t.status]: (all[t.status] ?? 0) + 1 }), {}),
     sessions: tasks.reduce((sum, t) => sum + t.history.reduce((n, h) => n + 1 + (h.checker ? 1 : 0), 0), 0),
@@ -120,7 +142,8 @@ async function teamJournal(directory: string) {
     cached: tasks.reduce((sum, t) => sum + (t.tokens.cacheRead ?? 0), 0),
     lessons: lessons.entries.length,
     detail: tasks.map(t => ({ id: t.id, specialist: t.specialist, item: t.item, depends_on: t.depends_on, task: clipText(t.task, 300),
-      status: t.status, attempts: t.attempt, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
+      status: t.status, attempts: t.attempt, retried: t.retried, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
+      data: t.report?.data, check: t.checkerReport?.verdict?.result,
       summary: t.report ? clipText(t.report.summary, 200) : undefined, error: t.error, tokens: t.tokens })),
   }
 }
@@ -141,10 +164,9 @@ export async function runAssignment(options: {
   let rootRows: SessionMessageInfo[] = []
   let team: Awaited<ReturnType<typeof teamJournal>> | null = null
   const records = startRecords(fixture.records)
-  const slices = Array.from({ length: Math.ceil(fixture.records.length / 10) }, (_, i) =>
-    "records-" + (i * 10 + 1) + "-" + Math.min(fixture.records.length, i * 10 + 10))
-  const script = native ? undefined : startScaleScript({ answer: formatAnswer(fixture), slices,
-    firstPaths: Object.fromEntries(slices.map((s, i) => [s, records.paths[i * 10]!])) })
+  // The rehearsal slices by list position; the size keeps the largest case within one run's workers.
+  const sliceSize = Math.max(10, Math.ceil(fixture.records.length / 48))
+  const script = native ? undefined : startScaleScript({ answer: formatAnswer(fixture), paths: records.paths, sliceSize })
   await mkdir(options.root, { recursive: true, mode: 0o700 })
   const root = await realpath(options.root)
   const home = join(root, "host")
@@ -232,20 +254,28 @@ export async function runAssignment(options: {
   }
   const grade = gradeScale(fixture, answer)
   const root_ = usage(rootRows)
+  const evidenceRead = Object.values(recordTools).reduce((sum, name) => sum + (root_.toolChars[name] ?? 0), 0)
+  const teamReturned = root_.toolChars.alg_team ?? 0
   return {
     ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
     answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
     root: root_, team, records: records.stats(), trace: trace(rootRows),
+    // How the root agent's own context was used: the evidence is fixture.bytes long.
+    context: { limit: CONTEXT_TOKENS, peakTokens: root_.peak, compactions: root_.compactions, evidenceBytes: fixture.bytes,
+      evidenceCharsRead: evidenceRead, teamCharsReturned: teamReturned,
+      // Bytes of evidence covered for each character that entered the root context from records or the team.
+      leverage: evidenceRead + teamReturned ? Number((fixture.bytes / (evidenceRead + teamReturned)).toFixed(2)) : null },
     // Host token counts: input excludes cache reads, which are reported separately.
     totals: { input: root_.input + (team?.input ?? 0), cached: root_.cached + (team?.cached ?? 0), output: root_.output + (team?.output ?? 0) },
   }
 }
 
 function table(rows: Awaited<ReturnType<typeof runAssignment>>[]) {
-  const lines = ["| Assignment | Records | Correct | Answer tool | Root calls | Workers | Records read (distinct) | Input tokens | Output tokens | Compactions | Minutes | Problem |",
-    "|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+  const lines = ["| Assignment | Records | Correct | Answer tool | Root calls | Workers | Records read (distinct) | Input tokens | Output tokens | Root peak context | Root compactions | Into root context (chars) | Minutes | Problem |",
+    "|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
   for (const r of rows) lines.push("| " + [r.id, r.size, r.grade.passed ? "yes" : "no", r.grade.tool ?? "-", r.root.calls,
-    r.team?.sessions ?? 0, r.records.read + " (" + r.records.distinct + ")", r.totals.input, r.totals.output, r.root.compactions,
+    r.team?.sessions ?? 0, r.records.read + " (" + r.records.distinct + ")", r.totals.input, r.totals.output, r.context.peakTokens,
+    r.root.compactions, r.context.evidenceCharsRead + r.context.teamCharsReturned,
     (r.elapsedMs / 60000).toFixed(1), r.problem ?? ""].join(" | ") + " |")
   return lines.join("\n")
 }
@@ -262,7 +292,7 @@ async function main(args: string[]) {
   const authImport = live ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
   const sizes = (v.sizes ?? "6,48,240").split(",").map(Number)
   const arms = (v.arms ?? ARMS.join(",")).split(",") as Arm[]
-  assert.ok(arms.every(arm => ARMS.includes(arm)) && sizes.every(n => Number.isSafeInteger(n) && n >= 2 && n <= 1000))
+  assert.ok(arms.every(arm => ARMS.includes(arm)) && sizes.every(n => Number.isSafeInteger(n) && n >= 2 && n <= MAX_SCALE_SIZE))
   const seed = Number(v.seed ?? 1)
   const binary = await realpath(v.host), bundle = await realpath(v.package)
   const destination = join(resolve(v.study), v.mode!)
@@ -288,6 +318,16 @@ async function main(args: string[]) {
         console.log(JSON.stringify([assignment.id, result.problem, result.grade.passed, result.grade.tool, result.root.calls,
           result.team?.sessions ?? 0, result.totals.input, Math.round(result.elapsedMs / 1000) + "s"]))
         if (!live) assert.ok(!result.problem && result.grade.passed, "Qualification failed for " + assignment.id + ": " + JSON.stringify(result))
+        if (!live && arm === "alg-team") {
+          // The rehearsal must take the fan-out path: every slice done, the host's sum equal to the
+          // record count, and the root agent given the totals without reading any record itself.
+          const counted = (result.team?.detail ?? []).reduce((sum, t) => sum + ((t.data as { records?: number } | undefined)?.records ?? 0), 0)
+          const returned = result.trace.find(row => row[1] === "alg_team")?.[4] ?? ""
+          assert.ok(result.team?.fans.length === 1 && result.team.statuses.done === result.team.tasks && counted === size &&
+            returned.includes("\"totals\":{\"records\":" + size + "}") && result.context.evidenceCharsRead === 0 &&
+            result.context.teamCharsReturned > 0 && result.context.teamCharsReturned < 2000,
+          "Fan-out rehearsal failed for " + assignment.id + ": " + JSON.stringify({ team: result.team, context: result.context, returned }))
+        }
       }
     }
     await writeFile(join(destination, "report.json"), JSON.stringify({ plan, results }, null, 2), { flag: "wx" })

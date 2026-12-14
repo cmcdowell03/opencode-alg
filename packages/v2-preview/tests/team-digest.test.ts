@@ -50,3 +50,41 @@ test("a combining task receives every slice's answer", () => {
   const many = JSON.parse(dependencyDigest(Array.from({ length: 200 }, (_, i) => task(i + 1))))
   expect(many.results.length + many.omitted_results).toBe(200)
 })
+
+test("a reduced fan-out is one row of totals whose size does not grow with its width", () => {
+  const reduced = (n: number, change: (task: TaskState, i: number) => void = () => {}): RunState => {
+    const state = run(n)
+    state.fans = { count: { reduce: "sum" } }
+    for (const [i, row] of state.tasks.entries()) {
+      row.fan = "count"
+      row.report!.data = { records: 10, T4: { rejects: 4, units: 40 } }
+      change(row, i)
+    }
+    return state
+  }
+  const sizes = [4, 24, 64].map(n => {
+    const text = renderDigest(reduced(n))
+    const digest = JSON.parse(text)
+    expect(digest.tasks).toBeUndefined()
+    expect(digest.fan_out).toEqual([{ id: "count", specialist: "counter", reduce: "sum", slices: n, done: n,
+      totals: { records: 10 * n, T4: { rejects: 4 * n, units: 40 * n } } }])
+    expect(digest.next).toContain("cover every slice")
+    return text.length
+  })
+  expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThan(20)
+  expect(Math.max(...sizes)).toBeLessThan(500)
+
+  // Slices that stopped, and keys only some slices used, are named; the totals count finished slices only.
+  const partial = JSON.parse(renderDigest(reduced(24, (row, i) => {
+    if (i < 9) { row.status = "failed"; row.error = "worker session failed"; delete row.report }
+    if (i === 20) row.report!.data = { record_count: 10 }
+  })))
+  expect(partial.fan_out[0]).toMatchObject({ slices: 24, done: 15, totals: { records: 140, record_count: 10 }, not_done_more: 3,
+    keys_missing_from_some_slices: ["records", "T4", "record_count"] })
+  expect(partial.fan_out[0].not_done).toHaveLength(6)
+  expect(partial.next).toContain("9 slices did not finish")
+
+  // A task that depends on the fan-out is handed the totals, not 64 reports.
+  const rows = JSON.parse(dependencyDigest(reduced(64).tasks, { count: { reduce: "sum" } }))
+  expect(rows).toEqual([{ task: "count", slices: 64, totals: { records: 640, T4: { rejects: 256, units: 2560 } } }])
+})

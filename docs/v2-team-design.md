@@ -72,14 +72,27 @@ same session; a second failure marks the task `invalid`.
 - `depends_on` waits for the named tasks and passes their summaries and top
   findings into the prompt.
 - `items` fans one task out to one worker per item (up to 24).
+- `range` (`from`, `to`, `size`) fans out over numbered things without the
+  orchestrator listing them: one worker per slice, each assigned `"a-b"` with
+  both ends included, up to 64 slices.
+- `reduce: "sum"` on a fan-out makes every worker report its numbers in
+  `data` and makes the plugin add them up (section 4a).
 - `check` runs an independent checker specialist on the report. A failed
   verdict re-dispatches the worker in a fresh session with the failures,
-  up to `max_attempts`. A checker may not check its own specialist.
+  up to `max_attempts`. A checker may not check its own specialist. On a
+  fan-out, `check.sample` checks that many evenly spread slices instead of
+  all of them.
 
 Budgets: `concurrency` (default 4, max 8), `maxWorkersPerRun` (default 24),
 `maxDispatchesPerSession` (default 64) and `waitMs` per run call. A run that
 outlives one call keeps going; `status` reconciles from the journal and the
 child transcripts.
+
+A worker whose session fails, or whose report is still unusable after the
+repair prompt, is replaced by a fresh worker up to `retries` times (default
+1) before the task is reported as failed or invalid. Action `retry` reopens
+only the unfinished tasks of a finished run and dispatches them again; done
+tasks keep their reports.
 
 ### 4. The digest the orchestrator reads
 
@@ -89,6 +102,34 @@ evidence refs; agreement or disagreement where several workers answered the
 same question; merged open questions; token totals; and `read` references
 for full reports. After a compaction, the latest digest's pointer is
 projected back to the owner so the run can be recalled.
+
+### 4a. Reduced fan-out: the loop that keeps the orchestrator's context small
+
+The point of the team is that work done by workers does not have to pass
+through the orchestrator. A fan-out with `reduce: "sum"` is the loop that
+makes this true for anything countable:
+
+1. The orchestrator sizes the evidence (count the sources, read one) and
+   dispatches one task with a `range` and the exact rules and data keys.
+2. The plugin slices the range, runs one worker per slice in a fresh context,
+   requires numeric `data` in each report, and replaces workers that fail.
+3. The plugin adds the slices' data key by key. Workers' prose never reaches
+   the orchestrator.
+4. The orchestrator receives one row: totals, slices done out of slices
+   planned, sampled check verdicts, any unfinished slices, and any data keys
+   that only some slices reported. If slices are unfinished it calls `retry`.
+5. After a compaction, a finished run's result (when at most 1,800
+   characters) is restated to the orchestrator in full.
+
+The row's size does not depend on the number of slices: 4 and 64 slices
+produce results within a few characters of each other. A task that depends
+on a reduced fan-out receives the same totals instead of the slice reports.
+
+Two limits are deliberate. The plugin, not a model, does the addition, so
+this measures delegation and context use, not a model's arithmetic. And the
+loop lives in the team layer: workers' reads are not recorded in the
+read-only investigation ledger, so `graphLoop` and the team remain separate
+mechanisms.
 
 ### 5. Track record
 
@@ -122,8 +163,16 @@ The tool description and the roster carry the policy:
 1. Size first with one cheap scout.
 2. Answer directly when the evidence fits in your context.
 3. Use one specialist plus a checker for moderate work.
-4. Fan out when the evidence is larger than one context; use the fast tier
-   for breadth and a strong model to reconcile and check.
+4. Fan out when the evidence is larger than half your context: one task with
+   `range` or `items`, one slice per worker, `reduce: "sum"` when workers
+   report numbers. Answer from the result; do not read the same evidence
+   yourself.
+
+The orchestrator is also told its context size on every request, that using
+the team needs no permission and that size is never a reason to stop, and to
+dispatch the whole set in one run rather than splitting it between itself
+and workers. If a turn fills half its context or is compacted before the
+team has been used, a notice repeats this.
 
 ## Out of scope here
 

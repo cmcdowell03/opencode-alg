@@ -5,7 +5,7 @@ import type { InvestigationHost } from "../host.ts"
 import { DISPATCH_POLICY, modelKey, TEAM_TOOL_NAME, teamConfigSchema, type ModelRef, type Specialist,
   type TeamConfigInput } from "./config.ts"
 import { renderDigest, renderTask } from "./digest.ts"
-import { message, PlanError, planRun, runIdFor, TeamRunner, type WorkerPort, type WorkerReply } from "./runner.ts"
+import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type WorkerPort, type WorkerReply } from "./runner.ts"
 import { noTokens, TeamStore, type RunState, type TokenUse } from "./store.ts"
 
 type Context = Plugin.Context
@@ -17,7 +17,9 @@ export const TEAM_SESSION_PREFIX = "ses_algv2_team_"
 const MARKER = "algTeamTask"
 const HARD_LIMIT_MS = 4 * 3_600_000
 const POINTER_MAX_CHARS = 700
-const actions = ["roster", "run", "wait", "status", "read", "feedback", "lessons", "promote", "retire", "cancel"] as const
+/** A finished run's result is restated in full after compaction when it is at most this long. */
+export const RESULT_MAX_CHARS = 1800
+const actions = ["roster", "run", "wait", "status", "retry", "read", "feedback", "lessons", "promote", "retire", "cancel"] as const
 type Action = typeof actions[number]
 
 const newId = () => randomUUID().replaceAll("-", "")
@@ -30,12 +32,17 @@ const TRACKED_TURNS = 256
 /** Standing guidance for the owner: the team exists, its own context is finite, and when to delegate. */
 export function ownerBriefing(contextTokens?: number) {
   return [
-    "ALG team: alg_team runs specialist sub-agents. Each worker starts with a fresh context of its own and reports back; you receive a bounded digest.",
+    "ALG team: alg_team runs specialist sub-agents. Each worker starts with a fresh context of its own. The plugin collects their reports " +
+      "and returns only a short result to you, so work done by workers does not fill your context.",
+    "Using the team is part of doing the task yourself: you need no permission for it, and a task being large is never a reason to stop or to ask.",
     (contextTokens ? "Your own context holds about " + contextTokens.toLocaleString("en-US") + " tokens. " : "") +
       "When it fills it is compacted: what you have read is replaced by a summary, and exact details such as running counts can be lost.",
-    "Before reading a large set of sources yourself, check its size. If reading it would take more than about half your context, " +
-      "fan it out with items (one slice per worker, with the exact rules each worker needs), add a task that depends on the fan-out " +
-      "to combine the results, and answer from the digest.",
+    "Before reading a large set of sources, size it: count the sources and read one. If the whole set would take more than about half your " +
+      "context, do not read it yourself and do not split it between yourself and workers. Dispatch all of it in one run: one task with range " +
+      "(or items) sized so each worker's slice takes at most a third of a context, the exact rules each worker needs, and, when the answer is " +
+      "made of counts or other numbers, reduce \"sum\" with the data keys every worker must report. The result gives the summed data, how many " +
+      "slices finished and any that did not; answer from it.",
+    "If the set is smaller than that, read it yourself: a team costs several times more.",
   ].join(" ")
 }
 
@@ -45,8 +52,8 @@ export function pressureNotice(pressure: { compactions: number; share?: number }
     ? "has been compacted " + pressure.compactions + (pressure.compactions === 1 ? " time" : " times")
     : "is about " + Math.round((pressure.share ?? 0) * 100) + "% full"
   return "ALG team notice: during this task your context " + state + " and you have not used the team. " +
-    "Do not keep reading sources yourself. Dispatch the remaining work with alg_team: fan out with items, one slice per worker, " +
-    "add a task that depends on them to combine the results, and answer from the digest."
+    "Do not keep reading sources yourself, and do not rely on counts you made before a compaction. Dispatch the whole set with alg_team " +
+    "in one run: one task with range or items, one slice per worker, and reduce \"sum\" when the answer is made of numbers. Answer from its result."
 }
 
 /** Rough token estimate for a request window; good enough to decide when to delegate. */
@@ -188,8 +195,14 @@ const toolInput = {
           task: { type: "string", maxLength: 4000, description: "Self-contained instructions; workers see nothing else of this session." },
           depends_on: { type: "array", maxItems: 8, items: { type: "string" }, description: "Wait for these tasks and receive their results." },
           items: { type: "array", maxItems: 24, items: { type: "string", maxLength: 300 }, description: "Fan out: one worker per item." },
+          range: { type: "object", required: ["from", "to", "size"], additionalProperties: false,
+            description: "Fan out over numbered things: one worker per slice of `size`, each assigned \"a-b\" with both ends included. Say in task what the numbers count.",
+            properties: { from: { type: "integer", minimum: 0 }, to: { type: "integer", minimum: 0 }, size: { type: "integer", minimum: 1 } } },
+          reduce: { type: "string", enum: ["sum"],
+            description: "With range or items: every worker reports numbers in data and the plugin adds them up. Name the exact data keys in task. You receive the totals, not the reports." },
           check: { type: "object", required: ["specialist"], additionalProperties: false, description: "Independent check; a fail re-dispatches with the failures.",
-            properties: { specialist: { type: "string" }, max_attempts: { type: "integer", minimum: 1, maximum: 4 } } },
+            properties: { specialist: { type: "string" }, max_attempts: { type: "integer", minimum: 1, maximum: 4 },
+              sample: { type: "integer", minimum: 1, maximum: 64, description: "Check only this many slices of a fan-out." } } },
         },
       },
     },
@@ -201,13 +214,15 @@ const toolInput = {
   },
 } as const
 
-function describe(specialists: Specialist[]): string {
+function describe(specialists: Specialist[], limits: { workers: number; concurrency: number }): string {
   const roster = specialists.map(s => s.id + (s.kind === "checker" ? " [checker]" : "") + (s.tier ? " (" + s.tier + ")" : "") + ": " + s.when)
   return [
-    "Dispatch a team of specialist sub-agents and read back a bounded digest of their findings.",
-    "run: start tasks (depends_on, items fan-out, check) and wait. wait/status: follow a run. read: one full report.",
+    "Dispatch a team of specialist sub-agents and read back a short result instead of their work.",
+    "run: start tasks (depends_on, range or items fan-out, reduce, check) and wait. wait/status: follow a run.",
+    "retry: re-dispatch only the tasks of a run that did not finish. read: one full report.",
     "feedback: rate a report. roster: specialists with track records. lessons/promote/retire: manage what specialists learn.",
     "Policy: " + DISPATCH_POLICY.slice(0, 4).join(" "),
+    "Limits: one run holds at most " + limits.workers + " workers (every fan-out slice is one), " + limits.concurrency + " at a time.",
     "Specialists: " + roster.join("; "),
   ].join("\n")
 }
@@ -345,6 +360,13 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         }
         return renderDigest(await follow(owner, run, signal))
       }
+      case "retry": {
+        const run = liveRun(owner, args.run_id as string | undefined)
+        if (run.status === "running") return renderDigest(await follow(owner, run, signal))
+        if (!reopen(run)) return renderDigest(run)
+        store.writeRun(run)
+        return renderDigest(await follow(owner, run, signal))
+      }
       case "read": {
         const run = liveRun(owner, args.run_id as string | undefined)
         const task = run.tasks.find(t => t.id === args.task_id)
@@ -446,9 +468,13 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       const run = runId ? (active.get(runId)?.run ?? store.readRun(runId)) : undefined
       if (!run || request.messages.some(m => JSON.stringify(m.content).includes(run.runId))) return
       const done = run.tasks.filter(t => t.status === "done").length
-      const text = ("ALG team (recorded data): run " + run.runId + " is " + run.status + " with " + done + " of " +
-        run.tasks.length + " tasks done. Call alg_team with action status and run_id " + run.runId + " for its digest.")
-        .slice(0, POINTER_MAX_CHARS)
+      // A short result is restated whole, so the owner need not ask for it again; a long one is pointed to.
+      const result = run.status === "running" ? "" : renderDigest(run)
+      const text = result && result.length <= RESULT_MAX_CHARS
+        ? "ALG team (recorded data): the result of your latest run, kept outside your context: " + result
+        : ("ALG team (recorded data): run " + run.runId + " is " + run.status + " with " + done + " of " +
+          run.tasks.length + " tasks done. Call alg_team with action status and run_id " + run.runId + " for its digest.")
+          .slice(0, POINTER_MAX_CHARS)
       let latestUser = request.messages.length - 1
       while (latestUser >= 0 && request.messages[latestUser]?.role !== "user") latestUser--
       if (latestUser < 0) return
@@ -460,7 +486,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       if (editor.get(TEAM_TOOL_NAME)) throw new Error("V2_PREVIEW_TOOL_COLLISION")
       editor.add({
         name: TEAM_TOOL_NAME,
-        description: describe(config.specialists),
+        description: describe(config.specialists, { workers: config.maxWorkersPerRun, concurrency: config.concurrency }),
         input: toolInput,
         options: { permission: TEAM_TOOL_NAME, codemode: false },
         async execute(raw, call) {

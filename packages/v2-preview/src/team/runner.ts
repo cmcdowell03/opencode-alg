@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, playbookText, workerPrompt } from "./prompt.ts"
-import { normalizedAnswer, parseReport, repairPrompt, type Report } from "./report.ts"
+import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
 import { addTokens, noTokens, sha256, TERMINAL, type RunState, type StageKind, type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 export type WorkerReply =
@@ -24,11 +24,36 @@ export const taskInputSchema = z.object({
   task: z.string().trim().min(1).max(4000),
   depends_on: z.array(taskId).max(8).optional(),
   items: z.array(z.string().trim().min(1).max(300)).min(1).max(24).optional(),
+  /** Fan out over a numbered range: one slice of `size` per worker, both ends included. */
+  range: z.object({
+    from: z.number().int().min(0).max(1_000_000_000),
+    to: z.number().int().min(0).max(1_000_000_000),
+    size: z.number().int().min(1).max(1_000_000_000),
+  }).strict().optional(),
+  /** The host adds up the numbers each slice reports in data. */
+  reduce: z.enum(["sum"]).optional(),
   check: z.object({
     specialist: specialistIdSchema,
     max_attempts: z.number().int().min(1).max(4).optional(),
+    /** Check only this many slices of a fan-out. */
+    sample: z.number().int().min(1).max(64).optional(),
   }).strict().optional(),
 }).strict()
+/** No configuration allows more workers in one run than this. */
+const MAX_SLICES = 64
+
+function rangeItems(range: { from: number; to: number; size: number }) {
+  const items: string[] = []
+  for (let start = range.from; start <= range.to; start += range.size) items.push(start + "-" + Math.min(range.to, start + range.size - 1))
+  return items
+}
+
+/** Which slices of a fan-out get the check: spread evenly, starting at a point fixed by the run. */
+function sampled(count: number, sample: number | undefined, seed: string) {
+  if (!sample || sample >= count) return undefined
+  const start = parseInt(sha256(seed).slice(0, 8), 16)
+  return new Set(Array.from({ length: sample }, (_, i) => (start + Math.floor(i * count / sample)) % count))
+}
 export const runInputSchema = z.object({
   goal: z.string().trim().min(1).max(1000).optional(),
   tasks: z.array(taskInputSchema).min(1).max(16),
@@ -62,7 +87,21 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
         throw new PlanError("Task " + task.id + " cannot be checked by its own specialist or agent")
       }
     }
+    if (task.items && task.range) throw new PlanError("Task " + task.id + " has both items and range; use one")
+    if (task.range) {
+      if (task.range.to < task.range.from) throw new PlanError("Task " + task.id + " range ends before it starts")
+      const count = Math.ceil((task.range.to - task.range.from + 1) / task.range.size)
+      // Say what would fit, so the owner can correct the plan in one step.
+      const most = Math.min(MAX_SLICES, config.maxWorkersPerRun)
+      if (count > most) {
+        throw new PlanError("Task " + task.id + " range makes " + count + " slices and at most " + most +
+          " fit in one run; use a size of at least " + Math.ceil((task.range.to - task.range.from + 1) / most))
+      }
+    }
+    if (task.reduce && !task.items && !task.range) throw new PlanError("Task " + task.id + " reduce needs range or items")
+    if (task.check?.sample && !task.items && !task.range) throw new PlanError("Task " + task.id + " check sample needs range or items")
   }
+  const slices = new Map(tasks.map(task => [task.id, task.items ?? (task.range ? rangeItems(task.range) : undefined)]))
   // Reject cycles before expansion.
   const indegree = new Map(tasks.map(t => [t.id, (t.depends_on ?? []).length]))
   const queue = tasks.filter(t => !indegree.get(t.id)).map(t => t.id)
@@ -78,38 +117,62 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
   if (seen !== tasks.length) throw new PlanError("Task dependencies contain a cycle")
 
   const expanded = new Map<string, string[]>()
-  for (const task of tasks) expanded.set(task.id, task.items ? task.items.map((_, i) => task.id + "-" + (i + 1)) : [task.id])
+  for (const task of tasks) expanded.set(task.id, slices.get(task.id)?.map((_, i) => task.id + "-" + (i + 1)) ?? [task.id])
   const all = [...expanded.values()].flat()
   if (new Set(all).size !== all.length) throw new PlanError("Expanded task ids collide; rename tasks that end in -<number>")
   if (all.length > config.maxWorkersPerRun) {
     throw new PlanError("Run needs " + all.length + " workers; the limit is " + config.maxWorkersPerRun)
   }
-  // Tasks asking the same question (without items) form an agreement group.
+  // Tasks asking the same question (without a fan-out) form an agreement group.
   const question = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase()
   const firstAsked = new Map<string, { id: string; count: number }>()
-  for (const task of tasks) if (!task.items) {
+  for (const task of tasks) if (!slices.get(task.id)) {
     const seen = firstAsked.get(question(task.task))
     if (seen) seen.count++
     else firstAsked.set(question(task.task), { id: task.id, count: 1 })
   }
   const states: TaskState[] = []
+  const fans: NonNullable<RunState["fans"]> = {}
   for (const task of tasks) {
-    const asked = task.items ? undefined : firstAsked.get(question(task.task))
+    const items = slices.get(task.id)
+    const asked = items ? undefined : firstAsked.get(question(task.task))
     const group = asked && asked.count > 1 ? "same:" + asked.id : task.id
     const depends = (task.depends_on ?? []).flatMap(dep => expanded.get(dep)!)
     const specialist = roster.get(task.specialist)!
+    const check = task.check ? { check: { specialist: task.check.specialist, max_attempts: task.check.max_attempts ?? 2 } } : {}
     const base = {
       group, specialist: task.specialist, task: task.task, depends_on: depends,
-      ...(task.check ? { check: { specialist: task.check.specialist, max_attempts: task.check.max_attempts ?? 2 } } : {}),
       status: "waiting" as const, attempt: 1, repaired: false, playbook: "none",
       model: modelKey(specialistModel(config, specialist, ownerModel)), tokens: noTokens(), ms: 0, history: [],
     }
-    if (task.items) task.items.forEach((item, i) => states.push({ ...base, id: task.id + "-" + (i + 1), item, tokens: noTokens(), history: [] }))
-    else states.push({ ...base, id: task.id })
+    if (!items) { states.push({ ...base, ...check, id: task.id }); continue }
+    fans[task.id] = task.reduce ? { reduce: task.reduce } : {}
+    const checked = sampled(items.length, task.check?.sample, runId + "\0" + task.id)
+    items.forEach((item, i) => states.push({ ...base, ...(!checked || checked.has(i) ? check : {}),
+      id: task.id + "-" + (i + 1), item, fan: task.id, tokens: noTokens(), history: [] }))
   }
   const now = Date.now()
   return { version: 1, runId, owner, ...(parsed.data.goal ? { goal: parsed.data.goal } : {}),
-    created: now, updated: now, status: "running", tasks: states }
+    created: now, updated: now, status: "running", tasks: states, ...(Object.keys(fans).length ? { fans } : {}) }
+}
+
+/** Slices of a reducing fan-out must report numbers. */
+export const needsData = (run: RunState, task: TaskState) => !!(task.fan && run.fans?.[task.fan]?.reduce)
+
+/** Re-open the tasks of a finished run that did not finish, so the same run can be continued. */
+export function reopen(run: RunState): number {
+  let reopened = 0
+  for (const task of run.tasks) {
+    if (!TERMINAL.has(task.status) || task.status === "done") continue
+    task.status = "waiting"
+    task.error = undefined
+    task.stage = undefined
+    task.retried = 0
+    task.repaired = false
+    reopened++
+  }
+  if (reopened) run.status = "running"
+  return reopened
 }
 
 type Settled = { task: TaskState; stage: NonNullable<TaskState["stage"]>; reply: WorkerReply }
@@ -223,12 +286,13 @@ export class TeamRunner {
     const sessionId = fresh ? this.deps.sessionPrefix + this.deps.newId() : repair!.sessionId
     const promptId = "msg_" + this.deps.newId()
     const marker = JSON.stringify([run.runId, task.id, task.attempt, kind])
+    const data = !checking && needsData(run, task)
     let text: string
-    if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker")
+    if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker", { data })
     else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...(notes ? { playbook: notes } : {}) })
     else {
       const byId = new Map(run.tasks.map(t => [t.id, t]))
-      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}),
+      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}),
         dependencies: task.depends_on.map(id => byId.get(id)!), ...(notes ? { playbook: notes } : {}) })
     }
     try {
@@ -268,6 +332,17 @@ export class TeamRunner {
     return { specialist: task.specialist, playbook: task.playbook, model: task.model }
   }
 
+  /** Give the task a fresh worker after a failed session or an unusable report. False when no retry is left. */
+  private async again(run: RunState, task: TaskState, error: string, watch: (task: TaskState) => void): Promise<boolean> {
+    if ((task.retried ?? 0) >= this.deps.config.retries) return false
+    task.retried = (task.retried ?? 0) + 1
+    const last = task.history.at(-1)
+    if (last) last.error = error
+    // start() ends the task itself when the budget is spent or the dispatch fails.
+    if (await this.start(run, task, "work")) watch(task)
+    return true
+  }
+
   private async settle(run: RunState, task: TaskState, stage: NonNullable<TaskState["stage"]>, reply: Exclude<WorkerReply, { state: "pending" }>,
       watch: (task: TaskState) => void) {
     const { store } = this.deps
@@ -291,10 +366,12 @@ export class TeamRunner {
         task.status = "done"
         return
       }
+      if (await this.again(run, task, reply.reason, watch)) return
       this.end(task, "failed", reply.reason)
       return
     }
-    const parsed = parseReport(reply.text, checking ? "checker" : "worker")
+    let parsed: ParsedReport = parseReport(reply.text, checking ? "checker" : "worker")
+    if (!checking && parsed.ok && needsData(run, task) && !parsed.report.data) parsed = { ok: false, error: DATA_REQUIRED }
     if (!checking) {
       if (!parsed.ok) {
         if (stage.kind === "work" && !task.repaired) {
@@ -306,6 +383,7 @@ export class TeamRunner {
         const last = task.history.at(-1)
         if (last) last.invalid = true
         await store.score(key, { invalid: 1, ...usage })
+        if (await this.again(run, task, parsed.error, watch)) return
         this.end(task, "invalid", parsed.error)
         return
       }

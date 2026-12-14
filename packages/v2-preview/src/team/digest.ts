@@ -1,4 +1,4 @@
-import { normalizedAnswer } from "./report.ts"
+import { normalizedAnswer, sumData } from "./report.ts"
 import { TERMINAL, type RunState, type TaskState } from "./store.ts"
 
 export const DIGEST_MAX_CHARS = 6000
@@ -47,10 +47,49 @@ export function progress(run: RunState) {
   return counts
 }
 
-function nextStep(run: RunState, disagreements: number): string {
+const NOT_DONE_SHOWN = 6
+const UNEVEN_SHOWN = 12
+const reducing = (run: RunState, task: TaskState) => !!(task.fan && run.fans?.[task.fan]?.reduce)
+
+/**
+ * One row per fan-out the host reduces: the summed numbers, how many slices they cover,
+ * and the slices that did not finish. Its size does not grow with the number of slices.
+ */
+export function fanResults(run: RunState) {
+  return Object.entries(run.fans ?? {}).flatMap(([id, fan]) => {
+    if (!fan.reduce) return []
+    const slices = run.tasks.filter(task => task.fan === id)
+    const done = slices.filter(task => task.status === "done")
+    const stopped = slices.filter(task => TERMINAL.has(task.status) && task.status !== "done")
+    const { totals, conflicts, uneven } = sumData(done.flatMap(task => task.report?.data ? [task.report.data] : []))
+    const checks: Record<string, number> = {}
+    for (const task of slices) {
+      const verdict = task.checkerReport?.verdict?.result
+      if (verdict) checks[verdict] = (checks[verdict] ?? 0) + 1
+    }
+    return [{
+      id, specialist: slices[0]?.specialist, reduce: fan.reduce, slices: slices.length, done: done.length,
+      ...(done.length ? { totals } : {}),
+      ...(conflicts.length ? { conflicting_keys: conflicts } : {}),
+      // Keys only some slices reported: the workers may have named the same thing differently.
+      ...(uneven.length ? { keys_missing_from_some_slices: uneven.slice(0, UNEVEN_SHOWN).map(key => clip(key, 48)) } : {}),
+      ...(Object.keys(checks).length ? { checks } : {}),
+      ...(stopped.length ? { not_done: stopped.slice(0, NOT_DONE_SHOWN).map(task => ({ id: task.id, item: clip(task.item ?? "", 40),
+        status: task.status, ...(task.error ? { error: clip(task.error, 80) } : {}) })) } : {}),
+      ...(stopped.length > NOT_DONE_SHOWN ? { not_done_more: stopped.length - NOT_DONE_SHOWN } : {}),
+    }]
+  })
+}
+
+function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof fanResults>): string {
   if (run.status === "running") return "Work is still running. Call alg_team with action wait and this run_id."
+  const open = fans.reduce((sum, fan) => sum + fan.slices - fan.done, 0)
+  if (open) return open + (open === 1 ? " slice" : " slices") + " did not finish, so the totals are incomplete. " +
+    "Call alg_team with action retry and this run_id to re-dispatch only those; do not read them yourself."
   if (disagreements) return "Workers disagree; check the cited evidence or dispatch a checker before answering."
-  if (run.tasks.some(t => t.status !== "done")) return "Some tasks did not finish. Use action read with task_id for details."
+  if (run.tasks.some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
+  if (fans.length) return "The totals cover every slice. Answer from them. Use action read with task_id (for example " + fans[0]!.id +
+    "-1) to inspect one slice."
   return "Use action read with task_id for a full report. Rate reports you used with action feedback."
 }
 
@@ -71,8 +110,11 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
   const groups = agreement(run)
   const questions = [...new Set(run.tasks.flatMap(t => t.report?.open_questions ?? []))]
   const lessons = run.tasks.reduce((sum, t) => sum + (t.report?.lessons.length ?? 0) + (t.checkerReport?.lessons.length ?? 0), 0)
-  const render = (level: typeof LEVELS[number], shown = run.tasks.length) => {
-    const tasks: DigestTask[] = run.tasks.slice(0, shown).map(task => ({
+  // Slices the host reduces are reported once, as totals; the other tasks keep a row each.
+  const fans = fanResults(run)
+  const listed = run.tasks.filter(task => !reducing(run, task))
+  const render = (level: typeof LEVELS[number], shown = listed.length) => {
+    const tasks: DigestTask[] = listed.slice(0, shown).map(task => ({
       id: task.id, specialist: task.specialist, ...(task.item && level.item ? { item: clip(task.item, level.item) } : {}),
       status: task.status, attempts: task.attempt,
       ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
@@ -82,16 +124,17 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
         .map(f => ({ claim: clip(f.claim, 200), evidence: f.evidence.slice(0, 2) })) } : {}),
       ...(task.error ? { error: clip(task.error, level.error) } : {}),
     }))
-    const omitted = run.tasks.length - shown
+    const omitted = listed.length - shown
     return JSON.stringify({
       run_id: run.runId, status: run.status, progress: progress(run), tokens,
-      tasks,
+      ...(fans.length ? { fan_out: fans } : {}),
+      ...(tasks.length || !fans.length ? { tasks } : {}),
       ...(omitted ? { omitted_tasks: omitted } : {}),
       ...(groups.length ? { agreement: groups.map(g => ({ ...g, answers: g.answers.map(a => ({ ...a, answer: clip(a.answer, level.answer) })) })) } : {}),
       ...(questions.length && level.questions ? { open_questions: questions.slice(0, level.questions).map(q => clip(q, 160)) } : {}),
       lessons_reported: lessons,
       next: omitted ? "The digest omits " + omitted + " tasks to stay bounded. Use action read with task_id for each." :
-        nextStep(run, groups.filter(g => !g.agree).length),
+        nextStep(run, groups.filter(g => !g.agree).length, fans),
     })
   }
   for (const level of LEVELS) {
@@ -99,7 +142,7 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
     if (text.length <= maxChars) return text
   }
   const last = LEVELS.at(-1)!
-  for (let shown = run.tasks.length - 1; shown > 0; shown--) {
+  for (let shown = listed.length - 1; shown > 0; shown--) {
     const text = render(last, shown)
     if (text.length <= maxChars) return text
   }

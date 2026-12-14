@@ -61,6 +61,8 @@ test("the team option registers alg_team with the roster in its description", as
     expect(tool).toBeDefined()
     expect(tool!.description).toContain("scout: Sizing")
     expect(tool!.description).toContain("verifier [checker]: Checks")
+    expect(tool!.description).toContain("at most 24 workers")
+    expect(tool!.description).toContain("retry: re-dispatch only the tasks")
     // Non-owner agents never see the team tool.
     expect((await plugin.request("alg-scout")).tools[TEAM_TOOL_NAME]).toBeUndefined()
   } finally { await plugin.detach() }

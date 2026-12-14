@@ -183,6 +183,45 @@ test("after compaction the owner is pointed back at its latest run", async () =>
   expect(request.messages).toHaveLength(2)
 })
 
+test("a range fan-out returns summed totals, retry finishes what failed, and the result survives compaction", async () => {
+  let outage = true
+  const { call, created, hooks } = await fixture((_session, text) => {
+    const item = /Item assigned to you: (\d+)-(\d+)/.exec(text)
+    if (!item) return reportText("fixed", { data: { records: 0 } })
+    if (item[1] === "20" && outage) return "fail"
+    return reportText("counted", { answer: "long ".repeat(100), data: { records: Number(item[2]) - Number(item[1]) + 1, T4: { rejects: 1 } } })
+  })
+  const first = await call({ action: "run", goal: "Count records", tasks: [
+    { id: "count", specialist: "scout", task: "Count the records at these positions. Report data {records, T4: {rejects}}.",
+      range: { from: 0, to: 39, size: 10 }, reduce: "sum" },
+  ] })
+  expect(first.status).toBe("done")
+  expect(first.tasks).toBeUndefined()
+  expect(first.fan_out[0]).toMatchObject({ id: "count", slices: 4, done: 3, totals: { records: 30, T4: { rejects: 3 } } })
+  expect(first.fan_out[0].not_done.map((t: { id: string; status: string }) => [t.id, t.status])).toEqual([["count-3", "failed"]])
+  expect(first.next).toContain("action retry")
+  // The failed slice had its own retry before it was reported: four slices and one fresh worker.
+  expect(created).toHaveLength(5)
+
+  outage = false
+  const second = await call({ action: "retry" })
+  expect(second.run_id).toBe(first.run_id)
+  expect(second.fan_out[0]).toMatchObject({ slices: 4, done: 4, totals: { records: 40, T4: { rejects: 4 } } })
+  expect(second.fan_out[0].not_done).toBeUndefined()
+  expect(created).toHaveLength(6)
+  expect(JSON.stringify(second).length).toBeLessThan(700)
+  expect((await call({ action: "retry" })).fan_out[0].done).toBe(4)
+  expect(created).toHaveLength(6)
+
+  // After compaction the totals are restated without another tool call.
+  const request = { sessionID: "owner", agent: "orchestrator", tools: {}, model: { providerID: "openai", id: "terra" }, system: [] as any[],
+    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }] as any[] }
+  for (const callback of hooks.get("context")!) await callback(request)
+  expect(request.messages).toHaveLength(2)
+  expect(request.messages[0].content[0].text).toContain("\"totals\":{\"records\":40,\"T4\":{\"rejects\":4}}")
+  expect((await call({ action: "read", task_id: "count-3" })).report.data).toEqual({ records: 10, T4: { rejects: 1 } })
+})
+
 test("transcripts settle on the idle marker, or on the session record when it is absent", () => {
   const user = { type: "user", id: "msg_1", time: { created: 10 } } as unknown as Message
   const answer = { type: "assistant", finish: "stop", time: { created: 11, completed: 12 }, content: [{ type: "text", text: "hi" }],

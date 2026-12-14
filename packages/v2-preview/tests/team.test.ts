@@ -4,8 +4,8 @@ import { join } from "node:path"
 import { canonicalDirectory } from "../src/host.ts"
 import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
 import { agreement, renderDigest } from "../src/team/digest.ts"
-import { lastJsonObject, parseReport } from "../src/team/report.ts"
-import { PlanError, planRun, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
+import { lastJsonObject, parseData, parseReport, sumData } from "../src/team/report.ts"
+import { PlanError, planRun, reopen, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
 import { TeamStore, type RunState } from "../src/team/store.ts"
 
 const cleanup: Array<() => Promise<void>> = []
@@ -94,6 +94,20 @@ describe("report contract", () => {
     expect(lastJsonObject("Answer: {\"summary\": \"a } b\", \"findings\": []} end")).toBe("{\"summary\": \"a } b\", \"findings\": []}")
     expect(parseReport("no json here", "worker").ok).toBeFalse()
     expect(parseReport(report({ findings: [] }), "worker").ok).toBeFalse()
+  })
+
+  test("keeps only bounded numbers in data and sums them key by key", () => {
+    const parsed = parseData(JSON.parse("{\"units\": 4, \"T1\": {\"rejects\": \"2\", \"units\": 9, \"note\": \"x\"}, \"bad\": [1], \"nan\": null," +
+      " \"__proto__\": {\"polluted\": 1}, \"empty\": {}}"))
+    expect(parsed).toEqual({ units: 4, T1: { rejects: 2, units: 9 } })
+    expect(({} as { polluted?: number }).polluted).toBeUndefined()
+    expect(parseData([1, 2])).toBeUndefined()
+    expect(parseData({ only: "text" })).toBeUndefined()
+    const report_ = parseReport(report({ summary: "s", data: { units: 4 } }), "worker")
+    expect(report_.ok && report_.report.data).toEqual({ units: 4 })
+    expect(sumData([{ units: 4, T1: { rejects: 2 } }, { units: 6, T1: { rejects: 1, units: 5 }, T2: { units: 3 } }, { T1: 7, units: { x: 1 } }]))
+      .toEqual({ totals: { units: 10, T1: { rejects: 3, units: 5 }, T2: { units: 3 } }, conflicts: ["T1", "units"], uneven: ["T2"] })
+    expect(sumData([{ a: 1 }, { a: 2 }]).uneven).toEqual([])
   })
 
   test("checkers must give a verdict, and a fail must name failures", () => {
@@ -185,16 +199,117 @@ describe("execution", () => {
     expect(store.dispatches("owner")).toBe(1)
   })
 
-  test("marks a twice-invalid report invalid and blocks its dependents", async () => {
+  test("gives an unusable report a fresh worker, then marks it invalid and blocks its dependents", async () => {
     const store = new TeamStore(await tempDir(), "p")
-    const { runner, plan } = harness(new FakePort(() => "still no report"), store)
+    const port = new FakePort(() => "still no report")
+    const { runner, plan } = harness(port, store)
     const state = await run(runner, plan([
       { id: "a", specialist: "scout", task: "x" },
       { id: "b", specialist: "analyst", task: "y", depends_on: ["a"] },
     ]))
     expect(state.tasks.map(t => t.status)).toEqual(["invalid", "blocked"])
     expect(state.status).toBe("done")
-    expect(store.scoreboard().find(r => r.specialist === "scout")!.invalid).toBe(1)
+    // One repair in each of two sessions: the original worker and one retry.
+    expect(port.sessions.size).toBe(2)
+    expect(state.tasks[0]!.history).toHaveLength(2)
+    expect(store.scoreboard().find(r => r.specialist === "scout")!.invalid).toBe(2)
+    expect(store.dispatches("owner")).toBe(2)
+  })
+
+  test("retries a failed worker session once, and not at all when retries are off", async () => {
+    const reply = (session: { prompts: Sent[] }): WorkerReply | string => ({ state: "failed", reason: "worker session failed", tokens })
+    let calls = 0
+    const flaky = new FakePort(session => ++calls === 1 ? reply(session) : report({ summary: "second worker" }))
+    const first = harness(flaky, new TeamStore(await tempDir(), "p"))
+    const recovered = await run(first.runner, first.plan([{ id: "a", specialist: "scout", task: "x" }]))
+    expect(recovered.tasks[0]!.status).toBe("done")
+    expect(recovered.tasks[0]!.retried).toBe(1)
+    expect(recovered.tasks[0]!.history.map(h => h.error)).toEqual(["worker session failed", undefined])
+    expect(flaky.sessions.size).toBe(2)
+
+    const dead = new FakePort(reply)
+    const second = harness(dead, new TeamStore(await tempDir(), "p"), { retries: 0 })
+    const failed = await run(second.runner, second.plan([{ id: "a", specialist: "scout", task: "x" }]))
+    expect(failed.tasks[0]!.status).toBe("failed")
+    expect(dead.sessions.size).toBe(1)
+  })
+
+  test("sums the numbers of a range fan-out and returns totals instead of reports", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort((_session, prompt) => {
+      const item = /Item assigned to you: (\d+)-(\d+)/.exec(prompt.text)
+      if (!item) return report({ summary: "combined", answer: prompt.text.includes("\"totals\":{\"units\":250") ? "saw totals" : "no totals" })
+      const count = Number(item[2]) - Number(item[1]) + 1
+      return report({ summary: "x".repeat(500), answer: "y".repeat(900),
+        data: { units: count, T4: { rejects: "2", units: count }, note: "dropped" } })
+    })
+    const { runner, plan } = harness(port, store, { maxWorkersPerRun: 30 })
+    const state = await run(runner, plan([
+      { id: "count", specialist: "analyst", task: "Count units", range: { from: 0, to: 249, size: 10 }, reduce: "sum" },
+      { id: "name", specialist: "second", task: "Name the worst tool", depends_on: ["count"] },
+    ]))
+    expect(state.tasks).toHaveLength(26)
+    expect(state.tasks[0]!.item).toBe("0-9")
+    expect(state.tasks[24]!.item).toBe("240-249")
+    expect(state.fans).toEqual({ count: { reduce: "sum" } })
+    expect([...port.sessions.values()][0]!.prompts[0]!.text).toContain("the host adds the slices together")
+    expect(state.tasks.at(-1)!.report?.answer).toBe("saw totals")
+    const text = renderDigest(state)
+    const digest = JSON.parse(text)
+    expect(digest.fan_out).toEqual([{ id: "count", specialist: "analyst", reduce: "sum", slices: 25, done: 25,
+      totals: { units: 250, T4: { rejects: 50, units: 250 } } }])
+    expect(digest.tasks.map((t: { id: string }) => t.id)).toEqual(["name"])
+    // The owner's result does not grow with the fan-out width.
+    expect(text.length).toBeLessThan(900)
+    expect(text).not.toContain("yyyy")
+  })
+
+  test("asks again for missing data, and retry re-dispatches only what did not finish", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    let broken = true
+    const port = new FakePort((session, prompt) => {
+      const item = /Item assigned to you: (\S+)/.exec(session.prompts[0]!.text)?.[1]
+      if (item === "3-4" && broken) return report({ summary: "no numbers" })
+      if (item === "5-5" && session.prompts.length === 1) return report({ summary: "forgot data" })
+      return report({ summary: "counted " + item, data: { units: prompt.text.includes("could not be accepted") ? 1 : 2 } })
+    })
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "count", specialist: "analyst", task: "Count units", range: { from: 1, to: 5, size: 2 }, reduce: "sum" }]))
+    expect(state.tasks.map(t => t.status)).toEqual(["done", "invalid", "done"])
+    expect(state.tasks[2]!.report?.data).toEqual({ units: 1 })
+    const partial = JSON.parse(renderDigest(state))
+    expect(partial.fan_out[0]).toMatchObject({ slices: 3, done: 2, totals: { units: 3 } })
+    expect(partial.fan_out[0].keys_missing_from_some_slices).toBeUndefined()
+    expect(partial.fan_out[0].not_done).toEqual([{ id: "count-2", item: "3-4", status: "invalid",
+      error: "This task needs \"data\": a JSON object of numbers with the keys the task names." }])
+    expect(partial.next).toContain("action retry")
+
+    broken = false
+    const sessions = port.sessions.size
+    expect(reopen(state)).toBe(1)
+    const finished = await run(runner, state)
+    expect(finished.status).toBe("done")
+    expect(port.sessions.size).toBe(sessions + 1)
+    const digest = JSON.parse(renderDigest(finished))
+    expect(digest.fan_out[0]).toMatchObject({ slices: 3, done: 3, totals: { units: 5 } })
+    expect(digest.next).toContain("cover every slice")
+    expect(reopen(finished)).toBe(0)
+  })
+
+  test("checks only a sample of a fan-out and rejects malformed fan-outs", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const { plan } = harness(new FakePort(() => ""), store, { maxWorkersPerRun: 64 })
+    const state = plan([{ id: "count", specialist: "analyst", task: "Count", range: { from: 1, to: 120, size: 10 }, reduce: "sum",
+      check: { specialist: "verifier", sample: 3 } }])
+    expect(state.tasks).toHaveLength(12)
+    expect(state.tasks.filter(t => t.check)).toHaveLength(3)
+    expect(plan([{ id: "count", specialist: "analyst", task: "Count", items: ["a", "b"], check: { specialist: "verifier", sample: 5 } }])
+      .tasks.filter(t => t.check)).toHaveLength(2)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", reduce: "sum" }])).toThrow(/reduce needs/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", items: ["1"], range: { from: 1, to: 2, size: 1 } }])).toThrow(/both items and range/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", range: { from: 5, to: 2, size: 1 } }])).toThrow(/ends before/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", range: { from: 0, to: 999, size: 10 } }])).toThrow(/size of at least 16/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", check: { specialist: "verifier", sample: 2 } }])).toThrow(/sample needs/)
   })
 
   test("re-dispatches with checker failures until the check passes", async () => {

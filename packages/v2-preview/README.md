@@ -951,12 +951,32 @@ actions. A specialist session runs under the subagent's own permissions plus
 denials of every `alg_*` tool and `question`.
 
 The owner calls `alg_team` with `action: "run"` and up to 16 tasks. A task can
-depend on others (`depends_on`), fan out over up to 24 `items`, and name a
-checker specialist (`check`) that can send it back with failures up to
-`max_attempts` times. Every worker must end with a JSON report: summary,
-answer, findings with evidence, open questions, and lessons. An unreadable
-report gets one repair prompt in the same session. The tool returns a digest
-of at most 6,000 characters; `read` returns one task's full report.
+depend on others (`depends_on`), fan out over up to 24 `items` or over a
+numeric `range` (`from`, `to`, `size`; up to 64 slices), and name a checker
+specialist (`check`) that can send it back with failures up to `max_attempts`
+times; `check.sample` checks only that many slices of a fan-out. Every worker
+must end with a JSON report: summary, answer, findings with evidence, open
+questions, and lessons. An unreadable report gets one repair prompt in the
+same session; a worker that still fails is replaced by a fresh one up to
+`retries` times (default 1). The tool returns a digest of at most 6,000
+characters; `read` returns one task's full report.
+
+**Reduced fan-out.** With `reduce: "sum"` on a fan-out, each worker must also
+report `data`, a JSON object of numbers (one level of named groups allowed),
+and the plugin adds the slices together. The owner receives one row instead
+of one row per slice: the totals, how many slices finished, sampled check
+verdicts, any unfinished slices, and any keys only some slices reported. Its
+size does not grow with the number of slices. `action: "retry"` re-dispatches
+only the unfinished tasks of a run. After a compaction a finished run's
+result is restated to the owner when it is at most 1,800 characters.
+
+```json
+{ "action": "run", "goal": "Final reject rate per tool", "tasks": [
+  { "id": "count", "specialist": "counter",
+    "task": "Your slice is a range of positions in records_list order. For each tool report data {\"T1\": {\"units\": n, \"rejects\": n}, ...}.",
+    "range": { "from": 0, "to": 1439, "size": 60 }, "reduce": "sum",
+    "check": { "specialist": "verifier", "sample": 3 } } ] }
+```
 
 Budgets: `concurrency` (default 4) caps parallel sessions. A run needing more
 than `maxWorkersPerRun` (24) workers is refused before anything starts. Once an
