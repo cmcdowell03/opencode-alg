@@ -919,6 +919,61 @@ blob and SHA-256. The alias must point to a Git checkout root; the read accepts
 a regular UTF-8 document up to 8 KiB. Uncommitted changes cannot change the
 bytes returned for a citation.
 
+## Specialist team (opt-in)
+
+The `team` option gives the owner agent a roster of specialist sub-agents and
+one tool, `alg_team`, to run them. It works on its own (`enabled: false`) or
+alongside an investigation. The design and its limits are in
+[docs/v2-team-design.md](../../docs/v2-team-design.md).
+
+```json
+{
+  "enabled": false,
+  "ownerAgent": "orchestrator",
+  "team": {
+    "specialists": [
+      { "id": "counter", "agent": "alg-team-counter", "when": "Exact counts over an assigned slice",
+        "instructions": "Read every record in your slice and count exactly." },
+      { "id": "verifier", "agent": "alg-team-verifier", "kind": "checker",
+        "when": "Independent check of counts and arithmetic" }
+    ],
+    "concurrency": 4,
+    "learning": { "promotion": "corroborated", "minCorroboration": 2 }
+  }
+}
+```
+
+Each specialist names an existing subagent (not a primary agent, and not the
+owner or a checker agent ALG already uses). Optional fields: `tier`
+(`fast`/`strong`, resolved through `team.models`) or a fixed `model`, up to
+eight native `skills` loaded into each worker session, and extra `deny`
+actions. A specialist session runs under the subagent's own permissions plus
+denials of every `alg_*` tool and `question`.
+
+The owner calls `alg_team` with `action: "run"` and up to 16 tasks. A task can
+depend on others (`depends_on`), fan out over up to 24 `items`, and name a
+checker specialist (`check`) that can send it back with failures up to
+`max_attempts` times. Every worker must end with a JSON report: summary,
+answer, findings with evidence, open questions, and lessons. An unreadable
+report gets one repair prompt in the same session. The tool returns a digest
+of at most 6,000 characters; `read` returns one task's full report.
+
+Budgets: `concurrency` (default 4) caps parallel sessions. A run needing more
+than `maxWorkersPerRun` (24) workers is refused before anything starts. Once an
+owner session has used `maxDispatchesPerSession` (64) worker and checker
+sessions, remaining tasks are skipped and the digest says why. `waitMs`
+(15 minutes) bounds each call; `wait` resumes a team that is still running.
+With `promotion: "off"`, playbooks are neither written nor injected.
+
+**Learning.** Lessons from reports go to an inbox keyed by specialist and
+text. `promotion: "owner"` (default) lets the owner `promote` a lesson into
+that specialist's playbook; `"corroborated"` also promotes a lesson reported
+in at least `minCorroboration` separate runs with no `wrong` rating. Playbooks
+are injected into later worker prompts as field notes, capped by
+`playbookChars`. `skill_gap` lessons are never promoted; they wait for a
+person to write the skill. `feedback` rates a task's report
+useful/wrong/unused, and `roster` shows each specialist's track record.
+
 ## Paired Build and ALG benchmark
 
 ### Investigation handoff in preview.3
