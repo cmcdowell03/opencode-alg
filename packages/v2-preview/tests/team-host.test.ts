@@ -1,0 +1,196 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import type { Plugin } from "@opencode/plugin"
+import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
+import type { TeamConfigInput } from "../src/team/config.ts"
+import { registerTeam, settleTranscript, TEAM_SESSION_PREFIX } from "../src/team/register.ts"
+
+type Context = Plugin.Context
+type Session = Awaited<ReturnType<Context["session"]["get"]>>
+type Message = Awaited<ReturnType<Context["session"]["context"]>>[number]
+type Execute = (input: object, call: { sessionID: string; agent: string; signal: AbortSignal }) => Promise<{ content: string }>
+
+const cleanup: Array<() => Promise<void>> = []
+afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
+
+const config: TeamConfigInput = {
+  specialists: [
+    { id: "scout", agent: "alg-scout", skills: ["lot-reader"], deny: ["edit"], instructions: "Inventory.", when: "Sizing" },
+    { id: "verifier", agent: "alg-verifier", kind: "checker", instructions: "Verify.", when: "Checks" },
+  ],
+  waitMs: 2_000,
+}
+
+const reportText = (summary: string, extra: object = {}) => "```json\n" + JSON.stringify({ summary, ...extra }) + "\n```"
+
+async function fixture(behaviour: (session: Session, text: string) => string | "fail" = () => reportText("ok")) {
+  const directory = await canonicalDirectory(await mkdtemp(join(import.meta.dir, ".team-host-")))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const projectID = "project"
+  const model = { providerID: "openai", id: "terra" }
+  const sessions = new Map<string, Session>([["owner", { id: "owner", agent: "orchestrator", model, projectID,
+    location: { directory }, time: {} } as unknown as Session]])
+  const histories = new Map<string, Message[]>()
+  const idle = new Map<string, () => void>()
+  const hooks = new Map<string, Array<(event: any) => unknown>>()
+  const created: any[] = []
+  const prompts: any[] = []
+  const interrupted: string[] = []
+  let execute: Execute | undefined
+  let clock = 1000
+  const hook = async (name: string, callback: (event: any) => unknown) => {
+    hooks.set(name, [...(hooks.get(name) ?? []), callback])
+    return { dispose: async () => { hooks.set(name, (hooks.get(name) ?? []).filter(c => c !== callback)) } }
+  }
+  const ctx = {
+    location: { directory, project: { id: projectID } },
+    agent: {
+      async get({ agentID }: { agentID: string }) {
+        return { location: { directory }, data: { id: agentID, mode: agentID === "build" ? "primary" : "subagent", permissions: [] } }
+      },
+    },
+    permission: { hook: (name: string, callback: any) => hook("permission." + name, callback) },
+    session: {
+      hook,
+      async get({ sessionID }: { sessionID: string }) {
+        const session = sessions.get(sessionID)
+        if (!session) throw new Error("unknown session")
+        return session
+      },
+      async create(input: any) {
+        created.push(input)
+        const child = { ...input, projectID, time: {} }
+        sessions.set(input.id, child)
+        histories.set(input.id, [])
+        return child
+      },
+      async prompt(input: any) {
+        prompts.push(input)
+        const history = histories.get(input.sessionID)!
+        history.push({ type: "user", id: input.id, text: input.text, metadata: input.metadata, time: { created: clock++ } } as unknown as Message)
+        setTimeout(() => {
+          const outcome = behaviour(sessions.get(input.sessionID)!, input.text)
+          if (outcome === "fail") {
+            history.push({ type: "idle", outcome: "failed", time: { created: clock++ } } as unknown as Message)
+          } else {
+            history.push({ type: "assistant", agent: sessions.get(input.sessionID)!.agent, finish: "stop", time: { created: clock++, completed: clock },
+              content: [{ type: "text", text: outcome }], tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 5, write: 0 } } } as unknown as Message)
+            history.push({ type: "idle", outcome: "succeeded", time: { created: clock++ } } as unknown as Message)
+          }
+          idle.get(input.sessionID)?.()
+        }, 5)
+        return { id: input.id, sessionID: input.sessionID, payload: { metadata: input.metadata, text: input.text } }
+      },
+      async context({ sessionID }: { sessionID: string }) { return [...(histories.get(sessionID) ?? [])] },
+      async wait({ sessionID }: { sessionID: string }) {
+        await new Promise<void>(resolve => { idle.set(sessionID, resolve); setTimeout(resolve, 50) })
+      },
+      async interrupt({ sessionID }: { sessionID: string }) { interrupted.push(sessionID) },
+    },
+    tool: {
+      async transform(callback: (editor: any) => void) {
+        callback({ get: () => undefined, add: (tool: { execute: Execute }) => { execute = tool.execute } })
+        return { dispose: async () => {} }
+      },
+    },
+  } as unknown as Context
+  const host = new InvestigationHost(ctx, directory, "orchestrator", "alg-investigation-checker")
+  const registration = await registerTeam(ctx, host, config, ["orchestrator", "alg-investigation-checker"])
+  cleanup.push(() => registration.dispose())
+  const call = (input: object, agent = "orchestrator", sessionID = "owner") =>
+    execute!(input, { sessionID, agent, signal: new AbortController().signal }).then(r => JSON.parse(r.content))
+  return { ctx, call, created, prompts, hooks, sessions, interrupted }
+}
+
+test("the owner dispatches a checked task through native child sessions", async () => {
+  const { call, created, prompts } = await fixture((session, text) => session.agent === "alg-verifier"
+    ? reportText("verified", { verdict: { result: "pass", failures: [] } })
+    : reportText("three lots", { answer: "3", findings: [{ claim: "3 lots", evidence: ["lots.csv:1"] }],
+      lessons: [{ kind: "environment", text: "Lot files live under data/lots." }] }))
+  const digest = await call({ action: "run", goal: "Count lots", tasks: [
+    { id: "count", specialist: "scout", task: "How many lots?", check: { specialist: "verifier" } },
+  ] })
+  expect(digest.status).toBe("done")
+  expect(digest.tasks[0]).toMatchObject({ id: "count", status: "done", check: "pass", answer: "3" })
+  expect(digest.tokens).toEqual({ input: 100, output: 20 })
+  expect(created).toHaveLength(2)
+  expect(created[0].id.startsWith(TEAM_SESSION_PREFIX)).toBeTrue()
+  expect(created[0]).toMatchObject({ parentID: "owner", agent: "alg-scout", model: { providerID: "openai", id: "terra" } })
+  expect(created[0].permissions).toContainEqual({ action: "alg_investigation", resource: "*", effect: "deny" })
+  expect(created[0].permissions).toContainEqual({ action: "edit", resource: "*", effect: "deny" })
+  expect(prompts[0].skills).toEqual([{ id: "lot-reader" }])
+  expect(prompts[0].delivery).toBe("queue")
+  expect(prompts[1].skills).toBeUndefined()
+
+  const roster = await call({ action: "roster" })
+  expect(roster.specialists[0]).toMatchObject({ id: "scout", record: { dispatched: 1, reported: 1, check_pass: 1 }, inbox: 1 })
+  const lessons = await call({ action: "lessons" })
+  expect(lessons.lessons[0]).toMatchObject({ specialist: "scout", kind: "environment", runs: 1, status: "inbox" })
+  const promoted = await call({ action: "promote", lesson_ids: [lessons.lessons[0].id] })
+  expect(promoted.promoted).toHaveLength(1)
+  const full = await call({ action: "read", task_id: "count" })
+  expect(full.report.findings[0].evidence).toEqual(["lots.csv:1"])
+  expect(full.check.verdict.result).toBe("pass")
+  expect(await call({ action: "feedback", task_id: "count", rating: "useful" })).toMatchObject({ recorded: true })
+  expect((await call({ action: "roster" })).specialists[0].record.useful).toBe(1)
+})
+
+test("a failed worker session is reported, not hidden", async () => {
+  const { call } = await fixture(() => "fail")
+  const digest = await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })
+  expect(digest.tasks[0].status).toBe("failed")
+  expect(digest.tasks[0].error).toContain("failed")
+})
+
+test("only the top-level owner may use the team, and plans are validated", async () => {
+  const { call } = await fixture()
+  expect((await call({ action: "roster" }, "build")).error).toContain("owner")
+  expect((await call({ action: "run", tasks: [{ id: "a", specialist: "ghost", task: "x" }] })).error).toContain("Unknown specialist")
+  expect((await call({ action: "status" })).error).toContain("Unknown run")
+})
+
+test("team sessions lose ALG tools and never wait for approval", async () => {
+  const { hooks } = await fixture()
+  const evaluate = hooks.get("permission.evaluate")![0]!
+  const ask = { sessionID: TEAM_SESSION_PREFIX + "1".repeat(32), action: "bash", resources: ["*"], effect: "ask" }
+  await evaluate(ask)
+  expect(ask.effect).toBe("deny")
+  const alg = { sessionID: TEAM_SESSION_PREFIX + "1".repeat(32), action: "alg_team", resources: ["*"], effect: "allow" }
+  await evaluate(alg)
+  expect(alg.effect).toBe("deny")
+  const owner = { sessionID: "owner", action: "bash", resources: ["*"], effect: "ask" }
+  await evaluate(owner)
+  expect(owner.effect).toBe("ask")
+  const request = { sessionID: TEAM_SESSION_PREFIX + "1".repeat(32), agent: "alg-scout", messages: [],
+    tools: { read: {}, alg_team: {}, alg_investigation: {} } }
+  for (const callback of hooks.get("context")!) await callback(request)
+  expect(Object.keys(request.tools)).toEqual(["read"])
+})
+
+test("after compaction the owner is pointed back at its latest run", async () => {
+  const { call, hooks } = await fixture()
+  const digest = await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })
+  const request = { sessionID: "owner", agent: "orchestrator", tools: {},
+    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }] as any[] }
+  for (const callback of hooks.get("context")!) await callback(request)
+  expect(request.messages).toHaveLength(2)
+  expect(request.messages[0].content[0].text).toContain(digest.run_id)
+  // A visible run ID needs no pointer, and earlier pointers are removed.
+  for (const callback of hooks.get("context")!) await callback(request)
+  expect(request.messages).toHaveLength(2)
+})
+
+test("transcripts settle on the idle marker, or on the session record when it is absent", () => {
+  const user = { type: "user", id: "msg_1", time: { created: 10 } } as unknown as Message
+  const answer = { type: "assistant", finish: "stop", time: { created: 11, completed: 12 }, content: [{ type: "text", text: "hi" }],
+    tokens: { input: 7, output: 3, reasoning: 0, cache: { read: 0, write: 0 } } } as unknown as Message
+  expect(settleTranscript([user], "msg_1", 0)).toBeUndefined()
+  expect(settleTranscript([user, answer, { type: "idle", outcome: "succeeded" } as unknown as Message], "msg_1", 0))
+    .toEqual({ state: "done", text: "hi", tokens: { input: 7, output: 3, reasoning: 0, cacheRead: 0 } })
+  expect(settleTranscript([user, answer, { type: "idle", outcome: "interrupted" } as unknown as Message], "msg_1", 0)?.state).toBe("failed")
+  expect(settleTranscript([user, answer], "msg_1", 0)).toBeUndefined()
+  expect(settleTranscript([user, answer], "msg_1", 0, { outcome: "succeeded", time: { busy: 10, idle: 13 } } as never)?.state).toBe("done")
+  // A compacted window without the prompt falls back to messages created after dispatch.
+  expect(settleTranscript([answer, { type: "idle", outcome: "succeeded", time: { created: 13 } } as unknown as Message], "msg_1", 11)?.state).toBe("done")
+})

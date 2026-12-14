@@ -1,0 +1,352 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { canonicalDirectory } from "../src/host.ts"
+import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
+import { agreement, renderDigest } from "../src/team/digest.ts"
+import { lastJsonObject, parseReport } from "../src/team/report.ts"
+import { PlanError, planRun, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
+import { TeamStore, type RunState } from "../src/team/store.ts"
+
+const cleanup: Array<() => Promise<void>> = []
+afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
+
+async function tempDir() {
+  const directory = await canonicalDirectory(await mkdtemp(join(import.meta.dir, ".team-")))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+const baseConfig: TeamConfigInput = {
+  specialists: [
+    { id: "scout", agent: "alg-scout", tier: "fast", instructions: "Inventory sources.", when: "Sizing and inventory" },
+    { id: "analyst", agent: "alg-analyst", skills: ["factory-metrics"], instructions: "Analyse one lot.", when: "Per-item analysis" },
+    { id: "second", agent: "alg-second", instructions: "Answer independently.", when: "Second opinion" },
+    { id: "verifier", agent: "alg-verifier", kind: "checker", tier: "strong", instructions: "Verify claims.", when: "Independent checks" },
+  ],
+  models: { fast: { providerID: "openai", id: "luna" }, strong: { providerID: "openai", id: "sol" } },
+}
+
+const report = (value: object) => "Done.\n```json\n" + JSON.stringify(value) + "\n```"
+const tokens = { input: 100, output: 20, reasoning: 0, cacheRead: 0 }
+
+type Sent = { sessionId: string; promptId: string; text: string; skills: string[] }
+class FakePort implements WorkerPort {
+  sessions = new Map<string, { agent: string; model?: { providerID: string; id: string }; title: string; deny: string[]; prompts: Sent[] }>()
+  replies = new Map<string, WorkerReply | "pending">()
+  order: string[] = []
+  stopped: string[] = []
+  constructor(private respond: (session: { agent: string; prompts: Sent[] }, prompt: Sent) => string | WorkerReply | "pending") {}
+  async open(input: Parameters<WorkerPort["open"]>[0]) {
+    this.sessions.set(input.sessionId, { agent: input.agent, ...(input.model ? { model: input.model } : {}),
+      title: input.title, deny: input.deny, prompts: [] })
+  }
+  async send(input: Sent & { marker: string }) {
+    const session = this.sessions.get(input.sessionId)!
+    session.prompts.push(input)
+    this.order.push(session.title)
+    const reply = this.respond(session, input)
+    this.replies.set(input.promptId, reply === "pending" ? "pending" : typeof reply === "string" ? { state: "done", text: reply, tokens } : reply)
+  }
+  async reply(input: Parameters<WorkerPort["reply"]>[0]): Promise<WorkerReply> {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    const reply = this.replies.get(input.promptId)
+    if (!reply || reply === "pending") {
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, input.until - Date.now())))
+      return { state: "pending" }
+    }
+    return reply
+  }
+  async stop(sessionId: string) { this.stopped.push(sessionId) }
+}
+
+function harness(port: FakePort, store: TeamStore, override: Partial<TeamConfigInput> = {}) {
+  const config = teamConfigSchema.parse({ ...baseConfig, ...override })
+  const roster = new Map(config.specialists.map(s => [s.id, s]))
+  let n = 0
+  const runner = new TeamRunner({ port, store, config, roster, sessionPrefix: "ses_algv2_team_",
+    newId: () => (++n).toString(16).padStart(32, "0"), ownerModel: { providerID: "openai", id: "terra" } })
+  const plan = (tasks: object[], goal?: string, id = "team-" + "a".repeat(16)) =>
+    planRun({ tasks: tasks as never, ...(goal ? { goal } : {}) }, roster, config, "owner", id, { providerID: "openai", id: "terra" })
+  return { config, roster, runner, plan }
+}
+
+const run = (runner: TeamRunner, state: RunState, ms = 5_000) =>
+  runner.execute(state, Date.now() + ms, new AbortController().signal)
+
+describe("report contract", () => {
+  test("parses the last fenced block and clips long values", () => {
+    const text = "notes {\"x\":1}\n```json\n" + JSON.stringify({
+      summary: "s".repeat(900), answer: 42, findings: [{ claim: "c", evidence: ["a.csv:3"], confidence: "certain" }],
+      lessons: [{ kind: "method", text: "Group by lot first." }, { kind: "bogus", text: "dropped" }],
+      open_questions: ["q"], skills_used: ["factory-metrics"],
+    }) + "\n```"
+    const parsed = parseReport(text, "worker")
+    expect(parsed.ok).toBeTrue()
+    if (!parsed.ok) return
+    expect(parsed.report.summary.length).toBe(600)
+    expect(parsed.report.answer).toBe("42")
+    expect(parsed.report.findings[0]!.confidence).toBe("medium")
+    expect(parsed.report.lessons).toEqual([{ kind: "method", text: "Group by lot first." }])
+  })
+
+  test("finds a trailing unfenced object and rejects missing structure", () => {
+    expect(lastJsonObject("Answer: {\"summary\": \"a } b\", \"findings\": []} end")).toBe("{\"summary\": \"a } b\", \"findings\": []}")
+    expect(parseReport("no json here", "worker").ok).toBeFalse()
+    expect(parseReport(report({ findings: [] }), "worker").ok).toBeFalse()
+  })
+
+  test("checkers must give a verdict, and a fail must name failures", () => {
+    expect(parseReport(report({ summary: "ok" }), "checker").ok).toBeFalse()
+    expect(parseReport(report({ summary: "bad", verdict: { result: "fail", failures: [] } }), "checker").ok).toBeFalse()
+    const parsed = parseReport(report({ summary: "ok", verdict: { result: "pass" } }), "checker")
+    expect(parsed.ok && parsed.report.verdict).toEqual({ result: "pass", failures: [] })
+  })
+})
+
+describe("planning", () => {
+  test("expands fan-out items and rewires dependents", async () => {
+    const { plan } = harness(new FakePort(() => ""), new TeamStore(await tempDir(), "p"))
+    const state = plan([
+      { id: "inventory", specialist: "scout", task: "List lots" },
+      { id: "lots", specialist: "analyst", task: "Analyse", items: ["L1", "L2", "L3"], depends_on: ["inventory"] },
+      { id: "reconcile", specialist: "analyst", task: "Combine", depends_on: ["lots"], check: { specialist: "verifier" } },
+    ])
+    expect(state.tasks.map(t => t.id)).toEqual(["inventory", "lots-1", "lots-2", "lots-3", "reconcile"])
+    expect(state.tasks[1]!.depends_on).toEqual(["inventory"])
+    expect(state.tasks[4]!.depends_on).toEqual(["lots-1", "lots-2", "lots-3"])
+    expect(state.tasks[4]!.check).toEqual({ specialist: "verifier", max_attempts: 2 })
+    expect(state.tasks[0]!.model).toBe("openai/luna")
+    expect(state.tasks[1]!.model).toBe("openai/terra")
+  })
+
+  test("rejects unknown specialists, cycles, self-checks, checker tasks and oversize runs", async () => {
+    const { plan } = harness(new FakePort(() => ""), new TeamStore(await tempDir(), "p"), { maxWorkersPerRun: 3 })
+    expect(() => plan([{ id: "a", specialist: "nobody", task: "x" }])).toThrow(PlanError)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", depends_on: ["b"] },
+      { id: "b", specialist: "scout", task: "y", depends_on: ["a"] }])).toThrow(/cycle/)
+    expect(() => plan([{ id: "a", specialist: "verifier", task: "x" }])).toThrow(/checker/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", check: { specialist: "scout" } }])).toThrow(/checker/)
+    expect(() => plan([{ id: "a", specialist: "scout", task: "x", items: ["1", "2", "3", "4"] }])).toThrow(/limit is 3/)
+  })
+})
+
+describe("execution", () => {
+  test("runs a scout, a fan-out and a checked reconcile with dependency inputs", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort((session, prompt) => {
+      if (session.agent === "alg-verifier") return report({ summary: "verified", verdict: { result: "pass", failures: [] } })
+      const item = /Item assigned to you: (\w+)/.exec(prompt.text)?.[1]
+      if (item) return report({ summary: "lot " + item, answer: item === "L2" ? "8 defects" : "2 defects",
+        findings: [{ claim: item + " count", evidence: [item + ".csv:1"] }], lessons: [{ kind: "method", text: "Count rejects per lot first." }] })
+      if (prompt.text.includes("task reconcile")) return report({ summary: "L2 is worst", answer: "L2",
+        findings: [{ claim: "L2 has 8 defects", evidence: ["L2.csv:1"] }] })
+      return report({ summary: "found 3 lots", answer: "L1,L2,L3", open_questions: ["Is L4 archived?"] })
+    })
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([
+      { id: "inventory", specialist: "scout", task: "List lots" },
+      { id: "lots", specialist: "analyst", task: "Analyse", items: ["L1", "L2", "L3"], depends_on: ["inventory"] },
+      { id: "reconcile", specialist: "analyst", task: "Which lot is worst?", depends_on: ["lots"], check: { specialist: "verifier" } },
+    ], "Find the worst lot"))
+    expect(state.status).toBe("done")
+    expect(state.tasks.every(t => t.status === "done")).toBeTrue()
+    expect(port.order[0]).toBe("ALG team: scout · inventory")
+    expect(port.order.at(-1)).toBe("ALG team: verifier · reconcile")
+    const reconcilePrompt = [...port.sessions.values()].find(s => s.title.endsWith("· reconcile") && s.agent === "alg-analyst")!.prompts[0]!.text
+    expect(reconcilePrompt).toContain("8 defects")
+    expect(reconcilePrompt).toContain("Team goal: Find the worst lot")
+    const analyst = [...port.sessions.values()].find(s => s.agent === "alg-analyst")!
+    expect(analyst.prompts[0]!.skills).toEqual(["factory-metrics"])
+    expect([...port.sessions.values()].find(s => s.agent === "alg-scout")!.model).toEqual({ providerID: "openai", id: "luna" })
+    expect(state.tasks.at(-1)!.checkerReport?.verdict?.result).toBe("pass")
+    const lessons = store.lessons()
+    expect(lessons).toHaveLength(1)
+    expect(lessons[0]!.count).toBe(1)
+    const digest = JSON.parse(renderDigest(state))
+    expect(digest.status).toBe("done")
+    expect(digest.open_questions).toEqual(["Is L4 archived?"])
+    expect(digest.tokens.input).toBe(600)
+    const rows = store.scoreboard()
+    expect(rows.find(r => r.specialist === "analyst")!.check_pass).toBe(1)
+    expect(rows.find(r => r.specialist === "verifier")!.reported).toBe(1)
+  })
+
+  test("repairs an invalid report once in the same session", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort((session) => session.prompts.length === 1 ? "I could not format it." : report({ summary: "fixed" }))
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "a", specialist: "scout", task: "x" }]))
+    expect(state.tasks[0]!.status).toBe("done")
+    expect(port.sessions.size).toBe(1)
+    const prompts = [...port.sessions.values()][0]!.prompts
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]!.text).toContain("could not be accepted")
+    expect(store.dispatches("owner")).toBe(1)
+  })
+
+  test("marks a twice-invalid report invalid and blocks its dependents", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const { runner, plan } = harness(new FakePort(() => "still no report"), store)
+    const state = await run(runner, plan([
+      { id: "a", specialist: "scout", task: "x" },
+      { id: "b", specialist: "analyst", task: "y", depends_on: ["a"] },
+    ]))
+    expect(state.tasks.map(t => t.status)).toEqual(["invalid", "blocked"])
+    expect(state.status).toBe("done")
+    expect(store.scoreboard().find(r => r.specialist === "scout")!.invalid).toBe(1)
+  })
+
+  test("re-dispatches with checker failures until the check passes", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    let checks = 0
+    const port = new FakePort((session, prompt) => {
+      if (session.agent === "alg-verifier") {
+        checks++
+        return checks === 1
+          ? report({ summary: "wrong", verdict: { result: "fail", failures: ["L3 total ignores reworked units"] } })
+          : report({ summary: "right", verdict: { result: "pass", failures: [] } })
+      }
+      return report({ summary: prompt.text.includes("reworked units") ? "corrected" : "first try", answer: "x" })
+    })
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x", check: { specialist: "verifier", max_attempts: 3 } }]))
+    const task = state.tasks[0]!
+    expect(task.status).toBe("done")
+    expect(task.attempt).toBe(2)
+    expect(task.report!.summary).toBe("corrected")
+    expect(task.history.map(h => h.verdict)).toEqual(["fail", "pass"])
+    expect([...port.sessions.values()].filter(s => s.agent === "alg-analyst")).toHaveLength(2)
+    const row = store.scoreboard().find(r => r.specialist === "analyst")!
+    expect([row.check_fail, row.check_pass]).toEqual([1, 1])
+  })
+
+  test("stops at the last attempt when the checker keeps failing", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(session => session.agent === "alg-verifier"
+      ? report({ summary: "no", verdict: { result: "fail", failures: ["unsupported"] } })
+      : report({ summary: "try" }))
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x", check: { specialist: "verifier", max_attempts: 2 } }]))
+    expect(state.tasks[0]!.status).toBe("failed")
+    expect(state.tasks[0]!.attempt).toBe(2)
+  })
+
+  test("treats a crashed checker session as an inconclusive check", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(session => session.agent === "alg-verifier"
+      ? { state: "failed", reason: "worker session failed", tokens }
+      : report({ summary: "fine" }))
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x", check: { specialist: "verifier" } }]))
+    expect(state.tasks[0]!.status).toBe("done")
+    expect(state.tasks[0]!.checkerReport!.verdict!.result).toBe("inconclusive")
+  })
+
+  test("skips work once the session dispatch budget is spent", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const { runner, plan } = harness(new FakePort(() => report({ summary: "ok" })), store, { maxDispatchesPerSession: 2 })
+    const state = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x", items: ["1", "2", "3"] }]))
+    expect(state.tasks.map(t => t.status).sort()).toEqual(["done", "done", "skipped"])
+  })
+
+  test("respects concurrency", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    let active = 0
+    let peak = 0
+    const port = new FakePort(() => report({ summary: "ok" }))
+    const reply = port.reply.bind(port)
+    port.reply = async input => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      try { return await reply(input) } finally { active-- }
+    }
+    const { runner, plan } = harness(port, store, { concurrency: 2 })
+    const state = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x", items: ["1", "2", "3", "4", "5"] }]))
+    expect(state.status).toBe("done")
+    expect(peak).toBe(2)
+  })
+
+  test("reports disagreement between specialists asked the same question", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(session => report({ summary: "s", answer: session.agent === "alg-analyst" ? "Lot 7." : "lot 9" }))
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([
+      { id: "one", specialist: "analyst", task: "Which lot failed?" },
+      { id: "two", specialist: "second", task: "Which  lot failed?" },
+    ]))
+    const groups = agreement(state)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.agree).toBeFalse()
+    expect(JSON.parse(renderDigest(state)).next).toContain("disagree")
+  })
+
+  test("returns at the deadline and resumes the same stages later", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    let ready = false
+    const port = new FakePort(() => "pending")
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "a", specialist: "scout", task: "x" }]), 30)
+    expect(state.status).toBe("running")
+    expect(state.tasks[0]!.status).toBe("working")
+    // The worker finishes while nobody is waiting; a later execution reattaches to the same session.
+    const stage = state.tasks[0]!.stage!
+    port.replies.set(stage.promptId, { state: "done", text: report({ summary: "late" }), tokens })
+    ready = true
+    const reloaded = store.readRun(state.runId)!
+    const finished = await run(runner, reloaded)
+    expect(ready && finished.status).toBe("done")
+    expect(finished.tasks[0]!.report!.summary).toBe("late")
+    expect(port.sessions.size).toBe(1)
+  })
+
+  test("cancel interrupts active workers and skips the rest", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(() => "pending")
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([
+      { id: "a", specialist: "scout", task: "x" },
+      { id: "b", specialist: "analyst", task: "y", depends_on: ["a"] },
+    ]), 20)
+    await runner.cancel(state)
+    expect(state.status).toBe("cancelled")
+    expect(state.tasks.map(t => t.status)).toEqual(["skipped", "skipped"])
+    expect(port.stopped).toHaveLength(1)
+  })
+})
+
+describe("learning", () => {
+  test("corroborated lessons are promoted into the playbook that later prompts carry", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(() => report({ summary: "ok", lessons: [{ kind: "gotcha", text: "Rework rows repeat the lot ID; dedupe them." },
+      { kind: "skill_gap", text: "A spreadsheet reader would help." }] }))
+    const { runner, plan } = harness(port, store, { learning: { promotion: "corroborated", minCorroboration: 2 } })
+    await run(runner, plan([{ id: "a", specialist: "analyst", task: "x" }], undefined, "team-" + "1".repeat(16)))
+    expect(store.playbook("analyst").entries).toHaveLength(0)
+    await run(runner, plan([{ id: "a", specialist: "analyst", task: "x" }], undefined, "team-" + "2".repeat(16)))
+    const book = store.playbook("analyst")
+    expect(book.entries.map(e => e.text)).toEqual(["Rework rows repeat the lot ID; dedupe them."])
+    expect(book.revision).not.toBe("none")
+    // Skill gaps stay in the inbox for the user.
+    expect(store.lessons().find(l => l.kind === "skill_gap")!.status).toBe("inbox")
+    const third = await run(runner, plan([{ id: "a", specialist: "analyst", task: "x" }], undefined, "team-" + "3".repeat(16)))
+    const prompt = [...port.sessions.values()].at(-1)!.prompts[0]!.text
+    expect(prompt).toContain("Field notes from earlier runs")
+    expect(prompt).toContain("dedupe them")
+    expect(third.tasks[0]!.playbook).toBe(book.revision)
+  })
+
+  test("same-run duplicates do not corroborate, and wrong feedback blocks promotion", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    await store.harvest({ run: "r1", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: "Use lot IDs." }] })
+    await store.harvest({ run: "r1", task: "b", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: "use lot ids" }] })
+    expect(store.lessons()[0]!.count).toBe(1)
+    await store.rateLessons("r1", "a", "wrong")
+    expect(store.lessons()[0]!.wrong).toBe(1)
+    const id = store.lessons()[0]!.id
+    expect(await store.promote([id], "owner")).toEqual([id])
+    expect(await store.retire([id])).toEqual([id])
+    expect(store.playbook("analyst").entries).toHaveLength(0)
+  })
+})

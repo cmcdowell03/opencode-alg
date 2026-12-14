@@ -1,0 +1,408 @@
+import { randomUUID } from "node:crypto"
+import type { Plugin } from "@opencode/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
+import type { InvestigationHost } from "../host.ts"
+import { DISPATCH_POLICY, modelKey, TEAM_TOOL_NAME, teamConfigSchema, type ModelRef, type Specialist,
+  type TeamConfigInput } from "./config.ts"
+import { renderDigest, renderTask } from "./digest.ts"
+import { message, PlanError, planRun, runIdFor, TeamRunner, type WorkerPort, type WorkerReply } from "./runner.ts"
+import { noTokens, TeamStore, type RunState, type TokenUse } from "./store.ts"
+
+type Context = Plugin.Context
+type Session = Awaited<ReturnType<Context["session"]["get"]>>
+type Message = Awaited<ReturnType<Context["session"]["context"]>>[number]
+type Registration = { dispose(): Promise<void> }
+
+export const TEAM_SESSION_PREFIX = "ses_algv2_team_"
+const MARKER = "algTeamTask"
+const HARD_LIMIT_MS = 4 * 3_600_000
+const POINTER_MAX_CHARS = 700
+const actions = ["roster", "run", "wait", "status", "read", "feedback", "lessons", "promote", "retire", "cancel"] as const
+type Action = typeof actions[number]
+
+const newId = () => randomUUID().replaceAll("-", "")
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)))
+const isTeamSession = (sessionID: string) => sessionID.startsWith(TEAM_SESSION_PREFIX)
+
+/** Workers run unattended: no ALG owner tools, and no interactive questions. */
+function sessionRules(deny: string[]) {
+  const actionsDenied = ["alg_investigation", TEAM_TOOL_NAME, "alg_research", "alg_read_only_review", "alg_team_source",
+    "question", ...deny]
+  return [...new Set(actionsDenied)].map(action => ({ action, resource: "*", effect: "deny" as const }))
+}
+
+function textOf(message: Message): string {
+  if (message.type !== "assistant") return ""
+  return message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
+}
+
+function tokensOf(messages: Message[]): TokenUse {
+  const total = noTokens()
+  for (const message of messages) {
+    if (message.type !== "assistant") continue
+    const tokens = (message as { tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number } } }).tokens
+    if (!tokens) continue
+    total.input += tokens.input ?? 0
+    total.output += tokens.output ?? 0
+    total.reasoning += tokens.reasoning ?? 0
+    total.cacheRead += tokens.cache?.read ?? 0
+  }
+  return total
+}
+
+const created = (message: Message) => Number((message as { time?: { created?: unknown } }).time?.created ?? 0)
+
+/** Settle one prompt from a transcript, or undefined while it is still running. */
+export function settleTranscript(history: Message[], promptId: string, since: number,
+    session?: Pick<Session, "outcome" | "time">): WorkerReply | undefined {
+  const start = history.findIndex(m => m.type === "user" && m.id === promptId)
+  // A compacted window can drop the prompt; fall back to messages created after dispatch.
+  const after = start >= 0 ? history.slice(start + 1) : history.filter(m => created(m) >= since && m.type !== "user")
+  if (!after.length) return undefined
+  if (after.some(m => m.type === "user")) {
+    // Only consider this prompt's own turn.
+    after.splice(after.findIndex(m => m.type === "user"))
+  }
+  const tokens = tokensOf(after)
+  const idle = [...after].reverse().find(m => m.type === "idle")
+  const assistants = after.filter(m => m.type === "assistant")
+  const last = [...assistants].reverse().find(m => textOf(m).trim())
+  if (idle && idle.type === "idle") {
+    if (idle.outcome !== "succeeded") {
+      const error = [...assistants].reverse().find(m => m.type === "assistant" && m.error)
+      const detail = error?.type === "assistant" && error.error ? ": " + JSON.stringify(error.error).slice(0, 200) : ""
+      return { state: "failed", reason: "worker session " + idle.outcome + detail, tokens }
+    }
+    return { state: "done", text: last ? textOf(last) : "", tokens }
+  }
+  // Hosts that expose only the current window may omit the idle marker.
+  const final = assistants.at(-1)
+  if (final?.type === "assistant" && final.finish === "stop" && session?.outcome === "succeeded" &&
+      session.time.idle !== undefined && session.time.busy !== undefined && Number(session.time.idle) >= Number(session.time.busy) &&
+      Number(session.time.idle) >= Number(final.time.completed ?? Infinity)) {
+    return { state: "done", text: last ? textOf(last) : "", tokens }
+  }
+  return undefined
+}
+
+function hostPort(ctx: Context, owner: Session, reserved: string[]): WorkerPort {
+  const waiting = new Map<string, Promise<unknown>>()
+  return {
+    async open({ sessionId, agent, model, title, marker, deny }) {
+      if (reserved.includes(agent.toLowerCase())) throw new Error("TEAM_AGENT_RESERVED")
+      const agentID = agent as NonNullable<Session["agent"]>
+      const configured = await ctx.agent.get({ agentID, location: { directory: ctx.location.directory } })
+      if (configured.data.id !== agentID || configured.data.mode === "primary") throw new Error("TEAM_AGENT_UNQUALIFIED")
+      const child = await ctx.session.create({
+        id: sessionId as Session["id"], parentID: owner.id, agent: agentID, title,
+        ...(model ? { model: model as NonNullable<Session["model"]> } : {}),
+        location: { directory: ctx.location.directory }, metadata: { [MARKER]: marker }, permissions: sessionRules(deny),
+      })
+      if (child.id !== sessionId || child.parentID !== owner.id) throw new Error("TEAM_CHILD_UNVERIFIED")
+    },
+    async send({ sessionId, promptId, text, skills, marker }) {
+      type Prompt = Parameters<Context["session"]["prompt"]>[0]
+      const receipt = await ctx.session.prompt({
+        sessionID: sessionId as Session["id"], id: promptId as NonNullable<Prompt["id"]>, delivery: "queue",
+        metadata: { [MARKER]: marker }, text,
+        ...(skills.length ? { skills: skills.map(id => ({ id })) as unknown as NonNullable<Prompt["skills"]> } : {}),
+      })
+      if (receipt.id !== promptId || receipt.sessionID !== sessionId) throw new Error("TEAM_PROMPT_UNVERIFIED")
+    },
+    async reply({ sessionId, promptId, since, until, signal }) {
+      const sessionID = sessionId as Session["id"]
+      let backoff = 250
+      for (;;) {
+        const history = await ctx.session.context({ sessionID })
+        const final = history.filter(m => m.type === "assistant").at(-1)
+        const record = final?.type === "assistant" && final.finish === "stop" ? await ctx.session.get({ sessionID }) : undefined
+        const settled = settleTranscript(history, promptId, since, record)
+        if (settled) return settled
+        const remaining = until - Date.now()
+        if (remaining <= 0 || signal.aborted) return { state: "pending" }
+        const began = Date.now()
+        let idle = waiting.get(sessionId)
+        if (!idle) {
+          idle = ctx.session.wait({ sessionID }).catch(() => undefined).finally(() => waiting.delete(sessionId))
+          waiting.set(sessionId, idle)
+        }
+        await Promise.race([idle, sleep(Math.min(5000, remaining)),
+          new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))])
+        // wait() can return before a queued prompt starts; back off when it returns at once.
+        if (Date.now() - began < 100) {
+          await sleep(Math.min(backoff, until - Date.now()))
+          backoff = Math.min(backoff * 2, 4000)
+        } else backoff = 250
+      }
+    },
+    async stop(sessionId) {
+      await ctx.session.interrupt({ sessionID: sessionId as Session["id"] }).catch(() => {})
+    },
+  }
+}
+
+const toolInput = {
+  type: "object",
+  required: ["action"],
+  additionalProperties: false,
+  properties: {
+    action: { type: "string", enum: [...actions] },
+    goal: { type: "string", maxLength: 1000, description: "For run: the overall goal shared with every worker." },
+    tasks: {
+      type: "array", maxItems: 16, description: "For run: tasks to dispatch.",
+      items: {
+        type: "object", required: ["id", "specialist", "task"], additionalProperties: false,
+        properties: {
+          id: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" },
+          specialist: { type: "string" },
+          task: { type: "string", maxLength: 4000, description: "Self-contained instructions; workers see nothing else of this session." },
+          depends_on: { type: "array", maxItems: 8, items: { type: "string" }, description: "Wait for these tasks and receive their results." },
+          items: { type: "array", maxItems: 24, items: { type: "string", maxLength: 300 }, description: "Fan out: one worker per item." },
+          check: { type: "object", required: ["specialist"], additionalProperties: false, description: "Independent check; a fail re-dispatches with the failures.",
+            properties: { specialist: { type: "string" }, max_attempts: { type: "integer", minimum: 1, maximum: 4 } } },
+        },
+      },
+    },
+    run_id: { type: "string", maxLength: 32, description: "Defaults to your latest run." },
+    task_id: { type: "string", maxLength: 40 },
+    rating: { type: "string", enum: ["useful", "wrong", "unused"] },
+    lesson_ids: { type: "array", maxItems: 20, items: { type: "string", maxLength: 16 } },
+    specialist: { type: "string", maxLength: 48, description: "For lessons: filter by specialist." },
+  },
+} as const
+
+function describe(specialists: Specialist[]): string {
+  const roster = specialists.map(s => s.id + (s.kind === "checker" ? " [checker]" : "") + (s.tier ? " (" + s.tier + ")" : "") + ": " + s.when)
+  return [
+    "Dispatch a team of specialist sub-agents and read back a bounded digest of their findings.",
+    "run: start tasks (depends_on, items fan-out, check) and wait. wait/status: follow a run. read: one full report.",
+    "feedback: rate a report. roster: specialists with track records. lessons/promote/retire: manage what specialists learn.",
+    "Policy: " + DISPATCH_POLICY.slice(0, 4).join(" "),
+    "Specialists: " + roster.join("; "),
+  ].join("\n")
+}
+
+export async function registerTeam(ctx: Context, host: InvestigationHost, input: TeamConfigInput,
+    reservedAgents: string[]): Promise<Registration> {
+  const config = teamConfigSchema.parse(input)
+  const reserved = reservedAgents.map(agent => agent.toLowerCase())
+  for (const specialist of config.specialists) {
+    if (reserved.includes(specialist.agent.toLowerCase())) throw new Error("TEAM_AGENT_RESERVED")
+  }
+  const roster = new Map(config.specialists.map(s => [s.id, s]))
+  const store = new TeamStore(host.directory, ctx.location.project.id)
+  const lifecycle = new AbortController()
+  type Active = { promise: Promise<RunState>; controller: AbortController; runner: TeamRunner; run: RunState }
+  const active = new Map<string, Active>()
+  const registrations: Registration[] = []
+  const projected = new WeakSet<object>()
+  let disposed = false
+
+  function runner(owner: Session) {
+    return new TeamRunner({ port: hostPort(ctx, owner, reserved), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
+      ...(owner.model ? { ownerModel: owner.model as ModelRef } : {}) })
+  }
+
+  /** One executor per run. Resumes a journaled run after a restart. */
+  function ensure(owner: Session, run: RunState): Active {
+    const existing = active.get(run.runId)
+    if (existing) return existing
+    const controller = new AbortController()
+    lifecycle.signal.addEventListener("abort", () => controller.abort(), { once: true })
+    const team = runner(owner)
+    const promise = team.execute(run, run.created + HARD_LIMIT_MS, controller.signal)
+      .finally(() => { if (active.get(run.runId)?.promise === promise) active.delete(run.runId) })
+    const entry = { promise, controller, runner: team, run }
+    active.set(run.runId, entry)
+    return entry
+  }
+
+  async function follow(owner: Session, run: RunState, signal: AbortSignal): Promise<RunState> {
+    if (run.status !== "running") return run
+    const entry = ensure(owner, run)
+    let stopped = false
+    const stop = new Promise<undefined>(resolve => {
+      if (signal.aborted) { stopped = true; resolve(undefined) }
+      signal.addEventListener("abort", () => { stopped = true; resolve(undefined) }, { once: true })
+    })
+    const outcome = await Promise.race([entry.promise, sleep(config.waitMs).then(() => undefined), stop])
+    if (stopped && entry.run.status === "running") {
+      // The user stopped the call: stop the team too.
+      entry.controller.abort()
+      await entry.runner.cancel(entry.run)
+    }
+    return outcome ?? entry.run
+  }
+
+  /** The executor's live object when one is running, else the journal. */
+  function liveRun(owner: Session, runId: string | undefined): RunState {
+    const id = runId ?? store.runsFor(owner.id).at(-1)
+    const live = id ? active.get(id)?.run : undefined
+    const run = live ?? (id ? store.readRun(id) : undefined)
+    if (!run || run.owner !== owner.id) throw new PlanError("Unknown run" + (runId ? " " + runId : "; start one with action run"))
+    return run
+  }
+
+  function roster_(): object {
+    const rows = store.scoreboard()
+    const lessons = store.lessons()
+    return {
+      policy: DISPATCH_POLICY,
+      specialists: config.specialists.map(s => {
+        const book = store.playbook(s.id)
+        const mine = rows.filter(r => r.specialist === s.id)
+        const sum = (field: keyof typeof mine[number]) => mine.reduce((total, r) => total + (r[field] as number), 0)
+        return {
+          id: s.id, kind: s.kind, when: s.when, agent: s.agent,
+          model: s.model ? modelKey(s.model) : s.tier ?? "owner", skills: s.skills,
+          playbook: { revision: book.revision, notes: book.entries.length },
+          record: { dispatched: sum("dispatched"), reported: sum("reported"), invalid: sum("invalid"), failed: sum("failed"),
+            check_pass: sum("check_pass"), check_fail: sum("check_fail"), useful: sum("useful"), wrong: sum("wrong"),
+            tokens_in: sum("tokens_in"), tokens_out: sum("tokens_out") },
+          inbox: lessons.filter(l => l.specialist === s.id && l.status === "inbox").length,
+        }
+      }),
+      skill_gaps: lessons.filter(l => l.kind === "skill_gap" && l.status === "inbox")
+        .sort((a, b) => b.count - a.count).slice(0, 5).map(l => ({ id: l.id, specialist: l.specialist, text: l.text, count: l.count })),
+    }
+  }
+
+  async function execute(action: Action, args: Record<string, unknown>, owner: Session, signal: AbortSignal): Promise<string> {
+    switch (action) {
+      case "roster": {
+        return JSON.stringify({ ...roster_(), dispatches: { used: store.dispatches(owner.id), limit: config.maxDispatchesPerSession } })
+      }
+      case "run": {
+        const runId = runIdFor(owner.id, newId())
+        const run = planRun({ ...(typeof args.goal === "string" ? { goal: args.goal } : {}), tasks: args.tasks as never },
+          roster, config, owner.id, runId, owner.model as ModelRef | undefined)
+        store.writeRun(run)
+        await store.registerRun(owner.id, runId)
+        return renderDigest(await follow(owner, run, signal))
+      }
+      case "wait": case "status": {
+        const run = liveRun(owner, args.run_id as string | undefined)
+        if (action === "status") {
+          if (run.status === "running") ensure(owner, run)
+          return renderDigest(run)
+        }
+        return renderDigest(await follow(owner, run, signal))
+      }
+      case "read": {
+        const run = liveRun(owner, args.run_id as string | undefined)
+        const task = run.tasks.find(t => t.id === args.task_id)
+        if (!task) throw new PlanError("Unknown task_id; tasks: " + run.tasks.map(t => t.id).join(", "))
+        return renderTask(run, task)
+      }
+      case "feedback": {
+        const run = liveRun(owner, args.run_id as string | undefined)
+        const task = run.tasks.find(t => t.id === args.task_id)
+        const rating = args.rating
+        if (!task || !task.report) throw new PlanError("feedback needs task_id of a reported task")
+        if (rating !== "useful" && rating !== "wrong" && rating !== "unused") throw new PlanError("rating must be useful, wrong or unused")
+        if (task.rating) return JSON.stringify({ recorded: false, reason: "already rated " + task.rating })
+        task.rating = rating
+        store.writeRun(run)
+        await store.score({ specialist: task.specialist, playbook: task.playbook, model: task.model }, { [rating]: 1 })
+        await store.rateLessons(run.runId, task.id, rating)
+        return JSON.stringify({ recorded: true, task: task.id, rating })
+      }
+      case "lessons": {
+        const filter = typeof args.specialist === "string" ? args.specialist : undefined
+        const entries = store.lessons().filter(l => !filter || l.specialist === filter)
+          .sort((a, b) => Number(a.status !== "inbox") - Number(b.status !== "inbox") || b.count - a.count || b.last - a.last)
+        return JSON.stringify({
+          promotion: config.learning.promotion,
+          lessons: entries.slice(0, 40).map(l => ({ id: l.id, specialist: l.specialist, kind: l.kind, text: l.text,
+            ...(l.applies_to ? { applies_to: l.applies_to } : {}), runs: l.count, status: l.status, useful: l.useful, wrong: l.wrong })),
+          total: entries.length,
+        })
+      }
+      case "promote": case "retire": {
+        const ids = Array.isArray(args.lesson_ids) ? args.lesson_ids.filter((id): id is string => typeof id === "string") : []
+        if (!ids.length) throw new PlanError(action + " needs lesson_ids")
+        if (action === "promote" && config.learning.promotion === "off") throw new PlanError("Lesson promotion is off in this configuration")
+        const changed = action === "promote" ? await store.promote(ids, "owner") : await store.retire(ids)
+        return JSON.stringify({ [action === "promote" ? "promoted" : "retired"]: changed,
+          playbooks: Object.fromEntries(Object.entries(store.playbooks()).map(([id, book]) => [id, { revision: book.revision, notes: book.entries.length }])) })
+      }
+      case "cancel": {
+        const run = liveRun(owner, args.run_id as string | undefined)
+        const entry = active.get(run.runId)
+        entry?.controller.abort()
+        await (entry?.runner ?? runner(owner)).cancel(run)
+        return renderDigest(run)
+      }
+    }
+  }
+
+  async function dispose() {
+    disposed = true
+    lifecycle.abort()
+    await Promise.allSettled(registrations.splice(0).map(r => r.dispose()))
+  }
+
+  try {
+    // Team sessions never see ALG owner tools and never wait on an approval prompt.
+    registrations.push(await ctx.permission.hook("evaluate", event => {
+      if (!isTeamSession(event.sessionID)) return
+      if (event.action.startsWith("alg_")) event.effect = "deny"
+      else if (event.effect === "ask") {
+        event.effect = "deny"
+        event.message = "ALG team workers run unattended; requests that need approval are denied."
+      }
+    }))
+    for (const kind of ["context", "generate", "compaction"] as const) {
+      registrations.push(await ctx.session.hook(kind, event => {
+        if (!isTeamSession(event.sessionID) || !event.tools) return
+        event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => !name.startsWith("alg_")))
+      }))
+    }
+    // After compaction, remind the owner of its latest run so it can be recalled.
+    registrations.push(await ctx.session.hook("context", async request => {
+      for (let i = request.messages.length - 1; i >= 0; i--) if (projected.has(request.messages[i]!)) request.messages.splice(i, 1)
+      if (disposed || isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
+      const runId = store.runsFor(request.sessionID).at(-1)
+      const run = runId ? (active.get(runId)?.run ?? store.readRun(runId)) : undefined
+      if (!run || request.messages.some(m => JSON.stringify(m.content).includes(run.runId))) return
+      const done = run.tasks.filter(t => t.status === "done").length
+      const text = ("ALG team (recorded data): run " + run.runId + " is " + run.status + " with " + done + " of " +
+        run.tasks.length + " tasks done. Call alg_team with action status and run_id " + run.runId + " for its digest.")
+        .slice(0, POINTER_MAX_CHARS)
+      let latestUser = request.messages.length - 1
+      while (latestUser >= 0 && request.messages[latestUser]?.role !== "user") latestUser--
+      if (latestUser < 0) return
+      const pointer: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text }] }
+      request.messages.splice(latestUser, 0, pointer)
+      projected.add(pointer)
+    }))
+    registrations.push(await ctx.tool.transform(editor => {
+      if (editor.get(TEAM_TOOL_NAME)) throw new Error("V2_PREVIEW_TOOL_COLLISION")
+      editor.add({
+        name: TEAM_TOOL_NAME,
+        description: describe(config.specialists),
+        input: toolInput,
+        options: { permission: TEAM_TOOL_NAME, codemode: false },
+        async execute(raw, call) {
+          try {
+            if (disposed || call.signal.aborted) throw new PlanError("Team unavailable")
+            const args = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+            const action = args.action as Action
+            if (!actions.includes(action)) throw new PlanError("Unknown action")
+            const owner = await host.liveOwner(call)
+            return { content: await execute(action, args, owner, call.signal) }
+          } catch (error) {
+            const reason = error instanceof PlanError ? error.message
+              : error instanceof Error && error.message === "OWNER_REQUIRED" ? "Only the investigation owner can use the team"
+              : "Team operation refused: " + message(error)
+            return { content: JSON.stringify({ error: reason }) }
+          }
+        },
+      })
+    }))
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+  return { dispose }
+}

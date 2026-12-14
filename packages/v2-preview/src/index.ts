@@ -28,6 +28,8 @@ import { checkDecision, decisionGuidance, deliveredDecision, maxProposalBytes, p
 import { runContainedPath, runDir } from "../../../src/store.ts"
 import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
 import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
+import { TEAM_TOOL_NAME, teamConfigSchema } from "./team/config.ts"
+import { registerTeam } from "./team/register.ts"
 import { InvestigationWorkInputSchema } from "../../../src/investigation/index.ts"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
 import { InvestigationAdapterSchema } from "../../../src/operational-options.ts"
@@ -80,6 +82,7 @@ const configSchema = z.object({
   preQueryPolicy: preQueryPolicySchema.optional(),
   continueOnEvidence: z.boolean().default(false),
   childAudit: childAuditConfigSchema.optional(),
+  team: teamConfigSchema.optional(),
 }).strict().refine(config => (config.approvedProcedure === undefined) === (config.approvedProcedureSha256 === undefined))
 
 const actions = [
@@ -1290,6 +1293,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       if (!keepChecker) delete tools[TOOL]
       if (config.teamSourcesRegistrySha256) delete tools[TEAM_TOOL]
       if (config.researchRoles) delete tools[RESEARCH_TOOL]
+      if (config.team) delete tools[TEAM_TOOL_NAME]
       request.tools = tools
     }
     if (request.agent === config.checkerAgent) {
@@ -1816,6 +1820,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
       registrations.push(research)
     }
     if (config.researchEvidence && !config.researchRoles) throw new Error("RESEARCH_ROLES_REQUIRED")
+    if (config.team) {
+      // Specialists may not borrow the owner or any checker identity.
+      registrations.push(await registerTeam(ctx, host, config.team, [config.ownerAgent, config.checkerAgent,
+        ...(config.readOnlyScreen?.nativeChecker ? [config.readOnlyScreen.nativeChecker.agent] : []),
+        ...(config.childAudit ? [config.childAudit.agent] : [])]))
+    }
     if (bridge && readOnly) {
       registrations.push(await registerReportCommand(ctx, directory, async sessionID => {
         const owner = await host.owner({ sessionID, agent: config.ownerAgent as NonNullable<Session["agent"]> })

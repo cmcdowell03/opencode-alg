@@ -1,0 +1,68 @@
+import { z } from "zod"
+
+export const TEAM_TOOL_NAME = "alg_team"
+
+export const modelRefSchema = z.object({
+  providerID: z.string().regex(/^[\w.-]{1,128}$/),
+  id: z.string().regex(/^[\w.:/-]{1,128}$/),
+}).strict()
+export type ModelRef = z.output<typeof modelRefSchema>
+
+export const specialistIdSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
+const actionName = z.string().regex(/^[\w.*-]{1,128}$/)
+
+export const specialistSchema = z.object({
+  id: specialistIdSchema,
+  /** OpenCode subagent that supplies the permission envelope. */
+  agent: z.string().regex(/^[\w-]{1,80}$/),
+  kind: z.enum(["worker", "checker"]).default("worker"),
+  tier: z.enum(["fast", "strong"]).optional(),
+  model: modelRefSchema.optional(),
+  /** Native skill IDs attached to every prompt for this specialist, and only those. */
+  skills: z.array(z.string().regex(/^[\w.:-]{1,128}$/)).max(8).default([]),
+  /** Extra permission actions denied for this specialist's sessions, e.g. "edit" or "bash". */
+  deny: z.array(actionName).max(16).default([]),
+  instructions: z.string().trim().min(1).max(2000),
+  when: z.string().trim().min(1).max(280),
+}).strict().refine(s => !(s.tier && s.model), { message: "tier and model are exclusive" })
+export type Specialist = z.output<typeof specialistSchema>
+
+export const teamConfigSchema = z.object({
+  specialists: z.array(specialistSchema).min(1).max(32)
+    .refine(rows => new Set(rows.map(row => row.id)).size === rows.length, { message: "specialist IDs must be unique" }),
+  models: z.object({ fast: modelRefSchema.optional(), strong: modelRefSchema.optional() }).strict().default({}),
+  concurrency: z.number().int().min(1).max(8).default(4),
+  maxWorkersPerRun: z.number().int().min(1).max(64).default(24),
+  maxDispatchesPerSession: z.number().int().min(1).max(256).default(64),
+  waitMs: z.number().int().min(1_000).max(3_600_000).default(900_000),
+  learning: z.object({
+    promotion: z.enum(["off", "owner", "corroborated"]).default("owner"),
+    minCorroboration: z.number().int().min(2).max(10).default(2),
+    playbookChars: z.number().int().min(200).max(4000).default(1500),
+  }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500 }),
+}).strict().superRefine((config, issues) => {
+  for (const specialist of config.specialists) {
+    if (specialist.tier && !config.models[specialist.tier]) {
+      issues.addIssue({ code: "custom", message: `models.${specialist.tier} is required by ${specialist.id}` })
+    }
+  }
+})
+export type TeamConfig = z.output<typeof teamConfigSchema>
+export type TeamConfigInput = z.input<typeof teamConfigSchema>
+
+export function specialistModel(config: TeamConfig, specialist: Specialist, owner: ModelRef | undefined): ModelRef | undefined {
+  return specialist.model ?? (specialist.tier ? config.models[specialist.tier] : undefined) ?? owner
+}
+
+export function modelKey(model: ModelRef | undefined): string {
+  return model ? model.providerID + "/" + model.id : "owner"
+}
+
+export const DISPATCH_POLICY = [
+  "Size first: dispatch one fast scout to inventory the sources before committing a team.",
+  "Answer directly when the evidence fits comfortably in your own context.",
+  "For moderate work use one specialist with a check by an independent checker.",
+  "Fan out with items when the evidence is larger than one context; reconcile and check with a strong model.",
+  "Ask two specialists the same question when the answer is high-stakes; the digest reports disagreement.",
+  "Give feedback on reports you used or rejected so the roster's track record stays honest.",
+]
