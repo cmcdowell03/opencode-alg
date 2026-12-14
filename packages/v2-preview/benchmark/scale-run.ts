@@ -1,0 +1,276 @@
+import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { delimiter, dirname, join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { parseArgs } from "node:util"
+import type { SessionMessageInfo } from "@opencode/client"
+import { fixtureProject, hostVersion, requestOptions, startHost } from "../acceptance/host.ts"
+import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
+import { pluginId } from "./host.ts"
+import { importNativeCredential, nativeModel, nativeProviderConfig, parseNativeAuthImport } from "./native-provider.ts"
+import { formatAnswer, gradeScale, scaleCase, type ScaleCase } from "./scale-cases.ts"
+import { scriptedScaleModel, startScaleScript } from "./scale-script.ts"
+import { RECORDS_SERVER, recordTools, startRecords } from "./scale-tools.ts"
+
+export const ARMS = ["build", "alg-team"] as const
+export type Arm = typeof ARMS[number]
+const CONTEXT_TOKENS = 32768
+const deny = { action: "*", resource: "*", effect: "deny" }
+const allow = (action: string, resource = "*") => ({ action, resource, effect: "allow" })
+const recordPermissions = [deny, allow("mcp.use", RECORDS_SERVER),
+  ...Object.values(recordTools).flatMap(name => [allow("tool.use", name), allow(name)])]
+
+/** A generic roster for record investigations. The prompt never mentions it. */
+export const scaleTeam = {
+  specialists: [
+    { id: "scout", agent: "alg-team-scout", when: "First look at a record set of unknown size or format",
+      instructions: "Size an unfamiliar record set: page through the list, read a few records, and report how many there are, their format and any pitfalls in reading them." },
+    { id: "counter", agent: "alg-team-counter", when: "Exact counts or extraction over an assigned slice of records",
+      instructions: "Read every record in your assigned slice with the record tools and count exactly. Put per-group counts in findings, cite record paths, and give the slice totals in answer." },
+    { id: "verifier", agent: "alg-team-verifier", kind: "checker", when: "Independent check of counts and arithmetic",
+      instructions: "Re-read a sample of the cited records and recompute the arithmetic. Fail only on specific, evidenced errors." },
+  ],
+  concurrency: 6, maxWorkersPerRun: 40, maxDispatchesPerSession: 80, waitMs: 25 * 60_000,
+  learning: { promotion: "corroborated", minCorroboration: 2 },
+}
+
+type Turn = { text: string; rows: SessionMessageInfo[] }
+type Client = Awaited<ReturnType<typeof startHost>>["client"]
+
+async function fullTranscript(client: Client, sessionID: string, maxPages = 64) {
+  const rows: SessionMessageInfo[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < maxPages; page++) {
+    const result = await client.message.list({ sessionID, limit: 64, ...(cursor ? { cursor } : { order: "asc" }) }, requestOptions(20_000))
+    rows.push(...result.data)
+    if (result.data.length < 64 || !result.cursor.next) return rows
+    cursor = result.cursor.next
+  }
+  throw new Error("TRANSCRIPT_TOO_LONG")
+}
+
+function finishedTurn(rows: SessionMessageInfo[], promptId: string): Turn | undefined {
+  const start = rows.findIndex(row => row.type === "user" && row.id === promptId)
+  if (start < 0) return
+  const end = rows.findIndex((row, i) => i > start && (row.type === "idle" || row.type === "user"))
+  if (end < 0) return
+  const idle = rows[end]
+  if (idle?.type !== "idle" || idle.outcome !== "succeeded") throw new Error("HOST_TURN_FAILED")
+  const turn = rows.slice(start + 1, end)
+  const answer = turn.slice().reverse().find(row => row.type === "assistant" && row.finish === "stop")
+  const text = answer?.type === "assistant" ? answer.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n") : ""
+  return { text, rows: turn }
+}
+
+export function usage(rows: readonly SessionMessageInfo[]) {
+  let input = 0, output = 0, cached = 0, calls = 0
+  const tools: Record<string, number> = {}
+  for (const row of rows) {
+    if (row.type !== "assistant") continue
+    calls++
+    const tokens = (row as { tokens?: { input?: number; output?: number; cache?: { read?: number } } }).tokens
+    input += tokens?.input ?? 0
+    output += tokens?.output ?? 0
+    cached += tokens?.cache?.read ?? 0
+    for (const part of row.content) if (part.type === "tool") tools[part.name] = (tools[part.name] ?? 0) + 1
+  }
+  const compactions = rows.filter(row => row.type === "compaction").length
+  return { calls, input, output, cached, compactions, tools }
+}
+
+async function teamJournal(directory: string) {
+  const runs = join(directory, ".opencode", "runs")
+  const teamDirs = (await readdir(runs).catch(() => [] as string[])).filter(name => name.startsWith("v2-team-"))
+  const results = []
+  for (const dir of teamDirs) {
+    for (const file of (await readdir(join(runs, dir))).filter(name => /^run-team-[a-f0-9]{16}\.json$/.test(name))) {
+      results.push(JSON.parse(await readFile(join(runs, dir, file), "utf8")))
+    }
+  }
+  const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
+  type Task = { status: string; attempt: number; tokens: { input: number; output: number }; history: { worker: string; checker?: string }[] }
+  const tasks: Task[] = results.flatMap(run => run.tasks)
+  return {
+    runs: results.length,
+    tasks: tasks.length,
+    statuses: tasks.reduce<Record<string, number>>((all, t) => ({ ...all, [t.status]: (all[t.status] ?? 0) + 1 }), {}),
+    sessions: tasks.reduce((sum, t) => sum + t.history.reduce((n, h) => n + 1 + (h.checker ? 1 : 0), 0), 0),
+    input: tasks.reduce((sum, t) => sum + t.tokens.input, 0),
+    output: tasks.reduce((sum, t) => sum + t.tokens.output, 0),
+    lessons: lessons.entries.length,
+  }
+}
+
+export type Assignment = { id: string; size: number; arm: Arm }
+
+export async function runAssignment(options: {
+  assignment: Assignment; fixture: ScaleCase; binary: string; bundle: string; root: string
+  model?: string; authImport?: ReturnType<typeof parseNativeAuthImport>; deadlineMs: number
+}) {
+  const { assignment, fixture } = options
+  const native = !!options.model
+  const model = native ? nativeModel(options.model!) : scriptedScaleModel
+  const started = Date.now()
+  let stage = "SETUP"
+  let problem: string | null = null
+  let answer = ""
+  let rootRows: SessionMessageInfo[] = []
+  let team: Awaited<ReturnType<typeof teamJournal>> | null = null
+  const records = startRecords(fixture.records)
+  const slices = Array.from({ length: Math.ceil(fixture.records.length / 10) }, (_, i) =>
+    "records-" + (i * 10 + 1) + "-" + Math.min(fixture.records.length, i * 10 + 10))
+  const script = native ? undefined : startScaleScript({ answer: formatAnswer(fixture), slices,
+    firstPaths: Object.fromEntries(slices.map((s, i) => [s, records.paths[i * 10]!])) })
+  await mkdir(options.root, { recursive: true, mode: 0o700 })
+  const root = await realpath(options.root)
+  const home = join(root, "host")
+  let host: Awaited<ReturnType<typeof startHost>> | undefined
+  let sessionID: string | undefined
+  try {
+    const project = await fixtureProject(root, "project")
+    await mkdir(home, { mode: 0o700 })
+    const env = await isolate(home)
+    const git = Bun.which("git")
+    if (git) env.PATH = [dirname(git), env.PATH].join(delimiter)
+    if (native) {
+      stage = "NATIVE_CREDENTIAL_SETUP_FAILED"
+      await importNativeCredential(options.binary, env, options.authImport!)
+    }
+    const owner = assignment.arm === "build" ? "build" : "orchestrator"
+    const agents: Record<string, unknown> = { [owner]: { mode: "primary",
+      permissions: [...recordPermissions, ...(assignment.arm === "alg-team" ? [allow("tool.use", "alg_team"), allow("alg_team")] : [])] } }
+    if (assignment.arm === "alg-team") {
+      for (const s of scaleTeam.specialists) agents[s.agent] = { mode: "subagent", permissions: recordPermissions }
+    }
+    const configPath = join(root, "opencode.json")
+    const password = randomBytes(24).toString("hex")
+    stage = "HOST_CONFIG_FAILED"
+    await writeFile(configPath, JSON.stringify({
+      model: model.providerID + "/" + model.id, default_agent: owner, update: "disable", share: "disabled",
+      snapshots: false, warming: false, compaction: { auto: true, background: false, buffer: "20%", keep: { tokens: 0 } },
+      providers: native ? nativeProviderConfig(CONTEXT_TOKENS, model.id, "research-long-v1") : {
+        [model.providerID]: { package: "@opencode/ai/providers/openai-compatible", name: "Scale rehearsal",
+          settings: { baseURL: script!.url, compaction: { type: "summary" } },
+          models: { [model.id]: { type: "chat", limit: { context: CONTEXT_TOKENS, output: 2048 }, capabilities: { tools: true } } } },
+      },
+      plugins: assignment.arm === "alg-team" ? [{ package: pathToFileURL(options.bundle).href,
+        options: { enabled: false, ownerAgent: "orchestrator", team: scaleTeam } }] : [],
+      permissions: [deny],
+      mcp: { servers: { [RECORDS_SERVER]: { type: "remote", url: records.url, oauth: false, codemode: false, protocol: "legacy" } } },
+      agents,
+    }), { flag: "wx", mode: 0o600 })
+    stage = "HOST_START_FAILED"
+    const active = host = await startHost(options.binary, project.directory, {
+      env: { ...env, OPENCODE_CONFIG: configPath, OPENCODE_CONFIG_DIR: env.XDG_CONFIG_HOME,
+        OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password },
+      headers: { authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64") },
+    })
+    const location = { directory: project.directory }
+    stage = "HOST_NOT_READY"
+    await waitFor(async () => {
+      if (active.process.exited()) throw new Error("HOST_EXITED")
+      const plugins = (await active.client.plugin.list({ location }, requestOptions())).data
+      const preview = plugins.find(item => item.id === pluginId)
+      if (preview?.state.status === "failed") throw new Error("PLUGIN_FAILED")
+      if (assignment.arm === "alg-team" && preview?.state.status !== "active") return
+      const remotes = (await active.client.mcp.list({ location }, requestOptions())).data
+      return remotes.length === 1 && remotes[0]?.status.status === "connected" ? true : undefined
+    }, 20_000, stage)
+    if (native) {
+      stage = "MODEL_OR_ISOLATED_OAUTH_UNAVAILABLE"
+      const credentials = await active.client.credential.list(requestOptions())
+      if (!credentials.some(row => row.active && row.integrationID === "openai" && row.value.type === "oauth")) throw new Error(stage)
+    }
+    stage = "SESSION_CREATE_FAILED"
+    const session = await active.client.session.create({ location, model, agent: owner, title: "Scale " + assignment.id }, requestOptions())
+    sessionID = session.id
+    if (session.agent !== owner || session.parentID) throw new Error(stage)
+    stage = "TURN"
+    const prompt = await active.client.session.prompt({ sessionID: session.id, text: fixture.question, delivery: "queue" }, requestOptions())
+    const turn = await waitFor(async () => {
+      if (active.process.exited()) throw new Error("HOST_EXITED")
+      if (script?.failure()) throw new Error(script.failure()!)
+      return finishedTurn(await fullTranscript(active.client, session.id), prompt.id)
+    }, options.deadlineMs, "TURN_DEADLINE")
+    answer = turn.text
+  } catch (error) {
+    problem = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message) ? error.message : stage
+  } finally {
+    if (host && sessionID && !host.process.exited()) {
+      if (problem === "TURN_DEADLINE") await host.client.session.interrupt({ sessionID }, requestOptions()).catch(() => {})
+      rootRows = await fullTranscript(host.client, sessionID).catch(() => [])
+    }
+    if (assignment.arm === "alg-team") team = await teamJournal(join(root, "project")).catch(() => null)
+    if (host && !host.process.exited()) await host.process.kill().catch(() => {})
+    records.stop()
+    script?.stop()
+    await rm(home, { recursive: true, force: true, maxRetries: 3 }).catch(() => { problem ??= "CREDENTIAL_CLEANUP_FAILED" })
+  }
+  const grade = gradeScale(fixture, answer)
+  const root_ = usage(rootRows)
+  return {
+    ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
+    answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
+    root: root_, team, records: records.stats(),
+    totals: { input: root_.input + (team?.input ?? 0), output: root_.output + (team?.output ?? 0) },
+  }
+}
+
+function table(rows: Awaited<ReturnType<typeof runAssignment>>[]) {
+  const lines = ["| Assignment | Records | Correct | Answer tool | Root calls | Workers | Records read (distinct) | Input tokens | Output tokens | Compactions | Minutes | Problem |",
+    "|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+  for (const r of rows) lines.push("| " + [r.id, r.size, r.grade.passed ? "yes" : "no", r.grade.tool ?? "-", r.root.calls,
+    r.team?.sessions ?? 0, r.records.read + " (" + r.records.distinct + ")", r.totals.input, r.totals.output, r.root.compactions,
+    (r.elapsedMs / 60000).toFixed(1), r.problem ?? ""].join(" | ") + " |")
+  return lines.join("\n")
+}
+
+async function main(args: string[]) {
+  const { values: v } = parseArgs({ args, options: {
+    mode: { type: "string" }, host: { type: "string" }, package: { type: "string" }, study: { type: "string" },
+    model: { type: "string" }, sizes: { type: "string" }, arms: { type: "string" }, seed: { type: "string" },
+    "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" },
+  } })
+  assert.ok(v.host && v.package && v.study && (v.mode === "qualify" || v.mode === "live"), "Usage: --mode qualify|live --host BIN --package BUNDLE --study DIR")
+  const live = v.mode === "live"
+  assert.ok(live ? v["allow-model-calls"] && v["auth-stdin"] && v.model : !v["allow-model-calls"] && !v["auth-stdin"])
+  const authImport = live ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
+  const sizes = (v.sizes ?? "6,48,240").split(",").map(Number)
+  const arms = (v.arms ?? ARMS.join(",")).split(",") as Arm[]
+  assert.ok(arms.every(arm => ARMS.includes(arm)) && sizes.every(n => Number.isSafeInteger(n) && n >= 2 && n <= 1000))
+  const seed = Number(v.seed ?? 1)
+  const binary = await realpath(v.host), bundle = await realpath(v.package)
+  const destination = join(resolve(v.study), v.mode!)
+  await mkdir(destination, { recursive: true, mode: 0o700 })
+  if ((await readdir(destination)).length) throw new Error("Study output already exists; use a new --study")
+  const scratch = await mkdtemp(join(tmpdir(), "alg-scale-"))
+  const results = []
+  try {
+    const version = await hostVersion(binary, join(scratch, "version"))
+    const plan = { live, model: v.model ?? null, sizes, arms, seed, version, bun: Bun.version,
+      bundle: await fileDigest(join(bundle, "dist", "index.js")), harness: await fileDigest(import.meta.path),
+      cases: sizes.map(size => { const c = scaleCase(size, seed); return { id: c.id, bytes: c.bytes, answer: formatAnswer(c), naive: c.naive } }) }
+    await writeFile(join(destination, "plan.json"), JSON.stringify(plan, null, 2), { flag: "wx" })
+    console.log(JSON.stringify(plan.cases))
+    for (const size of sizes) {
+      const fixture = scaleCase(size, seed)
+      for (const arm of arms) {
+        const assignment = { id: fixture.id + "-" + arm, size, arm }
+        const result = await runAssignment({ assignment, fixture, binary, bundle, root: join(scratch, assignment.id),
+          ...(live ? { model: v.model!, authImport } : {}), deadlineMs: live ? 40 * 60_000 : 120_000 })
+        results.push(result)
+        await writeFile(join(destination, assignment.id + ".json"), JSON.stringify(result, null, 2), { flag: "wx" })
+        console.log(JSON.stringify([assignment.id, result.problem, result.grade.passed, result.grade.tool, result.root.calls,
+          result.team?.sessions ?? 0, result.totals.input, Math.round(result.elapsedMs / 1000) + "s"]))
+        if (!live) assert.ok(!result.problem && result.grade.passed, "Qualification failed for " + assignment.id + ": " + JSON.stringify(result))
+      }
+    }
+    await writeFile(join(destination, "report.json"), JSON.stringify({ plan, results }, null, 2), { flag: "wx" })
+    await writeFile(join(destination, "report.md"), table(results) + "\n", { flag: "wx" })
+    console.log(table(results))
+  } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 3 }) }
+}
+
+if (import.meta.main) await main(process.argv.slice(2))
