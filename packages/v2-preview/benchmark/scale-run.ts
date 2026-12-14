@@ -108,7 +108,7 @@ async function teamJournal(directory: string) {
   }
   const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
   type Task = { id: string; specialist: string; item?: string; task: string; depends_on: string[]; status: string; attempt: number; error?: string
-    report?: { summary: string; answer?: string }; tokens: { input: number; output: number }; history: { worker: string; checker?: string }[] }
+    report?: { summary: string; answer?: string }; tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[] }
   const tasks: Task[] = results.flatMap(run => run.tasks)
   return {
     runs: results.length,
@@ -117,6 +117,7 @@ async function teamJournal(directory: string) {
     sessions: tasks.reduce((sum, t) => sum + t.history.reduce((n, h) => n + 1 + (h.checker ? 1 : 0), 0), 0),
     input: tasks.reduce((sum, t) => sum + t.tokens.input, 0),
     output: tasks.reduce((sum, t) => sum + t.tokens.output, 0),
+    cached: tasks.reduce((sum, t) => sum + (t.tokens.cacheRead ?? 0), 0),
     lessons: lessons.entries.length,
     detail: tasks.map(t => ({ id: t.id, specialist: t.specialist, item: t.item, depends_on: t.depends_on, task: clipText(t.task, 300),
       status: t.status, attempts: t.attempt, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
@@ -235,7 +236,8 @@ export async function runAssignment(options: {
     ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
     answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
     root: root_, team, records: records.stats(), trace: trace(rootRows),
-    totals: { input: root_.input + (team?.input ?? 0), output: root_.output + (team?.output ?? 0) },
+    // Host token counts: input excludes cache reads, which are reported separately.
+    totals: { input: root_.input + (team?.input ?? 0), cached: root_.cached + (team?.cached ?? 0), output: root_.output + (team?.output ?? 0) },
   }
 }
 

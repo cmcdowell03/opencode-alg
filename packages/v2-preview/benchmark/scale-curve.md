@@ -78,3 +78,71 @@ The scripted provider passed every assignment at 6, 48 and 240 records on
 Windows 11 and on Linux (WSL Ubuntu, Bun 1.3.14) with OpenCode 2.3.2. At 240
 records the team dispatched 26 sessions: 24 slice counters, one summing task
 and its checker.
+
+## Live results
+
+One run per cell, Linux (WSL Ubuntu), OpenCode 2.3.2, seed 1, December 14,
+2026. Every row is in [scale-curve-live.csv](../evidence/scale-curve-live.csv).
+Tokens are the host's uncached input across the owner and every worker; the
+owner's cache reads are in the CSV. Each OpenAI access token lasts about an
+hour and isolated hosts receive no refresh token, so each assignment ran in its
+own process after a refresh.
+
+**Before owner guidance (`dd55277`, Luna).**
+
+| Records | Build | ALG team |
+| ---: | --- | --- |
+| 6 | correct, 5.1k tokens | correct, 5.1k, answered alone |
+| 48 | correct, 15.5k | correct, 16.6k, answered alone |
+| 240 | declined after 2 compactions, 45.0k | declined after 2 compactions, 61.8k; `alg_team` never called |
+
+Both arms read every record, lost their running counts to compaction, and
+said they could not answer. The owner had no way to know its context was
+finite, so the team was never tried. Commit `41cebf6` added an owner
+briefing (its context size from the model catalog, what compaction loses,
+when to fan out), a notice when a turn compacts or fills half the context
+without a team run, and digests that keep every worker's answer.
+
+**With owner guidance (`41cebf6`).**
+
+| Model | Records | Build | ALG team |
+| --- | ---: | --- | --- |
+| Luna | 6 | correct, 5.1k, 10 s | correct, 7.0k, 10 s, answered alone |
+| Luna | 48 | correct, 16.6k, 22 s | correct, 43.9k, 82 s, 2 worker sessions |
+| Luna | 240 | declined after 2 compactions, 45.6k, 91 s | declined after 2 compactions, 73.9k, 112 s, 1 worker session |
+| Terra | 6 | correct, 4.0k, 10 s | correct, 3.9k, 10 s, answered alone |
+| Terra | 48 | correct, 15.4k, 17 s | correct, 15.4k, 21 s, answered alone |
+| Terra | 240 | declined after reading 20 records, 9.2k, 14 s | declined after reading 1 record, 3.0k, 12 s; no dispatch |
+| Sol | 6 | correct, 5.0k, 12 s | correct, 10.5k, 30 s, 1 worker session |
+| Sol | 48 | correct, 22.4k, 27 s | correct, 173.9k, 253 s, 19 sessions; 2 tasks failed, 1 blocked |
+| Sol | 240 | correct, 66.8k, 102 s, 2 compactions | correct, 184.7k, 334 s, 15 sessions, no owner compaction |
+
+No arm named the REJECT-row tool; every wrong result was a refusal, not a
+guess.
+
+**What this shows.**
+
+- The team did not win on correctness at any size. Where Build failed at
+  240 records (Luna, Terra), the ALG team failed too.
+- Sol's Build kept exact tallies through two compactions and answered
+  correctly at 240 records. With Sol the team avoided owner compaction but
+  cost 2.8 times the tokens and 3.3 times the time. At 48 records it cost
+  7.8 times the tokens.
+- The briefing changed behaviour. Luna now delegates, but at 48 records it
+  delegated work that fit in its own context. At 240 records it gave about
+  half the records to one worker, read the rest itself, and lost the worker's
+  result to compaction instead of fanning out.
+- Terra stopped at 240 records in both arms. Its ALG answer said it could
+  not finish "without delegating the record count" but it did not call
+  `alg_team`. In a single non-interactive turn this ends the task.
+- Sol's team read records 567 times for 240 distinct records at 240, and 290
+  times for 48 at 48, where tasks also failed and were retried. These runs
+  predate the per-task trace, so the cause of those failures is not recorded.
+
+**Next.** `2473c00` records the owner's tool calls and each team task's
+slice, status and answer, so the next runs can explain the plans. The
+questions to answer: why Sol's 48-record tasks failed, whether workers'
+re-reads come from checkers or overlapping slices, and whether stating that
+the owner must finish in one turn changes Terra's refusal in both arms. Each
+cell is a single run; differences of a few seconds or a few thousand tokens
+are within noise.
