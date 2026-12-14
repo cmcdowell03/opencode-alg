@@ -23,7 +23,7 @@ the totals, so sampling cannot reliably find the answer.
 | 48 | 26,586 | T4: 33/303 = 0.109 | T2 |
 | 240 | 136,151 | T4: 93/999 = 0.093 | T2 |
 
-At 240 records the data alone is roughly 50,000 tokens, past the 32,768-token
+At 240 records the data alone is roughly 45,000 tokens, past the 32,768-token
 context both arms run with.
 
 ## Arms

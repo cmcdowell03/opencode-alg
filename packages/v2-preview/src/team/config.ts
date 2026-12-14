@@ -62,7 +62,7 @@ export const DISPATCH_POLICY = [
   "Size first: dispatch one fast scout to inventory the sources before committing a team.",
   "Answer directly when the evidence fits comfortably in your own context.",
   "For moderate work use one specialist with a check by an independent checker.",
-  "Fan out with items when the evidence is larger than one context; reconcile and check with a strong model.",
+  "Fan out with items when the evidence is larger than half your context, one slice per worker. Add a task that depends on the fan-out to combine the results, and check it.",
   "Ask two specialists the same question when the answer is high-stakes; the digest reports disagreement.",
   "Give feedback on reports you used or rejected so the roster's track record stays honest.",
 ]

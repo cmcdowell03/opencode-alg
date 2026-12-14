@@ -23,6 +23,36 @@ type Action = typeof actions[number]
 const newId = () => randomUUID().replaceAll("-", "")
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)))
 const isTeamSession = (sessionID: string) => sessionID.startsWith(TEAM_SESSION_PREFIX)
+/** Share of the owner's context a turn may fill by reading before the owner is told to delegate. */
+export const PRESSURE_SHARE = 0.5
+const TRACKED_TURNS = 256
+
+/** Standing guidance for the owner: the team exists, its own context is finite, and when to delegate. */
+export function ownerBriefing(contextTokens?: number) {
+  return [
+    "ALG team: alg_team runs specialist sub-agents. Each worker starts with a fresh context of its own and reports back; you receive a bounded digest.",
+    (contextTokens ? "Your own context holds about " + contextTokens.toLocaleString("en-US") + " tokens. " : "") +
+      "When it fills it is compacted: what you have read is replaced by a summary, and exact details such as running counts can be lost.",
+    "Before reading a large set of sources yourself, check its size. If reading it would take more than about half your context, " +
+      "fan it out with items (one slice per worker, with the exact rules each worker needs), add a task that depends on the fan-out " +
+      "to combine the results, and answer from the digest.",
+  ].join(" ")
+}
+
+/** Raised during a turn that has outgrown the owner's context without using the team. */
+export function pressureNotice(pressure: { compactions: number; share?: number }) {
+  const state = pressure.compactions
+    ? "has been compacted " + pressure.compactions + (pressure.compactions === 1 ? " time" : " times")
+    : "is about " + Math.round((pressure.share ?? 0) * 100) + "% full"
+  return "ALG team notice: during this task your context " + state + " and you have not used the team. " +
+    "Do not keep reading sources yourself. Dispatch the remaining work with alg_team: fan out with items, one slice per worker, " +
+    "add a task that depends on them to combine the results, and answer from the digest."
+}
+
+/** Rough token estimate for a request window; good enough to decide when to delegate. */
+export function estimateTokens(messages: readonly unknown[]) {
+  return Math.ceil(JSON.stringify(messages).length / 3.5)
+}
 
 /** Workers run unattended: no ALG owner tools, and no interactive questions. */
 function sessionRules(deny: string[]) {
@@ -196,7 +226,34 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   const active = new Map<string, Active>()
   const registrations: Registration[] = []
   const projected = new WeakSet<object>()
+  // Per owner session, since its latest user prompt: compactions seen and whether the team was used.
+  const turns = new Map<string, { compactions: number; dispatched: boolean }>()
+  const contextLimits = new Map<string, number | null>()
   let disposed = false
+
+  function turnOf(sessionID: string) {
+    let turn = turns.get(sessionID)
+    if (!turn) {
+      turn = { compactions: 0, dispatched: false }
+      turns.set(sessionID, turn)
+      while (turns.size > TRACKED_TURNS) turns.delete(turns.keys().next().value!)
+    }
+    return turn
+  }
+
+  async function contextLimit(model: { providerID: string; id: string }) {
+    const key = model.providerID + "/" + model.id
+    if (contextLimits.has(key)) return contextLimits.get(key) ?? undefined
+    try {
+      const models = await ctx.model.list({ location: { directory: ctx.location.directory } })
+      const found = models.data.find(m => m.providerID === model.providerID && m.id === model.id)
+      const limit = found && Number.isSafeInteger(found.limit?.context) && found.limit.context > 0 ? found.limit.context : null
+      contextLimits.set(key, limit)
+      return limit ?? undefined
+    } catch {
+      return undefined // Not cached: a later request retries the lookup.
+    }
+  }
 
   function runner(owner: Session) {
     return new TeamRunner({ port: hostPort(ctx, owner, reserved), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
@@ -358,6 +415,29 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => !name.startsWith("alg_")))
       }))
     }
+    // Dispatch policy in context: a turn starts at each user prompt; owner compactions count against it.
+    registrations.push(await ctx.session.hook("prompt", event => {
+      if (!isTeamSession(event.sessionID)) turns.set(event.sessionID, { compactions: 0, dispatched: false })
+    }))
+    registrations.push(await ctx.session.hook("compaction", event => {
+      if (!isTeamSession(event.sessionID) && event.agent === host.ownerAgent) turnOf(event.sessionID).compactions++
+    }))
+    // The owner is told its context size and when to delegate, and is pushed to delegate once a turn outgrows it.
+    registrations.push(await ctx.session.hook("context", async request => {
+      for (let i = request.system.length - 1; i >= 0; i--) if (projected.has(request.system[i]!)) request.system.splice(i, 1)
+      if (disposed || isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
+      const limit = await contextLimit(request.model)
+      const add = (text: string) => {
+        const part = { type: "text" as const, text }
+        projected.add(part)
+        request.system.push(part)
+      }
+      add(ownerBriefing(limit))
+      const turn = turnOf(request.sessionID)
+      if (turn.dispatched) return
+      const share = limit ? estimateTokens(request.messages) / limit : 0
+      if (turn.compactions || share >= PRESSURE_SHARE) add(pressureNotice({ compactions: turn.compactions, share }))
+    }))
     // After compaction, remind the owner of its latest run so it can be recalled.
     registrations.push(await ctx.session.hook("context", async request => {
       for (let i = request.messages.length - 1; i >= 0; i--) if (projected.has(request.messages[i]!)) request.messages.splice(i, 1)
@@ -390,7 +470,9 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
             const action = args.action as Action
             if (!actions.includes(action)) throw new PlanError("Unknown action")
             const owner = await host.liveOwner(call)
-            return { content: await execute(action, args, owner, call.signal) }
+            const content = await execute(action, args, owner, call.signal)
+            if (action === "run") turnOf(owner.id).dispatched = true // Reached only when the plan was accepted.
+            return { content }
           } catch (error) {
             const reason = error instanceof PlanError ? error.message
               : error instanceof Error && error.message === "OWNER_REQUIRED" ? "Only the investigation owner can use the team"

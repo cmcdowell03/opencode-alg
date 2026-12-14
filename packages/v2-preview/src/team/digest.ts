@@ -54,43 +54,56 @@ function nextStep(run: RunState, disagreements: number): string {
   return "Use action read with task_id for a full report. Rate reports you used with action feedback."
 }
 
-/** A bounded summary for the orchestrator. Detail is shed in stages until it fits. */
+// Detail is shed evenly across tasks, answers last, so a wide fan-out keeps every task's answer.
+const LEVELS = [
+  { findings: 3, summary: 400, answer: 400, questions: 8, item: 80, error: 160 },
+  { findings: 1, summary: 240, answer: 240, questions: 5, item: 80, error: 160 },
+  { findings: 0, summary: 160, answer: 160, questions: 3, item: 80, error: 120 },
+  { findings: 0, summary: 80, answer: 120, questions: 0, item: 60, error: 80 },
+  { findings: 0, summary: 0, answer: 100, questions: 0, item: 40, error: 60 },
+  { findings: 0, summary: 0, answer: 72, questions: 0, item: 0, error: 40 },
+]
+
+/** A bounded summary for the orchestrator. Always valid JSON; tasks that cannot fit are counted, not cut. */
 export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string {
   const tokens = run.tasks.reduce((sum, t) => ({ input: sum.input + t.tokens.input, output: sum.output + t.tokens.output }),
     { input: 0, output: 0 })
   const groups = agreement(run)
   const questions = [...new Set(run.tasks.flatMap(t => t.report?.open_questions ?? []))]
   const lessons = run.tasks.reduce((sum, t) => sum + (t.report?.lessons.length ?? 0) + (t.checkerReport?.lessons.length ?? 0), 0)
-  const levels = [
-    { findings: 3, summary: 400, answer: 400, questions: 8 },
-    { findings: 1, summary: 240, answer: 240, questions: 5 },
-    { findings: 0, summary: 160, answer: 160, questions: 3 },
-    { findings: 0, summary: 80, answer: 120, questions: 0 },
-    { findings: 0, summary: 0, answer: 80, questions: 0 },
-  ]
-  let text = ""
-  for (const level of levels) {
-    const tasks: DigestTask[] = run.tasks.map(task => ({
-      id: task.id, specialist: task.specialist, ...(task.item ? { item: clip(task.item, 80) } : {}),
+  const render = (level: typeof LEVELS[number], shown = run.tasks.length) => {
+    const tasks: DigestTask[] = run.tasks.slice(0, shown).map(task => ({
+      id: task.id, specialist: task.specialist, ...(task.item && level.item ? { item: clip(task.item, level.item) } : {}),
       status: task.status, attempts: task.attempt,
       ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
       ...(task.report && level.summary ? { summary: clip(task.report.summary, level.summary) } : {}),
       ...(task.report?.answer ? { answer: clip(task.report.answer, level.answer) } : {}),
       ...(task.report && level.findings ? { findings: task.report.findings.slice(0, level.findings)
         .map(f => ({ claim: clip(f.claim, 200), evidence: f.evidence.slice(0, 2) })) } : {}),
-      ...(task.error ? { error: clip(task.error, 160) } : {}),
+      ...(task.error ? { error: clip(task.error, level.error) } : {}),
     }))
-    text = JSON.stringify({
+    const omitted = run.tasks.length - shown
+    return JSON.stringify({
       run_id: run.runId, status: run.status, progress: progress(run), tokens,
       tasks,
-      ...(groups.length ? { agreement: groups } : {}),
+      ...(omitted ? { omitted_tasks: omitted } : {}),
+      ...(groups.length ? { agreement: groups.map(g => ({ ...g, answers: g.answers.map(a => ({ ...a, answer: clip(a.answer, level.answer) })) })) } : {}),
       ...(questions.length && level.questions ? { open_questions: questions.slice(0, level.questions).map(q => clip(q, 160)) } : {}),
       lessons_reported: lessons,
-      next: nextStep(run, groups.filter(g => !g.agree).length),
+      next: omitted ? "The digest omits " + omitted + " tasks to stay bounded. Use action read with task_id for each." :
+        nextStep(run, groups.filter(g => !g.agree).length),
     })
+  }
+  for (const level of LEVELS) {
+    const text = render(level)
     if (text.length <= maxChars) return text
   }
-  return text.slice(0, maxChars - 1) + "…"
+  const last = LEVELS.at(-1)!
+  for (let shown = run.tasks.length - 1; shown > 0; shown--) {
+    const text = render(last, shown)
+    if (text.length <= maxChars) return text
+  }
+  return render(last, 0)
 }
 
 /** Full detail for one task, bounded for a tool result. */

@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
-import { registerTeam, settleTranscript, TEAM_SESSION_PREFIX } from "../src/team/register.ts"
+import { ownerBriefing, PRESSURE_SHARE, pressureNotice, registerTeam, settleTranscript, TEAM_SESSION_PREFIX } from "../src/team/register.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -45,6 +45,7 @@ async function fixture(behaviour: (session: Session, text: string) => string | "
   }
   const ctx = {
     location: { directory, project: { id: projectID } },
+    model: { async list() { return { data: [{ providerID: "openai", id: "terra", limit: { context: 32768 } }] } } },
     agent: {
       async get({ agentID }: { agentID: string }) {
         return { location: { directory }, data: { id: agentID, mode: agentID === "build" ? "primary" : "subagent", permissions: [] } }
@@ -162,16 +163,17 @@ test("team sessions lose ALG tools and never wait for approval", async () => {
   const owner = { sessionID: "owner", action: "bash", resources: ["*"], effect: "ask" }
   await evaluate(owner)
   expect(owner.effect).toBe("ask")
-  const request = { sessionID: TEAM_SESSION_PREFIX + "1".repeat(32), agent: "alg-scout", messages: [],
-    tools: { read: {}, alg_team: {}, alg_investigation: {} } }
+  const request = { sessionID: TEAM_SESSION_PREFIX + "1".repeat(32), agent: "alg-scout", messages: [], system: [] as any[],
+    model: { providerID: "openai", id: "terra" }, tools: { read: {}, alg_team: {}, alg_investigation: {} } }
   for (const callback of hooks.get("context")!) await callback(request)
   expect(Object.keys(request.tools)).toEqual(["read"])
+  expect(request.system).toEqual([])
 })
 
 test("after compaction the owner is pointed back at its latest run", async () => {
   const { call, hooks } = await fixture()
   const digest = await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })
-  const request = { sessionID: "owner", agent: "orchestrator", tools: {},
+  const request = { sessionID: "owner", agent: "orchestrator", tools: {}, model: { providerID: "openai", id: "terra" }, system: [] as any[],
     messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }] as any[] }
   for (const callback of hooks.get("context")!) await callback(request)
   expect(request.messages).toHaveLength(2)
@@ -193,4 +195,49 @@ test("transcripts settle on the idle marker, or on the session record when it is
   expect(settleTranscript([user, answer], "msg_1", 0, { outcome: "succeeded", time: { busy: 10, idle: 13 } } as never)?.state).toBe("done")
   // A compacted window without the prompt falls back to messages created after dispatch.
   expect(settleTranscript([answer, { type: "idle", outcome: "succeeded", time: { created: 13 } } as unknown as Message], "msg_1", 11)?.state).toBe("done")
+})
+
+test("the owner learns its context size and is pushed to delegate when a turn outgrows it", async () => {
+  const { call, hooks } = await fixture()
+  const fire = async (name: string, event: object) => { for (const callback of hooks.get(name) ?? []) await callback(event) }
+  const owner = () => ({ sessionID: "owner", agent: "orchestrator", tools: {}, model: { providerID: "openai", id: "terra" },
+    system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "count every record" }] }] as any[] })
+  const texts = (request: { system: any[] }) => request.system.map(part => part.text as string)
+
+  await fire("prompt", { sessionID: "owner" })
+  const quiet = owner()
+  await fire("context", quiet)
+  expect(texts(quiet)).toEqual([ownerBriefing(32768)])
+  expect(texts(quiet)[0]).toContain("32,768 tokens")
+  // Hooks run again on the same request without duplicating their text.
+  await fire("context", quiet)
+  expect(quiet.system).toHaveLength(1)
+
+  // Reading past half the context raises the notice.
+  const heavy = owner()
+  heavy.messages.push({ role: "tool", content: [{ type: "text", text: "x".repeat(Math.ceil(32768 * PRESSURE_SHARE * 3.5) + 100) }] })
+  await fire("context", heavy)
+  expect(texts(heavy)[1]).toContain("% full")
+
+  // So does a compaction during the turn.
+  await fire("compaction", { sessionID: "owner", agent: "orchestrator", tools: {} })
+  const compacted = owner()
+  await fire("context", compacted)
+  expect(texts(compacted)).toEqual([ownerBriefing(32768), pressureNotice({ compactions: 1 })])
+
+  // Once the team runs, the notice stops; a new prompt starts a new turn.
+  expect((await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })).status).toBe("done")
+  const after = owner()
+  await fire("context", after)
+  expect(texts(after)).toEqual([ownerBriefing(32768)])
+  await fire("prompt", { sessionID: "owner" })
+  await fire("compaction", { sessionID: "owner", agent: "orchestrator", tools: {} })
+  const next = owner()
+  await fire("context", next)
+  expect(texts(next)[1]).toContain("compacted 1 time")
+
+  // Other agents and team workers get neither.
+  const other = { ...owner(), agent: "build" }
+  await fire("context", other)
+  expect(other.system).toEqual([])
 })

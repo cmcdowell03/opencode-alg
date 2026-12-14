@@ -2,8 +2,18 @@ import type { Specialist } from "./config.ts"
 import { reportInstructions, type Report } from "./report.ts"
 import type { Playbook, TaskState } from "./store.ts"
 
-const DEPENDENCY_CHARS = 3000
+// A worker starts with a fresh context, so a task that combines a wide fan-out can take more input.
+export const DEPENDENCY_CHARS = 12_000
 const FINDINGS_PER_DEPENDENCY = 5
+const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text
+const DEPENDENCY_LEVELS = [
+  { findings: 5, summary: 600, answer: 1200, item: 300 },
+  { findings: 2, summary: 300, answer: 800, item: 160 },
+  { findings: 1, summary: 160, answer: 500, item: 120 },
+  { findings: 0, summary: 80, answer: 300, item: 80 },
+  { findings: 0, summary: 0, answer: 200, item: 60 },
+  { findings: 0, summary: 0, answer: 120, item: 40 },
+]
 
 /** Untrusted data is serialized as JSON so it cannot pose as instructions. */
 const data = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
@@ -22,21 +32,31 @@ export function playbookText(book: Playbook, limit: number): string | undefined 
   return lines.length ? lines.join("\n") : undefined
 }
 
-function dependencyDigest(dependencies: TaskState[]) {
-  const rows = dependencies.flatMap(task => task.report ? [{
-    task: task.id, specialist: task.specialist, ...(task.item ? { item: task.item } : {}),
-    summary: task.report.summary, ...(task.report.answer ? { answer: task.report.answer } : {}),
-    findings: task.report.findings.slice(0, FINDINGS_PER_DEPENDENCY).map(f => ({ claim: f.claim, evidence: f.evidence.slice(0, 3) })),
-    ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
-  }] : [])
-  let text = data(rows)
-  // Shrink evenly: drop findings from the end until the inputs fit.
-  while (text.length > DEPENDENCY_CHARS && rows.some(row => row.findings.length)) {
-    const widest = rows.reduce((a, b) => b.findings.length > a.findings.length ? b : a)
-    widest.findings.pop()
-    text = data(rows)
+/** Every dependency keeps its answer; detail is shed evenly. Always valid JSON. */
+export function dependencyDigest(dependencies: TaskState[]) {
+  const reported = dependencies.filter(task => task.report)
+  const render = (level: typeof DEPENDENCY_LEVELS[number], shown = reported.length) => {
+    const rows = reported.slice(0, shown).map(task => ({
+      task: task.id, ...(task.item ? { item: clip(task.item, level.item) } : {}),
+      ...(level.summary ? { summary: clip(task.report!.summary, level.summary) } : {}),
+      ...(task.report!.answer ? { answer: clip(task.report!.answer, level.answer) } : {}),
+      ...(level.findings ? { findings: task.report!.findings.slice(0, Math.min(level.findings, FINDINGS_PER_DEPENDENCY))
+        .map(f => ({ claim: clip(f.claim, 400), evidence: f.evidence.slice(0, 3) })) } : {}),
+      ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
+    }))
+    const omitted = reported.length - shown
+    return data(omitted ? { results: rows, omitted_results: omitted } : rows)
   }
-  return text.length > DEPENDENCY_CHARS ? text.slice(0, DEPENDENCY_CHARS) + "…" : text
+  for (const level of DEPENDENCY_LEVELS) {
+    const text = render(level)
+    if (text.length <= DEPENDENCY_CHARS) return text
+  }
+  const last = DEPENDENCY_LEVELS.at(-1)!
+  for (let shown = reported.length - 1; shown > 0; shown--) {
+    const text = render(last, shown)
+    if (text.length <= DEPENDENCY_CHARS) return text
+  }
+  return render(last, 0)
 }
 
 export function workerPrompt(input: {
