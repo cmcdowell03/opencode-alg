@@ -80,6 +80,23 @@ export function usage(rows: readonly SessionMessageInfo[]) {
   return { calls, input, output, cached, compactions, tools }
 }
 
+const clipText = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text
+
+/** What the root agent did, in order: tool calls with clipped inputs, compactions, and its text. */
+export function trace(rows: readonly SessionMessageInfo[]) {
+  return rows.flatMap(row => {
+    if (row.type === "compaction") return [["compaction"]]
+    if (row.type !== "assistant") return []
+    return row.content.flatMap(part => {
+      if (part.type === "tool") {
+        const state = (part as { state?: { status?: string; input?: unknown } }).state
+        return [["tool", part.name, state?.status ?? "", clipText(JSON.stringify(state?.input ?? {}), part.name === "alg_team" ? 1500 : 160)]]
+      }
+      return part.type === "text" && part.text.trim() ? [["text", clipText(part.text, 300)]] : []
+    })
+  })
+}
+
 async function teamJournal(directory: string) {
   const runs = join(directory, ".opencode", "runs")
   const teamDirs = (await readdir(runs).catch(() => [] as string[])).filter(name => name.startsWith("v2-team-"))
@@ -90,7 +107,8 @@ async function teamJournal(directory: string) {
     }
   }
   const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
-  type Task = { status: string; attempt: number; tokens: { input: number; output: number }; history: { worker: string; checker?: string }[] }
+  type Task = { id: string; specialist: string; item?: string; task: string; depends_on: string[]; status: string; attempt: number; error?: string
+    report?: { summary: string; answer?: string }; tokens: { input: number; output: number }; history: { worker: string; checker?: string }[] }
   const tasks: Task[] = results.flatMap(run => run.tasks)
   return {
     runs: results.length,
@@ -100,6 +118,9 @@ async function teamJournal(directory: string) {
     input: tasks.reduce((sum, t) => sum + t.tokens.input, 0),
     output: tasks.reduce((sum, t) => sum + t.tokens.output, 0),
     lessons: lessons.entries.length,
+    detail: tasks.map(t => ({ id: t.id, specialist: t.specialist, item: t.item, depends_on: t.depends_on, task: clipText(t.task, 300),
+      status: t.status, attempts: t.attempt, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
+      summary: t.report ? clipText(t.report.summary, 200) : undefined, error: t.error, tokens: t.tokens })),
   }
 }
 
@@ -213,7 +234,7 @@ export async function runAssignment(options: {
   return {
     ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
     answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
-    root: root_, team, records: records.stats(),
+    root: root_, team, records: records.stats(), trace: trace(rootRows),
     totals: { input: root_.input + (team?.input ?? 0), output: root_.output + (team?.output ?? 0) },
   }
 }
