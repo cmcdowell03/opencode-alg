@@ -33,7 +33,7 @@ export const REPORT_SHAPE = JSON.stringify({
   answer: "direct answer to the task question, if it has one",
   findings: [{ claim: "one checked fact", evidence: ["path:line, tool(args) or URL"], confidence: "high|medium|low" }],
   open_questions: ["what remains unknown"],
-  lessons: [{ kind: "method|gotcha|skill_gap|environment", text: "reusable advice for a future worker", applies_to: "kind of task" }],
+  lessons: [{ kind: "method|gotcha|skill_gap|environment", text: "one reusable rule for a future worker, in one sentence", applies_to: "kind of task" }],
   skills_used: ["skill IDs you relied on"],
 })
 
@@ -51,7 +51,9 @@ export function reportInstructions(kind: "worker" | "checker", options: { data?:
       "(one level of named groups is allowed), for example " + DATA_SHAPE + ". Report only your own slice: the host adds the slices together,",
       "so a number left out of data is lost. Give 0 for a key that has nothing to count."] : []),
     "Record a lesson only when it would help a future worker on a similar task: a method that worked, a gotcha,",
-    "a skill you were missing, or a fact about this environment. Use [] when there is nothing reusable.",
+    "a skill you were missing, or a fact about this environment. Each lesson is one rule in one sentence of at most",
+    "25 words: write two lessons rather than join two rules, and leave out what your task already told you.",
+    "Use [] when there is nothing reusable.",
   ].join("\n")
 }
 

@@ -39,8 +39,9 @@ export const teamConfigSchema = z.object({
   waitMs: z.number().int().min(1_000).max(3_600_000).default(900_000),
   learning: z.object({
     /**
-     * verified: a worker lesson proposed in minCorroboration separate runs is tried on about half of its
-     * specialist's later tasks and adopted only when those tasks did no worse than the rest.
+     * verified: a worker lesson proposed in minCorroboration separate runs, or by more than minCorroboration separate
+     * workers, is tried on about half of its specialist's later tasks and adopted only when those tasks did no worse
+     * than the rest.
      */
     promotion: z.enum(["off", "owner", "corroborated", "verified"]).default("owner"),
     minCorroboration: z.number().int().min(2).max(10).default(2),

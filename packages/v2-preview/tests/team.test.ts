@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { canonicalDirectory } from "../src/host.ts"
 import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
 import { agreement, renderDigest } from "../src/team/digest.ts"
-import { lastJsonObject, parseData, parseReport, sumData } from "../src/team/report.ts"
+import { lastJsonObject, parseData, parseReport, reportInstructions, sumData } from "../src/team/report.ts"
 import { PlanError, planRun, reopen, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
 import { TeamStore, type RunState } from "../src/team/store.ts"
 
@@ -496,6 +496,16 @@ describe("verified notes", () => {
       lessons: [{ kind: "gotcha", text: "Lots 1000 to 1239 hold 240 records." }] })
     expect(store.lessons().find(l => l.text.startsWith("Lots"))).toMatchObject({ count: 2, specific: true })
     expect((await store.trialFor("analyst", 2))!.text).toBe(NOTE)
+    // Within one run, two workers are not enough to try a lesson; three are.
+    const one = new TeamStore(await tempDir(), "p")
+    const within = (task: string, text: string) => one.harvest({ run: "r1", task, specialist: "counter", model: "m", merge: { taskText: "x" },
+      lessons: [{ kind: "method", text }] })
+    await within("s1", "Cross-check the tool totals against the batch subtotals.")
+    await within("s2", "Cross-check tool totals against batch subtotals.")
+    expect(await one.trialFor("counter", 2)).toBeUndefined()
+    await within("s3", "Cross-check the tool totals against batch subtotals.")
+    expect(await one.trialFor("counter", 2)).toMatchObject({ count: 1, variants: 2, status: "trial" })
+    expect(reportInstructions("worker")).toContain("one rule in one sentence")
     // Without merge (other policies) rewordings stay separate, as before.
     const plain = new TeamStore(await tempDir(), "p")
     for (const [run, text] of [["r1", NOTE], ["r2", "Keep each unit's last result in physical row order."]]) {

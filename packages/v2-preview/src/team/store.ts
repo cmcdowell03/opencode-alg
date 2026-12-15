@@ -501,8 +501,11 @@ export class TeamStore {
       const entries = this.lessons()
       const current = entries.find(e => e.specialist === specialist && e.status === "trial")
       if (current) return current
+      // Reported in minRuns separate runs, or by one more separate worker than that within fewer runs: workers start
+      // from fresh contexts, so several of them reaching the same advice is evidence too. The trial decides the rest.
       const next = entries.filter(e => e.specialist === specialist && e.status === "inbox" && e.kind !== "skill_gap" &&
-        e.wrong === 0 && !e.specific && e.count >= minRuns).sort((a, b) => b.count - a.count || a.first - b.first)[0]
+        e.wrong === 0 && !e.specific && (e.count >= minRuns || e.sources.length > minRuns))
+        .sort((a, b) => b.count - a.count || b.sources.length - a.sources.length || a.first - b.first)[0]
       if (!next) return undefined
       next.status = "trial"
       next.trial = { started: Date.now(), with: trialArm(), without: trialArm() }

@@ -202,6 +202,16 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   match one already held, with the same negations, counts for that one; a
   lesson whose words are mostly in its own task is dropped; a lesson citing
   numbers is kept but never tried automatically.
+- That was not enough either. In the first verified-notes runs (`26993c6`)
+  dropping restatements left 2 to 12 lessons a run, mostly compound advice
+  ("keep the last result per unit, then cross-check the sum by tool against
+  the sum by batch"); no pair from different runs shared more than half its
+  words, so after three Sol runs nothing had reached a trial. Workers are now
+  asked for one rule per lesson, in one sentence of at most 25 words, leaving
+  out what their task told them. A lesson also qualifies for a trial when
+  more than `minCorroboration` separate workers report it within fewer
+  runs: workers start from fresh contexts, so several reaching the same
+  advice is evidence of its own, and the trial decides whether it helps.
 - A trial gives one note at a time per worker specialist to alternate slices
   of its fan-outs (the side starts from the run's ID, so one-slice runs fall
   either way). Each finished task counts once, for the side it was on. A

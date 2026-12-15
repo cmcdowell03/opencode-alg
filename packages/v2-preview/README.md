@@ -1008,8 +1008,10 @@ useful/wrong/unused, and `roster` shows each specialist's track record.
 
 `"verified"` promotion tests a lesson before workers rely on it. A reworded
 lesson counts for the one already held, and a lesson that only restates its
-task is dropped. A worker lesson proposed in `minCorroboration` separate
-runs, never rated wrong and citing no numbers goes on trial: alternate
+task is dropped. Workers are asked for one rule per lesson, in one sentence,
+leaving out what their task told them. A worker lesson proposed in
+`minCorroboration` separate runs, or by more than `minCorroboration`
+separate workers, never rated wrong and citing no numbers goes on trial: alternate
 slices of that specialist's fan-outs get it, the rest do not. After
 `trialTasks` (default 6) finished tasks on each side, it is adopted only
 if its tasks had no more problems (a failed check, a miscounted slice, a
