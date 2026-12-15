@@ -350,10 +350,19 @@ Checker verdicts are the second record the plugin keeps itself: the
 scoreboard counts, per specialist and model, how often its checked reports
 passed, failed or were inconclusive. In the first live learning runs the
 counter passed all 31 of its checks (29 on Sol, 2 on Terra), while checks
-were about a third of the team's input. Once a specialist has passed at least
-10 checks on a model and failed none, a sized fan-out of it checks at most
-2 slices; the first failed check removes that limit, and every slice the
-owner asks to check is checked again.
+were about a third of the team's input. Once a specialist's last 10 checks
+on a model have passed in a row, and at most 5% of all its checks on that
+model failed, a sized fan-out of it checks at most 2 slices; a failed check
+removes that limit, and every slice the owner asks to check is checked
+again until 10 more pass in a row. The first version required that no
+check had ever failed. At `972c750` Terra's counter passed 65 of 66 checks,
+and that one failure kept every slice checked for the rest of the study:
+Terra's owner asked for all of them, and at 720 records a run with every
+slice checked cost 526,000 uncached input tokens against 256,000 for one
+with none. A failed check is not always a wrong report either: at
+`9401615` a checker failed eight correct slices over a key the owner had
+told it to refuse. Over the learning and notes studies, 628 slices went
+unchecked, and every run that finished had exact counts.
 
 The owner is told that the plugin sizes ranges, and the measured facts in one
 line each, so it can also judge whether evidence fits its own context. The

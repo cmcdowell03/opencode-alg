@@ -7,7 +7,7 @@ import { DISPATCH_POLICY, modelKey, specialistModel, TEAM_TOOL_NAME, teamConfigS
 import { renderDigest, renderTask } from "./digest.ts"
 import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type PromptSizes, type SizingPlan, type WorkerPort,
   type WorkerReply } from "./runner.ts"
-import { noTokens, sliceSize, TeamStore, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
+import { fewFailures, noTokens, sliceSize, TeamStore, trustedRecord, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
   type TokenUse } from "./store.ts"
 
 type Context = Plugin.Context
@@ -76,8 +76,8 @@ export function sizingBriefing(facts: readonly FactEntry[], target: number, reco
   const checked = records.slice(0, 4).map(r => {
     const total = r.pass + r.fail + r.inconclusive
     return r.specialist + " on " + r.model + " passed " + r.pass + " of " + total +
-      (r.pass >= TRUSTED_PASSES && r.fail === 0 ? ", so the plugin checks at most " + TRUSTED_SAMPLE + " slices of its sized fan-outs"
-        : r.fail ? "; every slice you ask to check is checked" : "")
+      (trustedRecord(r) ? (r.fail ? ", the last " + r.streak + " in a row" : "") + ", so the plugin checks at most " + TRUSTED_SAMPLE + " slices of its sized fan-outs"
+        : r.fail ? "; every slice you ask to check is checked" + (fewFailures(r) ? " until it passes " + TRUSTED_PASSES + " in a row" : "") : "")
   })
   return "ALG team sizing: the plugin cuts range fan-outs itself from measured worker context use, so give the whole range in one task. " +
     "The size you give is used only for a first probe slice when nothing has been measured; the result says how the range was cut. " +

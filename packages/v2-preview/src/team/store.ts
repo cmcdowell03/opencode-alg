@@ -168,11 +168,16 @@ export function sliceSize(fact: Pick<FactEntry, "base" | "fixed" | "per_unit" | 
   return size >= 1 ? size : undefined
 }
 
-/** A specialist whose checked reports on a model have passed this many times, and never failed, has a trusted record. */
+/** A specialist whose checked reports on a model passed this many times in a row, most recently, has a trusted record... */
 export const TRUSTED_PASSES = 10
+/** ...if at most this share of all its checks failed. Checkers also fail correct reports (a key they were told to refuse). */
+export const TRUSTED_FAIL_SHARE = 0.05
 /** Slices checked in a sized fan-out of a specialist with a trusted record. */
 export const TRUSTED_SAMPLE = 2
-export type CheckRecord = { specialist: string; model: string; pass: number; fail: number; inconclusive: number }
+/** Check verdicts on a specialist's reports on one model; `streak` counts the passes since its last failed check. */
+export type CheckRecord = { specialist: string; model: string; pass: number; fail: number; inconclusive: number; streak: number }
+export const fewFailures = (r: CheckRecord) => r.fail <= TRUSTED_FAIL_SHARE * (r.pass + r.fail)
+export const trustedRecord = (r: CheckRecord) => r.streak >= TRUSTED_PASSES && fewFailures(r)
 
 /** Measured slices of one run needed before their median can contradict a fact. */
 export const CONTRADICTION_SLICES = 3
@@ -237,8 +242,15 @@ export type ScoreRow = {
   specialist: string; playbook: string; model: string
   dispatched: number; reported: number; invalid: number; failed: number
   check_pass: number; check_fail: number; check_inconclusive: number
+  /** Passes since the specialist's last failed check on this model; every row of the two is reset by a failure. */
+  check_streak?: number
   useful: number; wrong: number; unused: number
   tokens_in: number; tokens_out: number; ms: number
+}
+
+/** A row's passes since the last failed check; a row from before streaks were kept counts its passes only if none failed. */
+function streakOf(row: ScoreRow, same: ScoreRow[]) {
+  return row.check_streak ?? (same.every(r => r.check_fail === 0) ? row.check_pass : 0)
 }
 
 const MAX_LESSONS = 500
@@ -774,9 +786,12 @@ export class TeamStore {
       const id = [key.specialist, key.playbook, key.model].join("|")
       const row = rows[id] ?? { ...key, dispatched: 0, reported: 0, invalid: 0, failed: 0, check_pass: 0, check_fail: 0,
         check_inconclusive: 0, useful: 0, wrong: 0, unused: 0, tokens_in: 0, tokens_out: 0, ms: 0 }
+      const same = Object.values(rows).filter(r => r.specialist === key.specialist && r.model === key.model)
+      if (update.check_pass) row.check_streak = streakOf(row, same) + update.check_pass
       for (const [name, delta] of Object.entries(update)) {
         (row as unknown as Record<string, number>)[name] = ((row as unknown as Record<string, number>)[name] ?? 0) + (delta ?? 0)
       }
+      if (update.check_fail) for (const r of [...same, row]) r.check_streak = 0
       rows[id] = row
       this.write("scoreboard.json", rows)
     })
@@ -785,12 +800,14 @@ export class TeamStore {
   /** Independent check verdicts on each specialist's reports, per model, over every playbook revision. */
   checkRecords(): CheckRecord[] {
     const records = new Map<string, CheckRecord>()
-    for (const row of this.scoreboard()) {
+    const rows = this.scoreboard()
+    for (const row of rows) {
       const key = row.specialist + "|" + row.model
-      const record = records.get(key) ?? { specialist: row.specialist, model: row.model, pass: 0, fail: 0, inconclusive: 0 }
+      const record = records.get(key) ?? { specialist: row.specialist, model: row.model, pass: 0, fail: 0, inconclusive: 0, streak: 0 }
       record.pass += row.check_pass
       record.fail += row.check_fail
       record.inconclusive += row.check_inconclusive
+      record.streak += streakOf(row, rows.filter(r => r.specialist === row.specialist && r.model === row.model))
       records.set(key, record)
     }
     return [...records.values()].filter(record => record.pass + record.fail + record.inconclusive > 0)

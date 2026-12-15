@@ -1049,11 +1049,12 @@ has been measured. Each slice of a sized range with `reduce` also reports
 report that disagrees back for repair, then to a fresh worker, before its
 numbers count. When every slice matches, the row carries `units_checked`
 and the owner is told not to count again to confirm coverage. Checker
-verdicts are a second kind of verified record: once a specialist's checked
-reports on a model have passed at least 10 times and never failed, a sized
-fan-out of that specialist checks at most 2 slices whatever sample was asked
-(the row says so in `check_sample`), and a single failed check restores the
-sample asked for. See section 8 of the design.
+verdicts are a second kind of verified record: once a specialist's last 10
+checked reports on a model have passed in a row, and at most 5% of all its
+checks failed, a sized fan-out of that specialist checks at most 2 slices
+whatever sample was asked (the row says so in `check_sample`). A failed
+check restores the sample asked for until 10 more pass in a row. See
+section 8 of the design.
 
 **Measured against Build.** A counting task over 240, 720 and 1,440 records
 (1.4 to 8.3 times a 32,768-token context), one live run per cell on Luna,

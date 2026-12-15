@@ -5,7 +5,8 @@ import { canonicalDirectory } from "../src/host.ts"
 import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
 import { fanResults, renderDigest } from "../src/team/digest.ts"
 import { planRun, reopen, TeamRunner, type SizingPlan, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
-import { sliceModel, sliceSize, TeamStore, type RunState, type SliceObservation } from "../src/team/store.ts"
+import { sliceModel, sliceSize, TeamStore, teamStoreName, trustedRecord, type RunState, type SliceObservation } from "../src/team/store.ts"
+import { runContainedPath } from "../../../src/store.ts"
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
@@ -279,6 +280,36 @@ test("a specialist whose checked reports all passed is checked on fewer slices, 
   const after = await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "e".repeat(16))
   expect(checked(after.run)).toBe(5)
   expect(after.run.fans!.count!.check!.trusted).toBeUndefined()
+  expect(teamStore.checkRecords().find(r => r.specialist === "counter")).toMatchObject({ pass: 23, fail: 1, streak: 5 })
+  // Ten passes in a row since, with one failure in 29 checks, restore it; a failure on another playbook resets the streak too.
+  await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "f".repeat(16))
+  const again = await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "1".repeat(16))
+  expect(checked(again.run)).toBe(2)
+  expect(teamStore.checkRecords().find(r => r.specialist === "counter")).toMatchObject({ pass: 30, fail: 1, streak: 12 })
+  await teamStore.score({ specialist: "counter", playbook: "rev-2", model: "openai/terra" }, { check_fail: 1 })
+  expect(teamStore.checkRecords().find(r => r.specialist === "counter")).toMatchObject({ pass: 30, fail: 2, streak: 0 })
+})
+
+test("check records kept before streaks count every pass only for a specialist that never failed", async () => {
+  const directory = await canonicalDirectory(await mkdtemp(join(import.meta.dir, ".team-sizing-")))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const teamStore = new TeamStore(directory, "project")
+  const board = runContainedPath(directory, teamStoreName("project"), "scoreboard.json")
+  const rows = (fail: number) => ({
+    ["counter|none|openai/terra"]: { specialist: "counter", playbook: "none", model: "openai/terra", dispatched: 66, reported: 66, invalid: 0,
+      failed: 0, check_pass: 65 - fail, check_fail: fail, check_inconclusive: 0, useful: 0, wrong: 0, unused: 0, tokens_in: 0, tokens_out: 0, ms: 0 } })
+  await Bun.write(board, JSON.stringify(rows(1)))
+  expect(teamStore.checkRecords()[0]).toMatchObject({ pass: 64, fail: 1, streak: 0 })
+  await teamStore.score({ specialist: "counter", playbook: "none", model: "openai/terra" }, { check_pass: 3 })
+  expect(teamStore.checkRecords()[0]).toMatchObject({ pass: 67, fail: 1, streak: 3 })
+  await Bun.write(board, JSON.stringify(rows(0)))
+  expect(teamStore.checkRecords()[0]).toMatchObject({ pass: 65, fail: 0, streak: 65 })
+  await teamStore.score({ specialist: "counter", playbook: "none", model: "openai/terra" }, { check_pass: 1 })
+  expect(teamStore.checkRecords()[0]).toMatchObject({ pass: 66, streak: 66 })
+  // Too many failures overall keep every slice checked, however long the streak.
+  expect(trustedRecord({ specialist: "c", model: "m", pass: 30, fail: 2, inconclusive: 0, streak: 30 })).toBe(false)
+  expect(trustedRecord({ specialist: "c", model: "m", pass: 40, fail: 2, inconclusive: 0, streak: 10 })).toBe(true)
+  expect(trustedRecord({ specialist: "c", model: "m", pass: 40, fail: 0, inconclusive: 0, streak: 9 })).toBe(false)
 })
 
 test("plan errors still guard slice ids, and sizing off changes nothing", async () => {

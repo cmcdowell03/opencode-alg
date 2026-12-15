@@ -2,7 +2,7 @@ import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, confirmPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseConfirms, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
-import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
+import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, trustedRecord, AGREEMENT, TERMINAL, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 /** Prompt tokens of a worker's first and fullest request, as the host counted them. */
@@ -200,9 +200,9 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
     }
     if (!items) { states.push({ ...base, ...check, id: task.id }); continue }
     const cut = cuts.get(task.id)
-    // A sized fan-out of a specialist whose checked reports on this model have all passed checks only a few slices.
+    // A sized fan-out of a specialist whose recent checked reports on this model all passed checks only a few slices.
     const record = cut && task.check ? sizing?.record?.(task.specialist, base.model) : undefined
-    const trusted = record && record.pass >= TRUSTED_PASSES && record.fail === 0 && (task.check!.sample ?? Infinity) > TRUSTED_SAMPLE
+    const trusted = record && trustedRecord(record) && (task.check!.sample ?? Infinity) > TRUSTED_SAMPLE
       ? { asked: task.check!.sample, passed: record.pass } : undefined
     const sample = trusted ? TRUSTED_SAMPLE : task.check?.sample
     fans[task.id] = { ...(task.reduce ? { reduce: task.reduce } : {}), ...(cut ? { sizing: cut.sizing } : {}),
