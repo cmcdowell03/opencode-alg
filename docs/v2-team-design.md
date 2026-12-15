@@ -236,8 +236,9 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   `trialTasks` tasks on each side a note is decided only on a significant
   difference: fewer problems by a one-sided exact (hypergeometric) test at
   0.05 adopts it; more problems retires it; prompt tokens per unit (for
-  range slices; per task otherwise) lower by a Welch t of 2, with no more
-  problems, adopts it, and higher retires it. Slices under half the median
+  range slices; per task otherwise) lower by a rank (Mann-Whitney) test at
+  z 1.96, with no more problems, adopts it, and higher retires it (a rank
+  test needs four slices a side to call anything). Slices under half the median
   size (a probe, a remainder) are left out of the cost test, since they cost
   more per unit for their size. With no significant difference by
   `trialMax` tasks on each side (default 24) the note is retired as having
@@ -248,11 +249,25 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   note is not tried again.
 - The first rule (no more problems and at most 1.15 times the tokens, after
   6 tasks a side) adopted two Sol counter notes at `972c750` that cost
-  1.09 and 1.14 times as much with no problems on either side. Slices of one
-  run differ by 20 to 40 percent in prompt tokens per unit (12 to 63 percent
-  over the learning studies), so a ratio over 6 slices a side has a spread of
-  10 to 25 percent: that rule adopted notes it could not tell from noise,
-  and adopted costlier ones as readily as cheaper.
+  1.09 and 1.14 times as much with no problems on either side. Over the
+  learning studies, unchecked slices of one run differ by 17 to 44 percent
+  in prompt tokens per unit (63 in one run), so a ratio over 6 slices a side
+  has a spread of 10 to 25 percent: that rule adopted notes it could not
+  tell from noise, and costlier ones as readily as cheaper. The spread comes
+  in steps: a worker resends its context (about 11,000 tokens for 33
+  records) with every request, so a slice read in one batch costs about a
+  third of one read in four. In half of those runs most slices are within 1
+  to 5 percent of each other and a few cost far more; in the rest they fall
+  into two or more groups. `f4766c5` tested cost with Welch's t on the
+  means; resampling the measured slices with a known effect, at 24 slices a
+  side, a rank (Mann-Whitney) test called a 10 percent saving 33 percent of
+  the time on Sol and 53 on Terra, against 14 and 30 for Welch's t, a 20
+  percent saving 54 and 94 against 63 and 84, and a 20 percent increase 40
+  and 83 against 39 and 70, with at most 3 percent false calls for either
+  when there was no effect. The cost test ranks slices instead. Either way a
+  trial of 24 slices a side detects only large effects: workers already
+  make almost no mistakes, so a note can rarely show fewer problems, and a
+  10 percent saving is missed more often than not.
 - Adopted notes are written to `skill-drafts/<specialist>/SKILL.md` with
   their evidence. The plugin does not install the draft; the owner is told
   where it is so that the user can review it. Notes tell workers that their

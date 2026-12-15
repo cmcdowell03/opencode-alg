@@ -292,8 +292,8 @@ export function trialCost(a: TrialArm, b: TrialArm) {
 }
 /** One-sided significance a trial needs to call a difference in problems. */
 export const SIGNIFICANCE = 0.05
-/** Welch t a trial needs to call a difference in cost. */
-export const T_CRITICAL = 2
+/** Rank-test z a trial needs to call a difference in cost (two-sided 0.05). */
+export const Z_CRITICAL = 1.96
 
 /** P(X >= k) for X hypergeometric: k or more of `total` problems falling in an arm of `n` of `all` tasks. */
 export function hypergeometricTail(k: number, n: number, total: number, all: number) {
@@ -320,22 +320,35 @@ export function trialCosts(a: TrialArm, b: TrialArm): { per: "unit" | "task"; a:
   return { per: "task", a: (a.samples ?? []).map(([tokens]) => tokens), b: (b.samples ?? []).map(([tokens]) => tokens) }
 }
 
-/** Welch's t for the difference of two means; 0 with too few values, infinite when both spreads are zero. */
-export function welch(a: number[], b: number[]) {
+/**
+ * Mann-Whitney z for `a` tending higher than `b` (negative: lower), with tie and continuity corrections; 0 with
+ * fewer than two values a side. Ranks, not means: a slice costs mostly what its worker's number of requests makes it
+ * (each resends the context), so costs fall into a few groups and a test on means mostly measures the costliest.
+ */
+export function rankZ(a: number[], b: number[]) {
   if (a.length < 2 || b.length < 2) return 0
-  const stats = (xs: number[]) => {
-    const m = xs.reduce((s, x) => s + x, 0) / xs.length
-    return { m, v: xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1) / xs.length }
+  const all = [...a.map(v => ({ v, a: true })), ...b.map(v => ({ v, a: false }))].sort((x, y) => x.v - y.v)
+  const n = all.length
+  let rankA = 0, ties = 0
+  for (let i = 0; i < n;) {
+    let j = i
+    while (j + 1 < n && all[j + 1]!.v === all[i]!.v) j++
+    const rank = (i + j) / 2 + 1, t = j - i + 1
+    ties += t ** 3 - t
+    for (let k = i; k <= j; k++) if (all[k]!.a) rankA += rank
+    i = j + 1
   }
-  const x = stats(a), y = stats(b)
-  const se = Math.sqrt(x.v + y.v)
-  return se > 0 ? (x.m - y.m) / se : x.m === y.m ? 0 : x.m > y.m ? Infinity : -Infinity
+  const u = rankA - a.length * (a.length + 1) / 2, mean = a.length * b.length / 2
+  const sd = Math.sqrt(a.length * b.length / 12 * ((n + 1) - ties / (n * (n - 1))))
+  if (!(sd > 0)) return 0
+  const d = u - mean
+  return Math.abs(d) <= 0.5 ? 0 : (d - Math.sign(d) * 0.5) / sd
 }
 
 /**
- * Decide a note's trial. Slices of the same run differ by 20 to 40 percent in prompt tokens per unit, so a note is
- * adopted only for a significant benefit: fewer problems (one-sided exact test), or a lower cost (Welch t) with no
- * more problems. Significantly more problems or cost retires it, as does no measurable effect once both arms reach
+ * Decide a note's trial. Slices of the same run differ by 17 to 44 percent in prompt tokens per unit, in groups set by
+ * how many requests their workers made, so a note is adopted only for a significant benefit: fewer problems (one-sided exact test), or a
+ * lower cost (rank test) with no more problems. Significantly more problems or cost retires it, as does no measurable effect once both arms reach
  * `max` tasks. Returns undefined while the trial goes on.
  */
 export function decideTrial(t: LessonTrial, min: number, max: number): { result: "adopted" | "retired"; reason: string } | undefined {
@@ -346,18 +359,17 @@ export function decideTrial(t: LessonTrial, min: number, max: number): { result:
   if (t.with.tasks < min || t.without.tasks < min) return undefined
   const all = t.with.tasks + t.without.tasks, problems = t.with.problems + t.without.problems
   const costs = trialCosts(t.with, t.without)
-  const tStat = welch(costs.a, costs.b)
-  const mean = (xs: number[]) => xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length).toLocaleString("en-US") : "-"
-  const cost = "prompt tokens per " + costs.per + " " + mean(costs.a) + " with it against " + mean(costs.b) + " without (t " +
-    (Number.isFinite(tStat) ? tStat.toFixed(1) : tStat > 0 ? "inf" : "-inf") + ")"
+  const z = rankZ(costs.a, costs.b)
+  const median = (xs: number[]) => xs.length ? Math.round([...xs].sort((x, y) => x - y)[Math.floor((xs.length - 1) / 2)]!).toLocaleString("en-US") : "-"
+  const cost = "median prompt tokens per " + costs.per + " " + median(costs.a) + " with it against " + median(costs.b) + " without (z " + z.toFixed(1) + ")"
   if (hypergeometricTail(t.with.problems, t.with.tasks, problems, all) < SIGNIFICANCE) {
     return { result: "retired", reason: "more problems with the note: " + shown(t.with) + " against " + shown(t.without) }
   }
   if (hypergeometricTail(t.without.problems, t.without.tasks, problems, all) < SIGNIFICANCE) {
     return { result: "adopted", reason: "fewer problems with the note: " + shown(t.with) + " against " + shown(t.without) + "; " + cost }
   }
-  if (tStat >= T_CRITICAL) return { result: "retired", reason: "tasks with the note cost more: " + cost }
-  if (tStat <= -T_CRITICAL && rate(t.with) <= rate(t.without)) {
+  if (z >= Z_CRITICAL) return { result: "retired", reason: "tasks with the note cost more: " + cost }
+  if (z <= -Z_CRITICAL && rate(t.with) <= rate(t.without)) {
     return { result: "adopted", reason: "tasks with the note cost less, with no more problems (" + shown(t.with) + " against " + shown(t.without) + "): " + cost }
   }
   if (t.with.tasks >= max && t.without.tasks >= max) {

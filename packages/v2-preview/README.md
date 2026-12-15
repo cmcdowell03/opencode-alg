@@ -1021,7 +1021,7 @@ slices of that specialist's fan-outs get it, the rest do not. From
 for a significant benefit: fewer problems (a failed check, a miscounted
 slice, a report that needed repair or never became usable, an overflow) by
 a one-sided exact test at 0.05, or fewer prompt tokens per range unit
-(per task, for other tasks) by a Welch t of 2 with no more problems.
+(per task, for other tasks) by a rank test at z 1.96 with no more problems.
 Significantly more problems or cost retires it, and so does no measurable
 effect once both sides reach `trialMax` (default 24) tasks. An adopted
 note whose later tasks do clearly worse than the trial's tasks without it is

@@ -567,7 +567,8 @@ describe("verified notes", () => {
     expect(prompts.find(p => p.includes(NOTE))).toContain("your task above takes precedence")
     const lesson = store.lessons().find(l => l.text === NOTE)!
     expect(lesson.status).toBe("promoted")
-    expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 2, problems: 0, units: 2, unitless: 0 }, without: { tasks: 2, problems: 0, units: 2 } })
+    // A rank test cannot call two slices against two; four a side, all cheaper with the note, it can.
+    expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 4, problems: 0, units: 4, unitless: 0 }, without: { tasks: 4, problems: 0, units: 4 } })
     expect(lesson.trial!.reason).toContain("cost less")
     expect(store.playbook("analyst").entries).toMatchObject([{ lesson: lesson.id, by: "trial" }])
     expect(state.learned).toMatchObject([{ lesson: lesson.id, result: "adopted" }])
@@ -623,6 +624,10 @@ describe("verified notes", () => {
     expect(hypergeometricTail(4, 12, 4, 24)).toBeCloseTo(495 / 10626, 6)
     expect(decideTrial(trial(arm(12, 500), arm(12, 500, 4)), 6, 24)).toMatchObject({ result: "adopted" })
     expect(decideTrial(trial(arm(12, 500), arm(12, 500, 2)), 6, 24)).toBeUndefined()
+    // Most slices alike and a few far heavier: a shift in the typical slice still shows.
+    const bulk = (n: number, perUnit: number, heavy: number[]) => ({ tasks: n, problems: 0, tokens: 0, units: 33 * n, unitless: 0,
+      samples: Array.from({ length: n }, (_, i) => [Math.round(perUnit * (heavy.includes(i) ? 1.6 : 1 + (i % 3) * 0.01) * 33), 33] as [number, number]) })
+    expect(decideTrial(trial(bulk(8, 410, [2]), bulk(8, 375, [5])), 6, 24)).toMatchObject({ result: "retired" })
     // A probe or remainder slice is left out of the per-unit test.
     const probe = arm(6, 500)
     probe.samples.push([5_000, 5])
