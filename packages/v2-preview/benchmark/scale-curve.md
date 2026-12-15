@@ -315,8 +315,55 @@ in the CSV.
   record, but the stored result cannot confirm it. Later runs record the
   author of each compaction.
 
-**After these runs.** The next commit refuses a task option written beside
-`tasks`, points a fan-out that was not reduced at `reduce`, marks a slice
-whose worker was compacted and tells the orchestrator to cut smaller, and
-records in the harness who wrote each compaction and how many tasks outgrew
-a worker. Luna's runs above were made before those changes.
+**Luna again after the plan checks (`22227aa`).** The next commit refuses a
+task option written beside `tasks`, points a fan-out that was not reduced at
+`reduce`, marks a slice whose worker was compacted and tells the
+orchestrator to cut smaller, and records in the harness who wrote each
+compaction and how many tasks outgrew a worker. Only Luna's ALG arm was run
+again. Its Build rows are the ones from `97ec760`. Terra and Sol were not
+rerun: they did not take the paths those changes touch.
+
+| Model | Records | Build | ALG team |
+| --- | ---: | --- | --- |
+| Luna | 240 | declined, 676 s, 68 calls, 316k input + 120k cached | correct, 196 s, 9 calls, 6 worker sessions, 94.2k input + 91.0k cached |
+| Luna | 720 | declined, 16 s, 4 calls, 12.3k input + 7.4k cached | right tool, counts not exact, 241 s, 7 calls, 37 worker sessions, 510k input + 369k cached |
+| Luna | 1,440 | declined, 24 s, 5 calls, 16.9k input + 14.4k cached | right tool, counts not exact, 282 s, 14 calls, 25 worker sessions, 506k input + 316k cached |
+
+| Model | Records | Evidence | Build: peak context | Build: evidence it read | ALG: peak context | ALG: evidence it read | ALG: returned by the team |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Luna | 240 | 136,151 bytes | 41,417 (126%), 18 compactions | 2,070,440 chars | 7,166 (22%) | 4,756 chars | 6,248 chars |
+| Luna | 720 | 409,055 bytes | 11,243 (34%) | 24,495 chars | 6,703 (20%) | 5,260 chars | 6,418 chars |
+| Luna | 1,440 | 817,862 bytes | 15,910 (49%) | 37,043 chars | 23,823 (73%), 1 compaction (1 written by a model) | 25,314 chars | 102,359 chars |
+
+| Model | Records | Slices and checks | Tasks done / failed | Record reads (distinct) |
+| --- | ---: | --- | --- | --- |
+| Luna | 240 | 6 sessions in 2 runs, 0 reduced fan-outs | done 6, 1 too large for a worker | 743 (240) |
+| Luna | 720 | 37 sessions in 3 runs, 1 reduced fan-out | done 37 | 1,469 (720) |
+| Luna | 1,440 | 25 sessions in 2 runs, 1 reduced fan-out | done 25 | 1,443 (1,440) |
+
+- **All three runs gave a graded answer, against one of three before.** Only
+  the 240-record answer had the exact counts. At 720 records the answer was
+  259/2710 (the count is 264/2710) and at 1,440 it was 500/5158 (the count
+  is 508/5260). The grader accepts both on the rate.
+- **720 records.** The first fan-out was again not reduced. The next call
+  ran the same range with `reduce: "sum"` and one key per tool, and the
+  answer came from those totals with the root agent at 20% of its window.
+  The harness keeps the first 2,500 characters of a tool result, so the hint
+  that follows a fan-out that was not reduced is not itself in the evidence.
+  The undercount is the workers': with 40 records each, some missed records,
+  and no check was run.
+- **1,440 records.** Luna used `reduce`, but asked each worker for one total
+  over all tools and a per-tool breakdown in prose. Summed totals over all
+  tools cannot answer a per-tool question, so it read all 24 slices one by
+  one, was compacted by a summary a model wrote, and read them again:
+  102,359 characters returned and a peak of 73% of its window. Terra and Sol
+  had asked for one key per tool. The tool's description says to name the
+  data keys; it does not say that every number the answer needs must be one
+  of them. Its first call also named a checker as a task's specialist and
+  was refused, and it then ran without a check.
+- **240 records.** It ran four plain tasks of 60 records each, after two
+  calls were refused (an unknown specialist, then a checker named as a
+  task's specialist). One worker was compacted and its task was marked; the
+  answer was exact all the same.
+- These are single runs. They show what happened after the change, not how
+  much of it the change caused.

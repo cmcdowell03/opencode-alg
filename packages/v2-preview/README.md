@@ -1017,7 +1017,10 @@ answers were exact; Build was exact in two of those six cells and answered
 none at 1,440 records. Luna never used `reduce`: it was one reject short at
 240 records and declined at 720 and 1,440, as its Build arm did at every
 size. Where Build could still cope (Sol, 240 records) the team took 1.8
-times as long and 2.3 times the uncached input. Each cell is a single run.
+times as long and 2.3 times the uncached input. Run again after the plan
+checks, Luna's team gave a graded answer at all three sizes, exact only at
+240 records; at 1,440 it asked the workers for the wrong totals, read every
+slice back and reached 73% of its window. Each cell is a single run.
 
 ## Paired Build and ALG benchmark
 
