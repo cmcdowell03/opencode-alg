@@ -684,3 +684,105 @@ many slices to check, which moves a run's cost by up to half and differs
 between runs of the same case. Notes on trial are given to half of a
 fan-out, so a run with a trial is part treatment and part control. The
 three changes after `f4766c5` were run live once, together, at `3914511`.
+
+## Small-job cost: Terra and Sol (`64b1b55`)
+
+At 240 records the notes studies used 1.54 to 1.81 times Build's uncached
+input. Split by role, the team's extra input at `3914511` was not the
+reading: a worker's context grew by about 283 tokens per record it read, and
+Build's uncached input was 279 per record (Sol). The extra came from work
+Build does not do. Two checks, each reading its slice again, were a fifth of
+Sol's uncached input. A scout was sent after the owner had already listed
+the sources: the listing reports the total, and the policy said to scout
+first. And workers often read their slices over two or three turns,
+re-sending what they had read each time: at `972c750`, with no confirm
+turns, Sol's 34-record slices used 18,800 to 27,500 prompt tokens, where
+one turn of reading takes about 12,600. `64b1b55` changes three things:
+
+- A specialist with a trusted check record has one slice of a sized fan-out
+  checked, not two.
+- The dispatch policy tells the owner to list the sources and read one
+  itself, and to send a scout only when that does not show their number or
+  format.
+- Workers and checkers are told to make the calls they need together in one
+  turn when a tool returns only part of what they need per call.
+
+The study starts both memories empty and gives each model five similar
+240-record tasks (seeds 1 to 5), then was to run 720 records and the
+look-alike question. Linux (WSL Ubuntu), OpenCode 2.3.2, context 32,768,
+December 15, 2026 (UTC), one run per cell. Every row is in
+[scale-notes-live.csv](../evidence/scale-notes-live.csv).
+
+| # | Model | Records | Seed | Result | Root peak | Slices | Input + cached | Time |
+| ---: | --- | ---: | ---: | --- | ---: | --- | --- | ---: |
+| 1 | Sol | 240 | 1 | correct | 14.0% | 8 slices, 0 checked | 84.4k + 31.8k | 73 s |
+| 2 | Terra | 240 | 1 | correct | 11.5% | 8 slices, 8 checked | 172.0k + 74.7k | 92 s |
+| 3 | Sol | 240 | 2 | correct | 14.0% | 8 slices, 0 checked | 88.3k + 64.6k | 77 s |
+| 4 | Terra | 240 | 2 | correct | 11.9% | 8 slices, 0 checked | 88.8k + 36.4k | 59 s |
+| 5 | Sol | 240 | 3 | correct | 14.0% | 8 slices, 0 checked | 98.3k + 97.1k | 82 s |
+| 6 | Terra | 240 | 3 | correct | 11.3% | 8 slices, 0 checked | 86.5k + 32.4k | 49 s |
+| 7 | Sol | 240 | 4 | correct | 14.1% | 8 slices, 0 checked | 87.1k + 65.1k | 65 s |
+| 8 | Terra | 240 | 4 | correct | 11.5% | 8 slices, 0 checked | 91.2k + 46.5k | 53 s |
+| 9 | Sol | 240 | 5 | correct | 14.7% | 8 slices, 0 checked | 89.1k + 65.4k | 75 s |
+| 10 | Terra | 240 | 5 | correct | 11.5% | 8 slices, 0 checked | 88.1k + 40.5k | 51 s |
+| 11 | Sol | 720 | 2 | provider limit | 9.5% | 22 slices, 6 finished | 73.3k + 29.9k | 52 s |
+| 12 | Terra | 720 | 2 | provider limit | - | - | - | 5 s |
+| 13 | Sol | 720 | 3 | provider limit | - | - | - | 5 s |
+
+During run 11 the ChatGPT account reached its usage limit: 16 of 22 slices
+and their retries failed with "ChatGPT usage limit reached", and the next two
+runs failed on their first request. The study was stopped there, during run
+14; the four remaining 720-record runs, the look-alike question and the two
+Build runs at seeds 4 and 5 were not run. No run was repeated.
+
+- **Every answer exact, and no scout.** All ten 240-record runs gave the
+  exact counts. Every owner listed the sources and read one record itself,
+  and made one team call. Sol listed all three pages, which put its peak at
+  14.0% to 14.7% of its window; Terra listed one, at 11.3% to 11.9%. At 720
+  records (run 11) Sol listed one page, at 9.5%.
+- **Workers read a slice in one turn.** In run 1, before there were lessons
+  to confirm, Sol's 33-record slices used 12,000 to 12,600 prompt tokens
+  each: the first request and one more with the whole slice.
+- **Against Build (Sol, same cases).** Build's runs at seeds 1 to 3 come
+  from earlier studies on the same host and model (seed 1 at `41cebf6` and
+  `b85a13f`, seed 2 at `d7ca881`, seed 3 at `9401615`); Sol's Build has used
+  between 61.6k and 74.0k uncached input in all seven of its 240-record
+  runs. Seed 1: 84.4k against 66.8k, 1.26 times (1.23
+  against Build's second run, 68.7k). Seed 2: 88.3k against 67.7k, 1.30.
+  Seed 3: 98.3k against 74.0k, 1.33. Counting cache reads, 0.79, 0.90 and
+  0.99 times Build's prompt tokens. What is left over is mostly fixed: the
+  owner (about 4,600 tokens) and each worker's first request (about 1,650,
+  eight times).
+- **The same cases as `3914511`.** Seeds 4 and 5 ran there too, with a scout
+  and 3 to 8 checks a run. Prompt tokens counting cache reads fell by 33%
+  and 37% for Sol and 49% and 30% for Terra. Uncached input alone fell for
+  three of the four and rose 15% for Sol at seed 4 (75.9k to 87.1k), whose
+  run at `3914511` had 152.7k tokens read from the cache. How a run's input
+  splits between uncached and cached depends on the provider's cache, so
+  uncached input alone moves by that much between runs of the same work.
+- **Checks.** Terra's owner asked for every slice to be checked on its first
+  run, with no record yet (8 passed). After that no owner asked for a check,
+  so the one-slice rule for a trusted record was never reached: Terra's
+  record stopped at 8 passes in a row, 2 short of trust. The answers stayed
+  exact, as in the 628 unchecked slices of the earlier studies, but checks
+  are now the owner's choice, and it made none in nine of ten runs.
+- **Memory.** Terra's fifth task cost 49% less uncached input than its first
+  (172.0k to 88.1k), all of it the checks. Sol's first run already had no
+  scout, no checks and no probe beyond one slice, and its fifth cost 6% more
+  (84.4k to 89.1k); counting cache reads, 33% more, from the confirm turns
+  that began once there were lessons to confirm (about 15,000 cached tokens
+  each). Memory saved the probe and the checks, not the reading, and with
+  those gone at 240 records there was little left for it to save. No run
+  re-planned. Sol tried one note, "Keep a per-lot tally and cross-check
+  that the number of lots grouped by tool matches the assigned range", which
+  was undecided after 12 slices with it and 13 without, none with a
+  problem, when the limit was reached. Terra's workers proposed no lessons.
+- **A provider failure is not a note's problem.** The 16 slices that failed
+  in run 11 counted as problems on both sides of Sol's trial (8 with the
+  note, 8 without). The commit after `64b1b55` leaves out tasks whose worker
+  sessions failed before any report; under the regression rule an outage
+  like this one could otherwise have retired an adopted note.
+
+**What these runs do not control.** One run per cell, and no Build run on
+the same day. The four 720-record runs that would test the cost at that
+size, and the look-alike question, did not run.

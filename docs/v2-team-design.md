@@ -244,7 +244,10 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   either way). Each finished task counts once, for the side it was on. A
   task had a problem if a check failed, its units_read was wrong, its report
   needed repair or never became usable, its worker overflowed, or it ended
-  without a result; slices the plugin cut again are left out. With
+  without a result; slices the plugin cut again are left out, and so are
+  tasks whose worker sessions failed before any report (at `64b1b55` a
+  provider's usage limit failed 16 slices of one run, which counted as
+  problems on both sides of a trial). With
   `trialTasks` tasks on each side a note is decided only on a significant
   difference: fewer problems by a one-sided exact (hypergeometric) test at
   0.05 adopts it; more problems retires it; prompt tokens per unit (for
@@ -268,7 +271,11 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   tell from noise, and costlier ones as readily as cheaper. The spread comes
   in steps: a worker resends its context (about 11,000 tokens for 33
   records) with every request, so a slice read in one batch costs about a
-  third of one read in four. In half of those runs most slices are within 1
+  third of one read in four. From `64b1b55` workers and checkers are told
+  to make the calls they need together in one turn when a tool returns only
+  part of what they need per call; Sol's workers then read their slices in
+  one turn, for 12,000 to 12,600 prompt tokens per 33-record slice against
+  18,800 to 19,300 per 34 records at `972c750`. In half of those runs most slices are within 1
   to 5 percent of each other and a few cost far more; in the rest they fall
   into two or more groups. `f4766c5` tested cost with Welch's t on the
   means; resampling the measured slices with a known effect, at 24 slices a
@@ -285,13 +292,17 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   where it is so that the user can review it. Notes tell workers that their
   task takes precedence, and a check sample of two or more covers both sides
   of a trial, so that a note that misleads on a look-alike task can fail a
-  check.
+  check. A trusted specialist's fan-out checks one slice, so a run checks
+  one side, and which side varies with the run.
 
 ### 7. Dispatch policy for the orchestrator
 
 The tool description and the roster carry the policy:
 
-1. Size first with one cheap scout.
+1. Size first: list the sources and read one yourself; send one cheap scout
+   only when that does not show how many there are or their format. Until
+   `64b1b55` the policy said to scout first, and owners did so after they
+   had already listed the sources, which cost a worker session and a turn.
 2. Answer directly when the evidence fits in your context.
 3. Use one specialist plus a checker for moderate work.
 4. Fan out when the evidence is larger than half your context: one task with
@@ -364,9 +375,11 @@ passed, failed or were inconclusive. In the first live learning runs the
 counter passed all 31 of its checks (29 on Sol, 2 on Terra), while checks
 were about a third of the team's input. Once a specialist's last 10 checks
 on a model have passed in a row, and at most 5% of all its checks on that
-model failed, a sized fan-out of it checks at most 2 slices; a failed check
-removes that limit, and every slice the owner asks to check is checked
-again until 10 more pass in a row. The first version required that no
+model failed, a sized fan-out of it checks at most one slice (two until
+`64b1b55`: a check reads its slice again, and at 240 records two were a
+fifth of a run's uncached input); a failed check removes that limit, and
+every slice the owner asks to check is checked again until 10 more pass in
+a row. The first version required that no
 check had ever failed. At `972c750` Terra's counter passed 65 of 66 checks,
 and that one failure kept every slice checked for the rest of the study:
 Terra's owner asked for all of them, and at 720 records a run with every

@@ -674,6 +674,24 @@ describe("verified notes", () => {
     await store.harvest({ run: "r9", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: NOTE }], merge: { taskText: "x" } })
     expect(await store.trialFor("analyst", 2)).toBeUndefined()
   })
+
+  test("slices whose worker sessions failed before reporting do not count toward a trial", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    await seed(store)
+    // A provider limit fails every session, with and without the note: the trial learns nothing and the note stays on trial.
+    const limit: WorkerReply = { state: "failed", reason: "worker session failed: usage limit reached", tokens }
+    const outage = harness(new FakePort(() => limit), store, verified)
+    const failed = await run(outage.runner, outage.plan(fan(), undefined, "team-" + "5".repeat(16)))
+    expect(failed.tasks.every(t => t.status === "failed")).toBeTrue()
+    const trial = () => store.lessons().find(l => l.text === NOTE)!
+    expect(trial()).toMatchObject({ status: "trial", trial: { with: { tasks: 0, problems: 0 }, without: { tasks: 0, problems: 0 } } })
+    // A report the plugin cannot use is still a problem of the work.
+    const port = new FakePort((_session, prompt) => prompt.text.includes(NOTE) ? "no report" : counted(prompt.text))
+    const usable = harness(port, store, verified)
+    await run(usable.runner, usable.plan(fan(), undefined, "team-" + "6".repeat(16)))
+    expect(trial()).toMatchObject({ status: "retired", trial: { result: "retired" } })
+    expect(trial().trial!.with.problems).toBeGreaterThan(0)
+  })
 })
 
 describe("worker context", () => {

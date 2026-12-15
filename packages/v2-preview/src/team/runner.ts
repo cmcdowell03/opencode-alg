@@ -682,6 +682,10 @@ export class TeamRunner {
   private async scoreNotes(run: RunState, task: TaskState) {
     if (!task.notes || task.notes.scored || task.superseded || !["done", "failed", "invalid"].includes(task.status)) return
     task.notes.scored = true
+    // A task whose worker sessions failed before any report says nothing about its notes. At 64b1b55 a provider's usage
+    // limit failed 16 slices of one run, which counted as problems on both sides of a trial; under the regression rule
+    // an outage like that could also retire an adopted note.
+    if (sessionsOnly(task)) return
     const problem = task.status !== "done" || task.repaired || (task.mismatched ?? 0) > 0 || (task.overflowed ?? 0) > 0 ||
       task.history.some(h => h.verdict === "fail" || h.invalid)
     const changed = await this.deps.store.trialOutcome({ specialist: task.specialist, notes: task.notes, problem,
@@ -703,6 +707,10 @@ export class TeamRunner {
     if (ready.length) await store.promote(ready, "auto")
   }
 }
+
+/** Failed with no report, no unusable report, no failed check, no overflow and no miscount: only its sessions failed. */
+export const sessionsOnly = (task: TaskState) => task.status === "failed" && !task.report && !task.repaired && !task.overflowed &&
+  !task.mismatched && !task.history.some(h => h.invalid || h.verdict === "fail")
 
 /**
  * Which arm of a note's trial a task falls in. Slices of a fan-out alternate, starting from a side the run's ID picks,

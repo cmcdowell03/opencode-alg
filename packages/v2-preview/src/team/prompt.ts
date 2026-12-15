@@ -18,8 +18,8 @@ const DEPENDENCY_LEVELS = [
 ]
 
 /**
- * Every turn sends the whole session again. Sol's workers read a 33-record slice in two or three turns, at about twice
- * the prompt tokens of Terra's, which read theirs in one (3914511).
+ * Every turn sends the whole session again. At 972c750 Sol's workers read a 34-record slice in two or three turns, for
+ * 18,800 to 27,500 prompt tokens; told this, at 64b1b55 they read 33 records in one, for 12,000 to 12,600.
  */
 export const GATHER = "Read what you need in as few turns as you can: when a tool returns only part of it per call, make all the calls " +
   "you need together in one turn. Every turn sends everything you have read so far again."
