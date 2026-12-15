@@ -7,7 +7,8 @@ import { DISPATCH_POLICY, modelKey, specialistModel, TEAM_TOOL_NAME, teamConfigS
 import { renderDigest, renderTask } from "./digest.ts"
 import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type PromptSizes, type SizingPlan, type WorkerPort,
   type WorkerReply } from "./runner.ts"
-import { noTokens, sliceSize, TeamStore, type FactEntry, type RunState, type TokenUse } from "./store.ts"
+import { noTokens, sliceSize, TeamStore, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
+  type TokenUse } from "./store.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -50,7 +51,7 @@ export function ownerBriefing(contextTokens?: number) {
 }
 
 /** Told to the owner when the plugin sizes range fan-outs: what it does, and what it has measured. */
-export function sizingBriefing(facts: readonly FactEntry[], target: number) {
+export function sizingBriefing(facts: readonly FactEntry[], target: number, records: readonly CheckRecord[] = []) {
   const share = Math.round(target * 100) + "%"
   const known = facts.filter(f => f.per_unit > 0).slice(0, 4).map(f => {
     const size = sliceSize(f, f.context, target)
@@ -59,10 +60,17 @@ export function sizingBriefing(facts: readonly FactEntry[], target: number) {
       (size ? ", so slices of " + size + " units fill about " + share + " of its context" : "") +
       " (" + f.runs.length + (f.runs.length === 1 ? " run" : " runs") + ")"
   })
+  const checked = records.slice(0, 4).map(r => {
+    const total = r.pass + r.fail + r.inconclusive
+    return r.specialist + " on " + r.model + " passed " + r.pass + " of " + total +
+      (r.pass >= TRUSTED_PASSES && r.fail === 0 ? ", so the plugin checks at most " + TRUSTED_SAMPLE + " slices of its sized fan-outs"
+        : r.fail ? "; every slice you ask to check is checked" : "")
+  })
   return "ALG team sizing: the plugin cuts range fan-outs itself from measured worker context use, so give the whole range in one task. " +
     "The size you give is used only for a first probe slice when nothing has been measured; the result says how the range was cut. " +
     "Each slice's worker also reports units_read, which the plugin checks against its slice before its numbers count." +
-    (known.length ? " Measured on earlier runs (recorded data): " + known.join("; ") + "." : "")
+    (known.length ? " Measured on earlier runs (recorded data): " + known.join("; ") + "." : "") +
+    (checked.length ? " Independent checks on earlier runs (recorded data): " + checked.join("; ") + "." : "")
 }
 
 /** Raised during a turn that has outgrown the owner's context without using the team. */
@@ -398,7 +406,9 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       const limit = model ? await contextLimit(model) : undefined
       if (model && limit) limits.set(modelKey(model), limit)
     }
-    return { target: config.sizing.target, context: key => limits.get(key), fact: (specialist, model) => store.fact("slice_cost", specialist, model) }
+    const records = store.checkRecords()
+    return { target: config.sizing.target, context: key => limits.get(key), fact: (specialist, model) => store.fact("slice_cost", specialist, model),
+      record: (specialist, model) => records.find(r => r.specialist === specialist && r.model === model) }
   }
 
   function runner(owner: Session) {
@@ -624,7 +634,8 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         request.system.push(part)
       }
       add(ownerBriefing(limit))
-      if (config.sizing.mode === "measured") add(sizingBriefing(store.facts(), config.sizing.target))
+      if (config.sizing.mode === "measured") add(sizingBriefing(store.facts(), config.sizing.target,
+        store.checkRecords().filter(r => roster.get(r.specialist)?.kind === "worker")))
       const turn = turnOf(request.sessionID)
       if (turn.dispatched) return
       const share = limit ? estimateTokens(request.messages) / limit : 0

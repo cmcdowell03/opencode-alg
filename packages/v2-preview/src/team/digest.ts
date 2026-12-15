@@ -79,6 +79,9 @@ export function fanResults(run: RunState) {
       // Keys only some slices reported: the workers may have named the same thing differently.
       ...(uneven.length ? { keys_missing_from_some_slices: uneven.slice(0, UNEVEN_SHOWN).map(key => clip(key, 48)) } : {}),
       ...(Object.keys(checks).length ? { checks } : {}),
+      // Fewer slices were checked than asked: the specialist's earlier checked reports on this model all passed.
+      ...(fan.check?.trusted ? { check_sample: { used: fan.check.sample, asked: fan.check.trusted.asked ?? "all",
+        passed_before: fan.check.trusted.passed } } : {}),
       ...(slices.some(task => task.overflowed) ? { out_of_context: slices.filter(task => task.overflowed).length } : {}),
       ...(stopped.length ? { not_done: stopped.slice(0, NOT_DONE_SHOWN).map(task => ({ id: task.id, item: clip(task.item ?? "", 40),
         status: task.status, ...(task.error ? { error: clip(task.error, 80) } : {}) })) } : {}),

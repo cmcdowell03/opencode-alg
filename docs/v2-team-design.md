@@ -251,6 +251,15 @@ totals. This came from a live run: one Sol worker reported 33 records for a
 32-record slice, its other counts were right, and the orchestrator, unable to
 tell, counted all 720 records again at about 2.5 times the cost.
 
+Checker verdicts are the second record the plugin keeps itself: the
+scoreboard counts, per specialist and model, how often its checked reports
+passed, failed or were inconclusive. In the first live learning runs the
+counter passed all 31 of its checks (29 on Sol, 2 on Terra), while checks
+were about a third of the team's input. Once a specialist has passed at least
+10 checks on a model and failed none, a sized fan-out of it checks at most
+2 slices; the first failed check removes that limit, and every slice the
+owner asks to check is checked again.
+
 The owner is told that the plugin sizes ranges, and the measured facts in one
 line each, so it can also judge whether evidence fits its own context. The
 result's fan-out row says how the range was cut. Facts never enter a

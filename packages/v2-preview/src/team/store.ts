@@ -80,7 +80,9 @@ export type FanState = {
   reduce?: "sum"
   sizing?: FanSizing
   /** The check asked for the fan-out, applied to slices the plugin adds later. */
-  check?: { specialist: string; max_attempts: number; sample?: number }
+  check?: { specialist: string; max_attempts: number; sample?: number
+    /** The sample was lowered because the specialist's earlier checked reports all passed. */
+    trusted?: { asked?: number; passed: number } }
 }
 
 export type RunState = {
@@ -157,6 +159,12 @@ export function sliceSize(fact: Pick<FactEntry, "base" | "fixed" | "per_unit" | 
   if (overflowed.length) size = Math.min(size, Math.floor(Math.min(...overflowed) / 2))
   return size >= 1 ? size : undefined
 }
+
+/** A specialist whose checked reports on a model have passed this many times, and never failed, has a trusted record. */
+export const TRUSTED_PASSES = 10
+/** Slices checked in a sized fan-out of a specialist with a trusted record. */
+export const TRUSTED_SAMPLE = 2
+export type CheckRecord = { specialist: string; model: string; pass: number; fail: number; inconclusive: number }
 
 /** Observations from another run agree when the fact predicted these slices within this factor. */
 export const AGREEMENT = 1.5
@@ -434,6 +442,20 @@ export class TeamStore {
       rows[id] = row
       this.write("scoreboard.json", rows)
     })
+  }
+
+  /** Independent check verdicts on each specialist's reports, per model, over every playbook revision. */
+  checkRecords(): CheckRecord[] {
+    const records = new Map<string, CheckRecord>()
+    for (const row of this.scoreboard()) {
+      const key = row.specialist + "|" + row.model
+      const record = records.get(key) ?? { specialist: row.specialist, model: row.model, pass: 0, fail: 0, inconclusive: 0 }
+      record.pass += row.check_pass
+      record.fail += row.check_fail
+      record.inconclusive += row.check_inconclusive
+      records.set(key, record)
+    }
+    return [...records.values()].filter(record => record.pass + record.fail + record.inconclusive > 0)
   }
 
   // Verified facts ------------------------------------------------------------

@@ -64,7 +64,8 @@ class Port implements WorkerPort {
 const linear = (base: number, perUnit: number): Cost => units => ({ first: base, peak: base + perUnit * units })
 
 function sizing(teamStore: TeamStore, target = 0.33): SizingPlan {
-  return { target, context: () => CONTEXT, fact: (specialist, model) => teamStore.fact("slice_cost", specialist, model) }
+  return { target, context: () => CONTEXT, fact: (specialist, model) => teamStore.fact("slice_cost", specialist, model),
+    record: (specialist, model) => teamStore.checkRecords().find(r => r.specialist === specialist && r.model === model) }
 }
 
 async function execute(teamStore: TeamStore, port: Port, tasks: object[], runId: string, mode: "off" | "measured" = "measured",
@@ -226,6 +227,31 @@ test("a slice that keeps misreporting its units does not count", async () => {
   expect(digest.fan_out[0].done).toBe(6)
   expect(digest.fan_out[0].units_checked).toBe(197)
   expect(digest.next).toStartWith("1 slice did not finish")
+})
+
+test("a specialist whose checked reports all passed is checked on fewer slices, until one fails", async () => {
+  const teamStore = await store()
+  const checked = (run: RunState) => run.tasks.filter(t => t.fan === "count" && t.check).length
+  const asked = (sample?: number) => [count(0, 239, 5, { check: { specialist: "verifier", ...(sample ? { sample } : {}) } })]
+  await teamStore.score({ specialist: "counter", playbook: "none", model: "openai/terra" }, { check_pass: 9 })
+  // Nine passes are not yet a record: every slice asked for is checked, and each pass adds to the record.
+  const first = await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "b".repeat(16))
+  expect(checked(first.run)).toBe(5)
+  expect(first.run.fans!.count!.check!.trusted).toBeUndefined()
+  expect(teamStore.checkRecords().find(r => r.specialist === "counter")).toMatchObject({ pass: 14, fail: 0 })
+  const second = await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "c".repeat(16))
+  expect(checked(second.run)).toBe(2)
+  expect(second.run.fans!.count!.check).toMatchObject({ sample: 2, trusted: { asked: 5, passed: 14 } })
+  expect(JSON.parse(renderDigest(second.run)).fan_out[0].check_sample).toEqual({ used: 2, asked: 5, passed_before: 14 })
+  // Asking for every slice is lowered the same way.
+  const all = await execute(teamStore, new Port(linear(3000, 180)), asked(), "team-" + "d".repeat(16))
+  expect(checked(all.run)).toBe(2)
+  expect(JSON.parse(renderDigest(all.run)).fan_out[0].check_sample.asked).toBe("all")
+  // One failed check ends the trust: the sample asked for is used again.
+  await teamStore.score({ specialist: "counter", playbook: "none", model: "openai/terra" }, { check_fail: 1 })
+  const after = await execute(teamStore, new Port(linear(3000, 180)), asked(5), "team-" + "e".repeat(16))
+  expect(checked(after.run)).toBe(5)
+  expect(after.run.fans!.count!.check!.trusted).toBeUndefined()
 })
 
 test("plan errors still guard slice ids, and sizing off changes nothing", async () => {

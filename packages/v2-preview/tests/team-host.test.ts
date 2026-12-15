@@ -267,6 +267,11 @@ test("the owner is told the plugin sizes range fan-outs, and what it has measure
   const text = sizingBriefing([{ ...fact, runs: [...fact.runs], observations: [] }], 0.33)
   expect(text).toContain("counter on openai/sol: its first request takes about 3,000 tokens and each unit of its range about 180 more")
   expect(text).toContain("slices of 43 units fill about 33% of its context (2 runs)")
+  const records = [{ specialist: "counter", model: "openai/sol", pass: 29, fail: 0, inconclusive: 0 },
+    { specialist: "counter", model: "openai/terra", pass: 11, fail: 1, inconclusive: 0 }]
+  const checks = sizingBriefing([], 0.33, records)
+  expect(checks).toContain("counter on openai/sol passed 29 of 29, so the plugin checks at most 2 slices of its sized fan-outs")
+  expect(checks).toContain("counter on openai/terra passed 11 of 12; every slice you ask to check is checked")
 })
 
 test("a turn in which the worker was compacted is marked as out of context", () => {

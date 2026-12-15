@@ -2,7 +2,7 @@ import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
-import { addTokens, noTokens, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, type FactEntry, type FanSizing, type RunState, type StageKind,
+import { addTokens, noTokens, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 /** Prompt tokens of a worker's first and fullest request, as the host counted them. */
@@ -64,6 +64,8 @@ export type SizingPlan = {
   /** Context limit in tokens of a model key, when the host reports one. */
   context(model: string): number | undefined
   fact(specialist: string, model: string): FactEntry | undefined
+  /** Independent check verdicts the specialist's reports received on this model. */
+  record?(specialist: string, model: string): CheckRecord | undefined
 }
 
 /** Which slices of a fan-out get the check: spread evenly, starting at a point fixed by the run. */
@@ -195,10 +197,15 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
     }
     if (!items) { states.push({ ...base, ...check, id: task.id }); continue }
     const cut = cuts.get(task.id)
+    // A sized fan-out of a specialist whose checked reports on this model have all passed checks only a few slices.
+    const record = cut && task.check ? sizing?.record?.(task.specialist, base.model) : undefined
+    const trusted = record && record.pass >= TRUSTED_PASSES && record.fail === 0 && (task.check!.sample ?? Infinity) > TRUSTED_SAMPLE
+      ? { asked: task.check!.sample, passed: record.pass } : undefined
+    const sample = trusted ? TRUSTED_SAMPLE : task.check?.sample
     fans[task.id] = { ...(task.reduce ? { reduce: task.reduce } : {}), ...(cut ? { sizing: cut.sizing } : {}),
       ...(cut && task.check ? { check: { specialist: task.check.specialist, max_attempts: task.check.max_attempts ?? 2,
-        ...(task.check.sample !== undefined ? { sample: task.check.sample } : {}) } } : {}) }
-    const checked = sampled(items.length, task.check?.sample, runId + "\0" + task.id)
+        ...(sample !== undefined ? { sample } : {}), ...(trusted ? { trusted } : {}) } } : {}) }
+    const checked = sampled(items.length, sample, runId + "\0" + task.id)
     items.forEach((item, i) => states.push({ ...base, ...(!checked || checked.has(i) ? check : {}),
       id: task.id + "-" + (i + 1), item, fan: task.id, tokens: noTokens(), history: [], ...(task.range ? { units: unitsOf(item) } : {}) }))
   }
