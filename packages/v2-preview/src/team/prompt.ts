@@ -17,6 +17,13 @@ const DEPENDENCY_LEVELS = [
   { findings: 0, summary: 0, answer: 120, item: 40 },
 ]
 
+/**
+ * Every turn sends the whole session again. Sol's workers read a 33-record slice in two or three turns, at about twice
+ * the prompt tokens of Terra's, which read theirs in one (3914511).
+ */
+export const GATHER = "Read what you need in as few turns as you can: when a tool returns only part of it per call, make all the calls " +
+  "you need together in one turn. Every turn sends everything you have read so far again."
+
 /** Untrusted data is serialized as JSON so it cannot pose as instructions. */
 const data = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
 
@@ -102,6 +109,7 @@ export function workerPrompt(input: {
       "Field notes from earlier runs of this specialist (advisory; verify before relying on them; your task above takes precedence):", input.playbook] : []),
     "",
     "Work with your own tools. Cite evidence as file paths with line numbers, tool calls with arguments, or URLs.",
+    GATHER,
     "Stay within your task; another worker handles the rest.",
     reportInstructions("worker", { data: !!input.data }),
   ].join("\n")
@@ -129,6 +137,7 @@ export function checkerPrompt(input: { specialist: Specialist; task: TaskState; 
     "You are the \"" + specialist.id + "\" checker on an ALG team. " + specialist.instructions,
     "Independently check a worker's report against its task. Re-inspect the cited evidence with your own tools;",
     "do not trust the report's claims. Pass only when the cited evidence supports the answer and findings.",
+    GATHER,
     "",
     "Task " + task.id + ":",
     task.task,

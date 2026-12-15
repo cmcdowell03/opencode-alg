@@ -3,8 +3,9 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { canonicalDirectory } from "../src/host.ts"
-import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
+import { DISPATCH_POLICY, teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
 import { agreement, renderDigest } from "../src/team/digest.ts"
+import { GATHER } from "../src/team/prompt.ts"
 import { lastJsonObject, parseData, parseReport, reportInstructions, sumData } from "../src/team/report.ts"
 import { PlanError, planRun, reopen, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
 import { lessonWords, TeamStore, type RunState } from "../src/team/store.ts"
@@ -173,6 +174,10 @@ describe("execution", () => {
     expect(reconcilePrompt).toContain("Team goal: Find the worst lot")
     const analyst = [...port.sessions.values()].find(s => s.agent === "alg-analyst")!
     expect(analyst.prompts[0]!.skills).toEqual(["factory-metrics"])
+    // Workers and checkers are told to gather in as few turns as they can; the owner is told to size the sources itself first.
+    expect(reconcilePrompt).toContain(GATHER)
+    expect([...port.sessions.values()].find(s => s.title.endsWith("· reconcile") && s.agent !== "alg-analyst")!.prompts[0]!.text).toContain(GATHER)
+    expect(DISPATCH_POLICY[0]).toStartWith("Size first: list the sources and read one yourself.")
     expect([...port.sessions.values()].find(s => s.agent === "alg-scout")!.model).toEqual({ providerID: "openai", id: "luna" })
     expect(state.tasks.at(-1)!.checkerReport?.verdict?.result).toBe("pass")
     const lessons = store.lessons()

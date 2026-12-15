@@ -76,7 +76,8 @@ export function sizingBriefing(facts: readonly FactEntry[], target: number, reco
   const checked = records.slice(0, 4).map(r => {
     const total = r.pass + r.fail + r.inconclusive
     return r.specialist + " on " + r.model + " passed " + r.pass + " of " + total +
-      (trustedRecord(r) ? (r.fail ? ", the last " + r.streak + " in a row" : "") + ", so the plugin checks at most " + TRUSTED_SAMPLE + " slices of its sized fan-outs"
+      (trustedRecord(r) ? (r.fail ? ", the last " + r.streak + " in a row" : "") + ", so the plugin checks at most " +
+        (TRUSTED_SAMPLE === 1 ? "one slice" : TRUSTED_SAMPLE + " slices") + " of its sized fan-outs"
         : r.fail ? "; every slice you ask to check is checked" + (fewFailures(r) ? " until it passes " + TRUSTED_PASSES + " in a row" : "") : "")
   })
   return "ALG team sizing: the plugin cuts range fan-outs itself from measured worker context use, so give the whole range in one task. " +

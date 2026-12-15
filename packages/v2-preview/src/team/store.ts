@@ -174,8 +174,12 @@ export function sliceSize(fact: Pick<FactEntry, "base" | "fixed" | "per_unit" | 
 export const TRUSTED_PASSES = 10
 /** ...if at most this share of all its checks failed. Checkers also fail correct reports (a key they were told to refuse). */
 export const TRUSTED_FAIL_SHARE = 0.05
-/** Slices checked in a sized fan-out of a specialist with a trusted record. */
-export const TRUSTED_SAMPLE = 2
+/**
+ * Slices checked in a sized fan-out of a specialist with a trusted record. A check reads its slice again: at 240 records
+ * two checks were a fifth of a team run's uncached input (3914511, Sol). One keeps the record current, and a failure ends
+ * the trust for later runs.
+ */
+export const TRUSTED_SAMPLE = 1
 /** Check verdicts on a specialist's reports on one model; `streak` counts the passes since its last failed check. */
 export type CheckRecord = { specialist: string; model: string; pass: number; fail: number; inconclusive: number; streak: number }
 export const fewFailures = (r: CheckRecord) => r.fail <= TRUSTED_FAIL_SHARE * (r.pass + r.fail)

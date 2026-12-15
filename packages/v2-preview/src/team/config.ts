@@ -80,7 +80,8 @@ export function modelKey(model: ModelRef | undefined): string {
 }
 
 export const DISPATCH_POLICY = [
-  "Size first: dispatch one fast scout to inventory the sources before committing a team.",
+  // A scout sent after the owner had already listed the sources cost a worker session and a turn for what the listing showed.
+  "Size first: list the sources and read one yourself. Dispatch one fast scout to inventory them only when the listing does not say how many there are or one source does not show their format.",
   "Answer directly when the evidence fits comfortably in your own context.",
   "For moderate work use one specialist with a check by an independent checker.",
   "Fan out when the evidence is larger than half your context: one task with range or items, one slice per worker, and reduce \"sum\" when workers report numbers. Answer from the result; do not read the same evidence yourself.",

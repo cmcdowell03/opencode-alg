@@ -272,11 +272,11 @@ test("the owner is told the plugin sizes range fan-outs, and what it has measure
     { specialist: "counter", model: "openai/luna", pass: 65, fail: 1, inconclusive: 0, streak: 4 },
     { specialist: "verifier", model: "openai/luna", pass: 75, fail: 1, inconclusive: 0, streak: 14 }]
   const checks = sizingBriefing([], 0.33, records)
-  expect(checks).toContain("counter on openai/sol passed 29 of 29, so the plugin checks at most 2 slices of its sized fan-outs")
+  expect(checks).toContain("counter on openai/sol passed 29 of 29, so the plugin checks at most one slice of its sized fan-outs")
   // One failure in 12 is too many; one in 66 is not, once 10 checks in a row have passed since.
   expect(checks).toContain("counter on openai/terra passed 11 of 12; every slice you ask to check is checked;")
   expect(checks).toContain("counter on openai/luna passed 65 of 66; every slice you ask to check is checked until it passes 10 in a row")
-  expect(checks).toContain("verifier on openai/luna passed 75 of 76, the last 14 in a row, so the plugin checks at most 2 slices")
+  expect(checks).toContain("verifier on openai/luna passed 75 of 76, the last 14 in a row, so the plugin checks at most one slice")
   expect(notesBriefing([])).toBeUndefined()
   expect(notesBriefing([{ specialist: "counter", path: "/p/SKILL.md", notes: 2 }])).toContain(
     "counter has 2 adopted notes, collected in a draft skill at /p/SKILL.md. The drafts are not installed")
