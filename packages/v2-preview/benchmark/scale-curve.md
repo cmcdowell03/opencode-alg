@@ -367,3 +367,119 @@ rerun: they did not take the paths those changes touch.
   answer was exact all the same.
 - These are single runs. They show what happened after the change, not how
   much of it the change caused.
+
+## Learning across runs: Terra and Sol
+
+The runs above start every team from nothing. A team that learns should
+cost less, and re-plan less, the next time it meets the same kind of task.
+`d7ca881` gave the plugin something to learn that it verifies itself: how
+full each slice's worker got, from the host's own token counts. That is kept
+per specialist and model as a fact (fixed cost, cost per record), and with
+`"sizing": { "mode": "measured" }` the plugin cuts a range from it. With no
+fact it runs one probe slice first and cuts the rest from what the probe
+measured. `9401615` added a coverage check: each slice reports `units_read`
+and the plugin compares it with the slice it assigned.
+
+Arms: `build`; `alg-fresh`, the sized team with empty memory every run; and
+`alg-learn`, the same team with its memory (facts, lessons, track record)
+carried from run to run, one memory per model. Lessons were collected but
+kept out of workers' prompts, so that what changed between runs was only
+what the plugin measured. Linux (WSL Ubuntu), OpenCode 2.3.2, context 32,768,
+December 15, 2026 (UTC), one run per cell, seeds 2 and 3 (new cases; the
+records differ by seed and the answer is T4 in all of them). Every row is in
+[scale-learning-live.csv](../evidence/scale-learning-live.csv). Input is
+uncached input across the root agent and every worker, with cache reads
+beside it.
+
+**Results at `9401615`**, in the order they ran. Each model's `alg-learn`
+runs share one memory, so a row's memory holds everything above it for that
+model.
+
+| # | Model | Records | Seed | Arm | Result | Root peak | Slices (cut) | Input + cached | Time |
+| ---: | --- | ---: | ---: | --- | --- | ---: | --- | --- | ---: |
+| 1 | Sol | 240 | 2 | alg-learn | correct | 12% | 8 (probe 10, then 33) | 85.6k + 70.9k | 115 s |
+| 2 | Terra | 240 | 2 | alg-learn | correct | 12% | 8 (probe 20, then 35) | 125k + 105k | 120 s |
+| 3 | Sol | 720 | 2 | alg-learn | correct | 10% | 22 (fact: 33) | 242k + 175k | 205 s |
+| 4 | Terra | 720 | 2 | alg-learn | correct | 13% | 24 (fact: 31) | 261k + 240k | 139 s |
+| 5 | Sol | 1,440 | 2 | alg-learn | correct | 10% | 44 (fact: 33) | 483k + 424k | 291 s |
+| 6 | Terra | 1,440 | 2 | alg-learn | correct | 14% | 47 (fact: 31) | 491k + 117k | 217 s |
+| 7 | Sol | 1,440 | 2 | alg-fresh | correct | 10% | 46 (probe 24, then 32) | 525k + 940k | 460 s |
+| 8 | Terra | 1,440 | 2 | alg-fresh | correct | 13% | 44 (probe 40, then 33) | 521k + 187k | 210 s |
+| 9 | Sol | 720 | 3 | alg-learn | failed: provider timeouts | 11% | 22 (fact: 33), 5 failed | 324k + 810k | 1,794 s |
+| 10 | Terra | 720 | 3 | alg-learn | correct | 14% | 22 (fact: 33) | 254k + 245k | 126 s |
+| 11 | Sol | 720 | 3 | alg-fresh | correct | 10% | 23 (probe 20, then 32) | 242k + 137k | 208 s |
+| 12 | Terra | 720 | 3 | alg-fresh | correct | 12% | 23 (probe 20, then 32) | 266k + 293k | 139 s |
+| 13 | Sol | 1,440 | 3 | alg-learn | correct | 12% | 44 (fact: 33) | 467k + 358k | 322 s |
+| 14 | Terra | 1,440 | 3 | alg-learn | correct | 14% | 47 (fact: 33, re-cut to 16) | 543k + 557k | 272 s |
+| 15 | Sol | 240 | 3 | alg-learn | correct | 19% | 8 (fact: 33), 2 failed checks | 237k + 226k | 280 s |
+| 16 | Terra | 240 | 3 | alg-learn | correct | 12% | 8 (fact: 30) | 85.4k + 73.7k | 64 s |
+| 17 | Sol | 240 | 3 | build | correct | 77%, 2 compactions | none | 74.0k + 124k | 110 s |
+| 18 | Sol | 720 | 3 | build | correct | 78%, 7 compactions | none | 173k + 286k | 295 s |
+
+**The first attempt (`d7ca881`).** Seven runs at seed 2 before the coverage
+check existed. Sol's Build was correct at 240 records (67.7k + 102k, 101 s,
+76% of its window, 2 compactions) and 720 (207k + 323k, 372 s, 87%, 8
+compactions); Terra's Build declined at 240. Every team run was correct.
+Sol's team at 720 records cost 764k + 560k: one slice reported 33 records
+for a 32-record slice, its other counts were right, and the orchestrator,
+unable to tell, counted all 720 records again. The study was stopped there
+and the coverage check added; the seven rows are in the CSV.
+
+**What this shows.**
+
+- **Every answer was exact.** 17 of the 18 runs answered: the 15 team runs
+  that finished and both Build runs. The team run that did not lost five slices, their
+  fresh workers and finally the orchestrator's own request to "Timed out
+  waiting for the response to complete" from the model provider. The plugin
+  retried each slice once, at once, into the same outage.
+- **The orchestrator's context stayed between 10% and 14% of its window**
+  in 15 of the 16 team runs, at every size. The exception (19%) is run 15
+  below. Sol's Build reached 76% to 87% and was compacted 2 to 8 times.
+- **The plugin learned how to cut, and kept it.** Each model's first run
+  probed; every later `alg-learn` run cut from the fact at once, and the
+  fact was confirmed by each run that agreed. The owners asked for sizes from
+  10 to 40; the cut landed at 30 to 35 records, and the fullest worker in a
+  run used 32% to 45% of its window against a target of 33% (60% in run 14).
+- **What memory saved was small, except where checks were skipped.** With
+  memory against without, on the same case: Sol 1,440 records 8% less input
+  and 37% less time (run 5 against 7); Terra 1,440 6% less input, same time
+  (6 against 8); Terra 720 4% less input and 9% less time (10 against 12).
+  The memory saves the probe and the re-planning, not the reading, and the
+  reading is most of the cost: each record adds 260 to 315 tokens to a
+  worker's context on either model, and a worker sends that context again
+  with every tool call. Terra at 240 records went from 125k and 120 s on its first run to
+  85.4k and 64 s with memory on the next case (31% and 47% less), but its
+  owner asked for three checks the first time and none the second.
+- **Against Build, where Build could answer (Sol).** At 720 records, seed 2,
+  the team used 1.17 times Build's uncached input but 0.79 times its prompt
+  tokens counting cache reads, in 55% of the time. At seed 3, with empty
+  memory, 1.40 times the uncached input, 0.82 times the prompt tokens, 71%
+  of the time. At 240 records the first run used 1.27 times the uncached
+  input (0.92 times counting cache reads) and 14% more time.
+- **Run 15: the coverage check against the owner's own words.** Told that
+  workers report `units_read`, Sol's owner wrote "no other numeric keys in
+  data. Report units_read separately" into its task. The checker followed
+  the task: it recounted both checked slices, found every count right, and
+  failed each three times for the key. The owner read the two reports and
+  answered correctly, at 3.2 times Build's uncached input. `26993c6` tells the
+  checker that the key is the plugin's and already checked, and the owner
+  to leave it out of the task.
+- **Run 14: one outlier re-cut a range and erased a fact.** One worker
+  reread records and peaked at 60% of its window; the other 40 slices
+  matched the fact within 10%. It re-cut the three slices still waiting to
+  16 records each, which is what the re-cut is for, but it also counted as a
+  contradiction and discarded two runs of agreement. `ef31d03` requires the
+  run's median slice to disagree.
+- **Lessons did not corroborate.** After the first study Sol's workers had
+  left 87 lessons and Terra's 31, none reported in two runs: each worker words
+  the same advice differently, and many lessons only repeated the owner's
+  task. `48d946a` adds a `verified` policy that merges rewordings, drops
+  restatements and tries a lesson on half of a fan-out before adopting it.
+
+**What the comparison does not control.** One run per cell. Seeds change
+the records, so a run with memory and its control without differ in case as
+well as memory only where the table says so (runs 5 to 8 and 10 to 12 share
+a case). The owner decides whether to ask for checks, and that alone moves
+the cost by a third. Cache reads are counted separately because the
+provider bills them differently; which of the two numbers matters depends
+on the bill.

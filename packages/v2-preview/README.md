@@ -1063,6 +1063,21 @@ checks, Luna's team gave a graded answer at all three sizes, exact only at
 240 records; at 1,440 it asked the workers for the wrong totals, read every
 slice back and reached 73% of its window. Each cell is a single run.
 
+**Learning across runs.** With measured sizing, Terra and Sol ran the same
+task on new records (seeds 2 and 3), with the team's memory carried from
+run to run or emptied each time. Every answer that came back was exact (15
+of 16 team runs; the other lost five slices and its own turn to provider
+timeouts), and the orchestrator stayed between 10% and 14% of its window in
+all but one run. After its first run each model cut every range from the
+fact it had measured, at 30 to 35 records a slice, with no probe. Memory
+saved 4% to 8% of the input and up to 37% of the time on the same case:
+reading the records is most of the cost, and memory does not shorten it.
+Where Build could answer (Sol, 720 records) the team used 1.17 to 1.40 times
+its uncached input but 0.79 to 0.82 times its prompt tokens counting cache
+reads, in 55% to 71% of the time. See "Learning across runs" in
+[benchmark/scale-curve.md](benchmark/scale-curve.md) and
+[evidence/scale-learning-live.csv](evidence/scale-learning-live.csv).
+
 ## Paired Build and ALG benchmark
 
 ### Investigation handoff in preview.3
