@@ -74,6 +74,12 @@ function resultChars(state: unknown) {
   }, 0)
 }
 
+/** Who wrote a compaction: the plugin's own source name when it supplied the result, otherwise the host's model. */
+const compactionSource = (row: SessionMessageInfo) => {
+  const source = (row as { metadata?: Record<string, unknown> }).metadata?.source
+  return typeof source === "string" ? source : "model"
+}
+
 export function usage(rows: readonly SessionMessageInfo[]) {
   let input = 0, output = 0, cached = 0, calls = 0, peak = 0
   const tools: Record<string, number> = {}
@@ -92,16 +98,18 @@ export function usage(rows: readonly SessionMessageInfo[]) {
       toolChars[part.name] = (toolChars[part.name] ?? 0) + resultChars((part as { state?: unknown }).state)
     }
   }
-  const compactions = rows.filter(row => row.type === "compaction").length
-  return { calls, input, output, cached, compactions, tools, peak, toolChars }
+  const compacted = rows.filter(row => row.type === "compaction")
+  // A compaction the model wrote can lose detail; one a plugin supplied did not ask a model.
+  const modelCompactions = compacted.filter(row => compactionSource(row) === "model").length
+  return { calls, input, output, cached, compactions: compacted.length, modelCompactions, tools, peak, toolChars }
 }
 
 const clipText = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text
 
-/** What the root agent did, in order: tool calls with clipped inputs, compactions, and its text. */
+/** What the root agent did, in order: tool calls with clipped inputs, compactions and who wrote them, and its text. */
 export function trace(rows: readonly SessionMessageInfo[]) {
   return rows.flatMap(row => {
-    if (row.type === "compaction") return [["compaction"]]
+    if (row.type === "compaction") return [["compaction", compactionSource(row), String(((row as { summary?: string }).summary ?? "").length)]]
     if (row.type !== "assistant") return []
     return row.content.flatMap(part => {
       if (part.type === "tool") {
@@ -127,13 +135,15 @@ async function teamJournal(directory: string) {
   }
   const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
   type Task = { id: string; specialist: string; item?: string; task: string; depends_on: string[]; status: string; attempt: number; error?: string
-    retried?: number; report?: { summary: string; answer?: string; data?: unknown }; checkerReport?: { verdict?: { result: string } }
+    retried?: number; overflowed?: number; report?: { summary: string; answer?: string; data?: unknown }; checkerReport?: { verdict?: { result: string } }
     tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[] }
   const tasks: Task[] = results.flatMap(run => run.tasks)
   return {
     runs: results.length,
     fans: results.flatMap(run => Object.entries(run.fans ?? {}).map(([id, fan]) => ({ id, ...(fan as object) }))),
     retried: tasks.reduce((sum, t) => sum + (t.retried ?? 0), 0),
+    // Tasks whose worker the host compacted: the slice was larger than a worker context.
+    overflowed: tasks.filter(t => t.overflowed).length,
     tasks: tasks.length,
     statuses: tasks.reduce<Record<string, number>>((all, t) => ({ ...all, [t.status]: (all[t.status] ?? 0) + 1 }), {}),
     sessions: tasks.reduce((sum, t) => sum + t.history.reduce((n, h) => n + 1 + (h.checker ? 1 : 0), 0), 0),
@@ -142,7 +152,7 @@ async function teamJournal(directory: string) {
     cached: tasks.reduce((sum, t) => sum + (t.tokens.cacheRead ?? 0), 0),
     lessons: lessons.entries.length,
     detail: tasks.map(t => ({ id: t.id, specialist: t.specialist, item: t.item, depends_on: t.depends_on, task: clipText(t.task, 300),
-      status: t.status, attempts: t.attempt, retried: t.retried, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
+      status: t.status, attempts: t.attempt, retried: t.retried, overflowed: t.overflowed, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
       data: t.report?.data, check: t.checkerReport?.verdict?.result,
       summary: t.report ? clipText(t.report.summary, 200) : undefined, error: t.error, tokens: t.tokens })),
   }
@@ -271,7 +281,8 @@ export async function runAssignment(options: {
     // Rehearsal only: the size of each request the host sent for the root agent.
     ...(rootRequests ? { rootRequests } : {}),
     // How the root agent's own context was used: the evidence is fixture.bytes long.
-    context: { limit: CONTEXT_TOKENS, peakTokens: root_.peak, compactions: root_.compactions, evidenceBytes: fixture.bytes,
+    context: { limit: CONTEXT_TOKENS, peakTokens: root_.peak, compactions: root_.compactions, modelCompactions: root_.modelCompactions,
+      evidenceBytes: fixture.bytes,
       evidenceCharsRead: evidenceRead, teamCharsReturned: teamReturned,
       // Bytes of evidence covered for each character that entered the root context from records or the team.
       leverage: evidenceRead + teamReturned ? Number((fixture.bytes / (evidenceRead + teamReturned)).toFixed(2)) : null },
@@ -343,6 +354,8 @@ async function main(args: string[]) {
           const last = sent.at(-1)
           assert.ok(sent.length >= 2 && Math.max(...sent.map(r => r.chars)) < ROOT_REQUEST_MAX_CHARS && last?.question && last.totals,
             "Worker output reached the root agent for " + assignment.id + ": " + JSON.stringify(sent.map(r => ({ ...r, kinds: r.kinds.length }))))
+          // The scripted provider cannot write a summary, so any compaction here must be the plugin's own record.
+          assert.equal(result.root.modelCompactions, 0, "The host asked a model to summarize the root agent for " + assignment.id)
         }
       }
     }

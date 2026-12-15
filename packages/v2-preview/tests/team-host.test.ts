@@ -152,6 +152,21 @@ test("only the top-level owner may use the team, and plans are validated", async
   expect((await call({ action: "status" })).error).toContain("Unknown run")
 })
 
+test("a task option written beside tasks is refused, not dropped", async () => {
+  const { call, sessions } = await fixture()
+  const task = { id: "count", specialist: "scout", task: "Count your slice.", range: { from: 0, to: 59, size: 20 } }
+  // A model that puts the check next to tasks would otherwise get a run with no check and never be told.
+  const one = await call({ action: "run", tasks: [task], check: { specialist: "verifier", sample: 2 } })
+  expect(one.error).toContain("check belongs inside a task")
+  const two = await call({ action: "run", tasks: [task], reduce: "sum", check: { specialist: "verifier" } })
+  expect(two.error).toContain("check, reduce belong inside a task")
+  expect(two.error).toContain("Nothing was dispatched")
+  // Only the owner session exists: no worker was started.
+  expect(sessions.size).toBe(1)
+  // Unset options are not a mistake.
+  expect((await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }], check: null })).status).toBe("done")
+})
+
 test("team sessions lose ALG tools and never wait for approval", async () => {
   const { hooks } = await fixture()
   const evaluate = hooks.get("permission.evaluate")![0]!
@@ -235,6 +250,21 @@ test("transcripts settle on the idle marker, or on the session record when it is
   expect(settleTranscript([user, answer], "msg_1", 0, { outcome: "succeeded", time: { busy: 10, idle: 13 } } as never)?.state).toBe("done")
   // A compacted window without the prompt falls back to messages created after dispatch.
   expect(settleTranscript([answer, { type: "idle", outcome: "succeeded", time: { created: 13 } } as unknown as Message], "msg_1", 11)?.state).toBe("done")
+})
+
+test("a turn in which the worker was compacted is marked as out of context", () => {
+  const user = { type: "user", id: "msg_1", time: { created: 10 } } as unknown as Message
+  const answer = { type: "assistant", finish: "stop", time: { created: 12, completed: 13 }, content: [{ type: "text", text: "partial" }],
+    tokens: { input: 7, output: 3, reasoning: 0, cache: { read: 0, write: 0 } } } as unknown as Message
+  const compaction = (created: number) => ({ type: "compaction", status: "completed", summary: "s", time: { created } }) as unknown as Message
+  const idle = (outcome: string) => ({ type: "idle", outcome }) as unknown as Message
+  expect(settleTranscript([user, compaction(11), answer, idle("succeeded")], "msg_1", 0)).toMatchObject({ state: "done", overflowed: true })
+  expect(settleTranscript([user, compaction(11), answer, idle("failed")], "msg_1", 0)).toMatchObject({ state: "failed", overflowed: true })
+  // A compaction before this prompt belongs to an earlier turn.
+  expect(settleTranscript([compaction(5), user, answer, idle("succeeded")], "msg_1", 0)).not.toHaveProperty("overflowed")
+  // When the window no longer holds the prompt, a compaction made after dispatch still counts.
+  const later = { type: "idle", outcome: "succeeded", time: { created: 14 } } as unknown as Message
+  expect(settleTranscript([compaction(11), answer, later], "msg_1", 10)).toMatchObject({ state: "done", overflowed: true })
 })
 
 test("the owner learns its context size and is pushed to delegate when a turn outgrows it", async () => {
@@ -353,4 +383,14 @@ test("a word-for-word record is refused when it would not fit or holds non-text 
   expect(verbatimRecord([{ role: "system", content: [{ type: "text", text: "rules" }] }] as any[], 2000)).toBeUndefined()
   const error = { role: "tool", content: [{ type: "tool-result", id: "1", name: "records_read", result: { type: "error", value: "Record path unavailable" } }] }
   expect(verbatimRecord([user, error] as any[], 2000)).toContain("[error from records_read] Record path unavailable")
+})
+
+test("a worker the host compacts is reported as out of context", async () => {
+  let compact = (_id: string) => {}
+  const { call, hooks } = await fixture(session => { compact(session.id); return reportText("partial") })
+  compact = id => { for (const callback of hooks.get("compaction") ?? []) void callback({ sessionID: id, agent: "alg-team-scout", messages: [] }) }
+  const digest = await call({ action: "run", tasks: [{ id: "count", specialist: "scout", task: "Count your slice.", range: { from: 0, to: 19, size: 10 } }] })
+  expect(digest.tasks.map((task: { out_of_context?: boolean }) => task.out_of_context)).toEqual([true, true])
+  expect(digest.next).toContain("2 slices were too large for one worker")
+  expect(digest.next).toContain("smaller size")
 })

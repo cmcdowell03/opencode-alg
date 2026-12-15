@@ -28,6 +28,8 @@ export type TaskState = {
   fan?: string
   /** Fresh workers started after a failed session or a report that stayed unusable. */
   retried?: number
+  /** Attempts in which the worker's own context was compacted while it worked: the slice was too large for it. */
+  overflowed?: number
   depends_on: string[]
   check?: { specialist: string; max_attempts: number }
   status: TaskStatus

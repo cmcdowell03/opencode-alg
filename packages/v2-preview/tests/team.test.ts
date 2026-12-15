@@ -465,3 +465,39 @@ describe("learning", () => {
     expect(store.playbook("analyst").entries).toHaveLength(0)
   })
 })
+
+describe("worker context", () => {
+  test("a slice whose worker ran out of context is reported, with advice to cut it smaller", async () => {
+    const overflowing = (text: string): WorkerReply => ({ state: "done", text, tokens, overflowed: true })
+    // Reduced: the totals still show, but the owner is told one slice did not fit and that a retry will not help.
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort((_session, prompt) => {
+      const item = /Item assigned to you: (\d+)-(\d+)/.exec(prompt.text)!
+      const text = report({ summary: "counted", data: { units: Number(item[2]) - Number(item[1]) + 1 } })
+      return item[1] === "0" ? overflowing(text) : text
+    })
+    const { runner, plan } = harness(port, store)
+    const state = await run(runner, plan([{ id: "count", specialist: "analyst", task: "Count units", range: { from: 0, to: 29, size: 10 }, reduce: "sum" }]))
+    expect(state.tasks.map(task => task.overflowed)).toEqual([1, undefined, undefined])
+    const digest = JSON.parse(renderDigest(state))
+    expect(digest.fan_out[0]).toMatchObject({ slices: 3, done: 3, totals: { units: 30 }, out_of_context: 1 })
+    expect(digest.next).toContain("1 slice was too large for one worker")
+    expect(digest.next).toContain("smaller size")
+    expect(digest.next).not.toContain("reduce")
+
+    // Not reduced: each affected slice is marked, and the summed form is suggested as well.
+    const plain = new FakePort(() => overflowing(report({ summary: "partial", answer: "could not finish" })))
+    const second = harness(plain, new TeamStore(await tempDir(), "p"))
+    const loose = await run(second.runner, second.plan([{ id: "count", specialist: "analyst", task: "Count units", range: { from: 0, to: 19, size: 10 } }]))
+    const other = JSON.parse(renderDigest(loose))
+    expect(other.tasks.map((task: { out_of_context?: boolean }) => task.out_of_context)).toEqual([true, true])
+    expect(other.next).toContain("2 slices were too large for one worker")
+    expect(other.next).toContain("reduce \"sum\"")
+    // A checker that runs out of context says nothing about the slice.
+    const checked = new FakePort(session => session.agent === "alg-verifier"
+      ? overflowing(report({ summary: "ok", verdict: { result: "pass", failures: [] } })) : report({ summary: "fine" }))
+    const third = harness(checked, new TeamStore(await tempDir(), "p"))
+    const ok = await run(third.runner, third.plan([{ id: "a", specialist: "analyst", task: "x", check: { specialist: "verifier" } }]))
+    expect(ok.tasks[0]!.overflowed).toBeUndefined()
+  })
+})

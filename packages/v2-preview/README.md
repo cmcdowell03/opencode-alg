@@ -976,6 +976,12 @@ supplies a word-for-word record in place of a model-written summary when they
 alone cause a compaction, and otherwise restates the owner's request after
 the compaction. Workers remain native child sessions.
 
+Three checks catch a poor plan. A task option written beside `tasks` is
+refused, not dropped. A fan-out without `reduce` whose answers no longer fit
+in the result is pointed at the reduced form. A slice whose worker was
+compacted is marked `out_of_context`, with advice to run again with a
+smaller size.
+
 ```json
 { "action": "run", "goal": "Final reject rate per tool", "tasks": [
   { "id": "count", "specialist": "counter",
@@ -999,6 +1005,19 @@ are injected into later worker prompts as field notes, capped by
 `playbookChars`. `skill_gap` lessons are never promoted; they wait for a
 person to write the skill. `feedback` rates a task's report
 useful/wrong/unused, and `roster` shows each specialist's track record.
+
+**Measured against Build.** A counting task over 240, 720 and 1,440 records
+(1.4 to 8.3 times a 32,768-token context), one live run per cell on Luna,
+Terra and Sol, is written up in
+[benchmark/scale-curve.md](benchmark/scale-curve.md) with every row in
+[evidence/scale-loop-live.csv](evidence/scale-loop-live.csv). Where the
+orchestrator used reduced fan-out (every Terra and Sol run) its largest
+request stayed between 9% and 11% of its window at every size and all six
+answers were exact; Build was exact in two of those six cells and answered
+none at 1,440 records. Luna never used `reduce`: it was one reject short at
+240 records and declined at 720 and 1,440, as its Build arm did at every
+size. Where Build could still cope (Sol, 240 records) the team took 1.8
+times as long and 2.3 times the uncached input. Each cell is a single run.
 
 ## Paired Build and ALG benchmark
 

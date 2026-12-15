@@ -9,6 +9,7 @@ type DigestTask = {
   item?: string
   status: TaskState["status"]
   attempts: number
+  out_of_context?: true
   check?: string
   summary?: string
   answer?: string
@@ -74,6 +75,7 @@ export function fanResults(run: RunState) {
       // Keys only some slices reported: the workers may have named the same thing differently.
       ...(uneven.length ? { keys_missing_from_some_slices: uneven.slice(0, UNEVEN_SHOWN).map(key => clip(key, 48)) } : {}),
       ...(Object.keys(checks).length ? { checks } : {}),
+      ...(slices.some(task => task.overflowed) ? { out_of_context: slices.filter(task => task.overflowed).length } : {}),
       ...(stopped.length ? { not_done: stopped.slice(0, NOT_DONE_SHOWN).map(task => ({ id: task.id, item: clip(task.item ?? "", 40),
         status: task.status, ...(task.error ? { error: clip(task.error, 80) } : {}) })) } : {}),
       ...(stopped.length > NOT_DONE_SHOWN ? { not_done_more: stopped.length - NOT_DONE_SHOWN } : {}),
@@ -81,8 +83,20 @@ export function fanResults(run: RunState) {
   })
 }
 
-function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof fanResults>): string {
+/**
+ * Said when a fan-out the host did not reduce cannot show its slices' answers whole: reading every slice
+ * in full would put the fan-out back into the owner's context, so the owner is pointed at the reduced form.
+ */
+const SUM_INSTEAD = "If you need numbers added across the slices, run the task again with reduce \"sum\" and name the data keys " +
+  "every worker must report: the result is then one row of totals. Otherwise use action read with task_id for the slices you need."
+
+function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof fanResults>, cut = false): string {
   if (run.status === "running") return "Work is still running. Call alg_team with action wait and this run_id."
+  // Before anything else: a slice that did not fit its worker makes every figure built on it doubtful, and a retry repeats it.
+  const overflowed = run.tasks.filter(task => task.fan && task.overflowed).length
+  if (overflowed) return overflowed + (overflowed === 1 ? " slice was" : " slices were") + " too large for one worker: its context filled and was " +
+    "compacted while it read, so what it reported may not cover its slice. Retrying the same slices will not help. Run the task again " +
+    "with a smaller size, at most half this one" + (fans.length ? "." : ", and with reduce \"sum\" if you need numbers added across the slices.")
   const open = fans.reduce((sum, fan) => sum + fan.slices - fan.done, 0)
   if (open) return open + (open === 1 ? " slice" : " slices") + " did not finish, so the totals are incomplete. " +
     "Call alg_team with action retry and this run_id to re-dispatch only those; do not read them yourself."
@@ -90,6 +104,7 @@ function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof 
   if (run.tasks.some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
   if (fans.length) return "The totals cover every slice. Answer from them. Use action read with task_id (for example " + fans[0]!.id +
     "-1) to inspect one slice."
+  if (cut) return "This fan-out was not reduced, so each slice's answer is cut short above. " + SUM_INSTEAD
   return "Use action read with task_id for a full report. Rate reports you used with action feedback."
 }
 
@@ -116,7 +131,7 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
   const render = (level: typeof LEVELS[number], shown = listed.length) => {
     const tasks: DigestTask[] = listed.slice(0, shown).map(task => ({
       id: task.id, specialist: task.specialist, ...(task.item && level.item ? { item: clip(task.item, level.item) } : {}),
-      status: task.status, attempts: task.attempt,
+      status: task.status, attempts: task.attempt, ...(task.overflowed ? { out_of_context: true as const } : {}),
       ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
       ...(task.report && level.summary ? { summary: clip(task.report.summary, level.summary) } : {}),
       ...(task.report?.answer ? { answer: clip(task.report.answer, level.answer) } : {}),
@@ -125,6 +140,8 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
       ...(task.error ? { error: clip(task.error, level.error) } : {}),
     }))
     const omitted = listed.length - shown
+    // Slices of a fan-out whose answers did not fit: adding them up from this digest is not possible.
+    const cut = listed.slice(0, shown).filter(task => task.fan && (task.report?.answer?.length ?? 0) > level.answer).length >= 2
     return JSON.stringify({
       run_id: run.runId, status: run.status, progress: progress(run), tokens,
       ...(fans.length ? { fan_out: fans } : {}),
@@ -133,8 +150,9 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
       ...(groups.length ? { agreement: groups.map(g => ({ ...g, answers: g.answers.map(a => ({ ...a, answer: clip(a.answer, level.answer) })) })) } : {}),
       ...(questions.length && level.questions ? { open_questions: questions.slice(0, level.questions).map(q => clip(q, 160)) } : {}),
       lessons_reported: lessons,
-      next: omitted ? "The digest omits " + omitted + " tasks to stay bounded. Use action read with task_id for each." :
-        nextStep(run, groups.filter(g => !g.agree).length, fans),
+      next: omitted ? "The digest omits " + omitted + " tasks to stay bounded" + (listed.slice(shown).some(task => task.fan)
+        ? "; they are slices of a fan-out that was not reduced. " + SUM_INSTEAD : ". Use action read with task_id for each.") :
+        nextStep(run, groups.filter(g => !g.agree).length, fans, cut),
     })
   }
   for (const level of LEVELS) {

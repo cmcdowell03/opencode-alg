@@ -176,6 +176,8 @@ export function settleTranscript(history: Message[], promptId: string, since: nu
     after.splice(after.findIndex(m => m.type === "user"))
   }
   const tokens = tokensOf(after)
+  // A compaction inside the turn means the worker was given more than its context holds.
+  const overflowed = after.some(m => m.type === "compaction") ? { overflowed: true } : {}
   const idle = [...after].reverse().find(m => m.type === "idle")
   const assistants = after.filter(m => m.type === "assistant")
   const last = [...assistants].reverse().find(m => textOf(m).trim())
@@ -183,21 +185,21 @@ export function settleTranscript(history: Message[], promptId: string, since: nu
     if (idle.outcome !== "succeeded") {
       const error = [...assistants].reverse().find(m => m.type === "assistant" && m.error)
       const detail = error?.type === "assistant" && error.error ? ": " + JSON.stringify(error.error).slice(0, 200) : ""
-      return { state: "failed", reason: "worker session " + idle.outcome + detail, tokens }
+      return { state: "failed", reason: "worker session " + idle.outcome + detail, tokens, ...overflowed }
     }
-    return { state: "done", text: last ? textOf(last) : "", tokens }
+    return { state: "done", text: last ? textOf(last) : "", tokens, ...overflowed }
   }
   // Hosts that expose only the current window may omit the idle marker.
   const final = assistants.at(-1)
   if (final?.type === "assistant" && final.finish === "stop" && session?.outcome === "succeeded" &&
       session.time.idle !== undefined && session.time.busy !== undefined && Number(session.time.idle) >= Number(session.time.busy) &&
       Number(session.time.idle) >= Number(final.time.completed ?? Infinity)) {
-    return { state: "done", text: last ? textOf(last) : "", tokens }
+    return { state: "done", text: last ? textOf(last) : "", tokens, ...overflowed }
   }
   return undefined
 }
 
-function hostPort(ctx: Context, owner: Session, reserved: string[]): WorkerPort {
+function hostPort(ctx: Context, owner: Session, reserved: string[], compacted: ReadonlySet<string>): WorkerPort {
   const waiting = new Map<string, Promise<unknown>>()
   return {
     async open({ sessionId, agent, model, title, marker, deny }) {
@@ -229,7 +231,8 @@ function hostPort(ctx: Context, owner: Session, reserved: string[]): WorkerPort 
         const final = history.filter(m => m.type === "assistant").at(-1)
         const record = final?.type === "assistant" && final.finish === "stop" ? await ctx.session.get({ sessionID }) : undefined
         const settled = settleTranscript(history, promptId, since, record)
-        if (settled) return settled
+        // The window may no longer show the compaction itself; the hook saw it happen.
+        if (settled) return settled.state !== "pending" && compacted.has(sessionId) ? { ...settled, overflowed: true } : settled
         const remaining = until - Date.now()
         if (remaining <= 0 || signal.aborted) return { state: "pending" }
         const began = Date.now()
@@ -252,6 +255,9 @@ function hostPort(ctx: Context, owner: Session, reserved: string[]): WorkerPort 
     },
   }
 }
+
+/** Options of one task. Written beside tasks they are refused, never ignored. */
+const TASK_OPTIONS = ["check", "reduce", "range", "items", "depends_on"] as const
 
 const toolInput = {
   type: "object",
@@ -319,6 +325,8 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   // Per owner session, since its latest user prompt: compactions seen and whether the team was used.
   const turns = new Map<string, { compactions: number; dispatched: boolean; request?: string }>()
   const contextLimits = new Map<string, number | null>()
+  /** Worker sessions the host has compacted. */
+  const compactedWorkers = new Set<string>()
   /** Notices standing in for dropped worker reports; removed whenever a request is prepared again. */
   const standIns = new WeakSet<object>()
   let disposed = false
@@ -348,7 +356,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   }
 
   function runner(owner: Session) {
-    return new TeamRunner({ port: hostPort(ctx, owner, reserved), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
+    return new TeamRunner({ port: hostPort(ctx, owner, reserved, compactedWorkers), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
       ...(owner.model ? { ownerModel: owner.model as ModelRef } : {}) })
   }
 
@@ -422,6 +430,11 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         return JSON.stringify({ ...roster_(), dispatches: { used: store.dispatches(owner.id), limit: config.maxDispatchesPerSession } })
       }
       case "run": {
+        // A task option written beside tasks would otherwise be dropped without a word, and the run would go
+        // ahead without the check or the totals its caller believed it had asked for.
+        const misplaced = TASK_OPTIONS.filter(key => args[key] !== undefined && args[key] !== null)
+        if (misplaced.length) throw new PlanError(misplaced.join(", ") + (misplaced.length === 1 ? " belongs" : " belong") +
+          " inside a task, next to its id and specialist, not beside tasks. Nothing was dispatched.")
         const runId = runIdFor(owner.id, newId())
         const run = planRun({ ...(typeof args.goal === "string" ? { goal: args.goal } : {}), tasks: args.tasks as never },
           roster, config, owner.id, runId, owner.model as ModelRef | undefined)
@@ -522,7 +535,9 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       turns.set(event.sessionID, { compactions: 0, dispatched: false, ...(request ? { request } : {}) })
     }))
     registrations.push(await ctx.session.hook("compaction", async event => {
-      if (isTeamSession(event.sessionID) || event.agent !== host.ownerAgent) return
+      // A worker that is compacted was handed more than its context holds; its task is told so when it settles.
+      if (isTeamSession(event.sessionID)) { compactedWorkers.add(event.sessionID); return }
+      if (event.agent !== host.ownerAgent) return
       // The summary is written from what the owner said and did, not from every worker's report.
       const dropped = Array.isArray(event.messages) ? dropWorkerEchoes(event.messages) : 0
       if (dropped && !event.result) {

@@ -88,3 +88,25 @@ test("a reduced fan-out is one row of totals whose size does not grow with its w
   const rows = JSON.parse(dependencyDigest(reduced(64).tasks, { count: { reduce: "sum" } }))
   expect(rows).toEqual([{ task: "count", slices: 64, totals: { records: 640, T4: { rejects: 256, units: 2560 } } }])
 })
+
+test("a fan-out that was not reduced is pointed at the summed form once its answers no longer fit", () => {
+  const slice = (i: number): TaskState => ({ ...task(i), fan: "count",
+    report: { ...task(i).report!, answer: "Per-tool totals: " + Array.from({ length: 12 }, (_, t) => "T" + (t + 1) + " " + i + " final rejects / " + (200 + t) + " inspected units").join("; ") } })
+  const wide = (n: number): RunState => ({ ...run(0), tasks: Array.from({ length: n }, (_, i) => slice(i + 1)) })
+  // 24 slices fit only with their answers cut, so adding them up from the digest is impossible.
+  const cut = JSON.parse(renderDigest(wide(24)))
+  expect(cut.tasks).toHaveLength(24)
+  expect(cut.tasks[0].answer.endsWith("…")).toBe(true)
+  expect(cut.next).toContain("was not reduced")
+  expect(cut.next).toContain("reduce \"sum\"")
+  // Too many to list at all: the same advice, not an instruction to read every one.
+  const omitted = JSON.parse(renderDigest(wide(64)))
+  expect(omitted.omitted_tasks).toBeGreaterThan(0)
+  expect(omitted.next).toContain("slices of a fan-out that was not reduced")
+  expect(omitted.next).not.toContain("for each")
+  // A few slices whose answers fit whole, and tasks that are not a fan-out, keep the plain wording.
+  const short: RunState = { ...run(0), tasks: Array.from({ length: 3 }, (_, i) => ({ ...task(i + 1), fan: "count" })) }
+  expect(JSON.parse(renderDigest(short)).next).not.toContain("reduce")
+  expect(JSON.parse(renderDigest(run(24))).next).not.toContain("reduce")
+  expect(JSON.parse(renderDigest(run(64))).next).toContain("for each")
+})

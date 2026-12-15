@@ -148,6 +148,22 @@ The scripted rehearsal gives each worker 6,000 characters of notes and fails
 if any orchestrator request exceeds 12,000 characters or if the request that
 produces the answer lacks the question or the totals.
 
+**When the plan is poor.** With the smallest model the live runs failed on
+its plan, not on context. It left out `reduce`, wrote `check` beside
+`tasks` where it was dropped without a word, and cut slices larger than a
+worker's context. Three responses, none of them specific to counting:
+
+- A task option written beside `tasks` (`check`, `reduce`, `range`,
+  `items`, `depends_on`) is refused with a message that says where it
+  belongs. Nothing is dispatched.
+- A fan-out without `reduce` whose answers no longer fit whole in the
+  digest says so, and names the reduced form as the way to get numbers added
+  across slices, instead of telling the orchestrator to read every slice.
+- A worker that the host compacts was handed more than its context holds.
+  Its task is marked `out_of_context`, and the result says that retrying
+  the same slices will not help and to run the task again with a smaller
+  size.
+
 Two limits are deliberate. The plugin, not a model, does the addition, so
 this measures delegation and context use, not a model's arithmetic. And the
 loop lives in the team layer: workers' reads are not recorded in the
@@ -208,3 +224,7 @@ A scale curve: the same problem family with the answer spread across 5, 50
 and 500 sources, run as Build alone and as ALG with the team, on the Linux
 harness. The question is where Build stops being correct and whether the
 team holds accuracy beyond that point, at what token cost.
+
+It has been run, at 6 to 1,440 records on three models. The method, the
+results and what they do not control are in
+`packages/v2-preview/benchmark/scale-curve.md`.

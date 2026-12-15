@@ -5,9 +5,9 @@ import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type Parsed
 import { addTokens, noTokens, sha256, TERMINAL, type RunState, type StageKind, type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 export type WorkerReply =
-  | { state: "done"; text: string; tokens: TokenUse }
+  | { state: "done"; text: string; tokens: TokenUse; overflowed?: boolean }
   | { state: "pending" }
-  | { state: "failed"; reason: string; tokens: TokenUse }
+  | { state: "failed"; reason: string; tokens: TokenUse; overflowed?: boolean }
 
 /** Host operations the runner needs. The plugin implements it over OpenCode 2 sessions. */
 export interface WorkerPort {
@@ -354,6 +354,8 @@ export class TeamRunner {
     const key = checker ? { specialist: checker.id, playbook: store.playbook(checker.id).revision, model: stage.model } : this.workerKey(task)
     const usage = { tokens_in: reply.tokens.input, tokens_out: reply.tokens.output, ms }
     task.stage = undefined
+    // The host compacted the worker while it worked: what it read no longer fits, so its report may not cover the task.
+    if (reply.overflowed && !checking) task.overflowed = (task.overflowed ?? 0) + 1
     if (reply.state === "failed") {
       await store.score(key, { failed: 1, ...usage })
       if (checking && task.report) {
