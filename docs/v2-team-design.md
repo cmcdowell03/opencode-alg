@@ -209,7 +209,9 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   needed repair or never became usable, its worker overflowed, or it ended
   without a result; slices the plugin cut again are left out. With
   `trialTasks` tasks on each side the note is adopted if its side had no
-  higher problem rate and no more than 1.15 times the prompt tokens; two
+  higher problem rate and no more than 1.15 times the prompt tokens (for range
+  slices, per unit over all of a side's slices, so that a small probe slice
+  on one side does not make it look cheaper); two
   problems with the note against none without retire it early. An adopted
   note is watched: once twice `trialTasks` later tasks carried it, a problem
   rate 0.25 above the trial's side without it retires it. A retired note is

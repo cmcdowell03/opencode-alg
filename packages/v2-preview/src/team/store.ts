@@ -206,8 +206,11 @@ export type LessonEntry = {
   trial?: LessonTrial
 }
 
-/** Tasks in one arm of a trial: how many, how many had a problem, and their work-stage prompt tokens. */
-export type TrialArm = { tasks: number; problems: number; tokens: number }
+/**
+ * Tasks in one arm of a trial: how many, how many had a problem, their work-stage prompt tokens, the range units they
+ * covered, and how many had no units (tasks that were not range slices).
+ */
+export type TrialArm = { tasks: number; problems: number; tokens: number; units?: number; unitless?: number }
 export type LessonTrial = {
   started: number
   with: TrialArm
@@ -264,18 +267,27 @@ export function echoesTask(lesson: string, task: string) {
   const source = lessonWords(task)
   return words.filter(w => source.has(w)).length / words.length >= ECHO
 }
-const trialArm = (): TrialArm => ({ tasks: 0, problems: 0, tokens: 0 })
+const trialArm = (): TrialArm => ({ tasks: 0, problems: 0, tokens: 0, units: 0, unitless: 0 })
 const rate = (arm: TrialArm) => arm.tasks ? arm.problems / arm.tasks : 0
 const meanTokens = (arm: TrialArm) => arm.tasks ? arm.tokens / arm.tasks : 0
+/**
+ * What two arms' tasks cost, comparably. Range slices are compared per unit over all of an arm's slices, so that a
+ * small probe slice on one side does not make that side look cheaper; other tasks by their mean.
+ */
+export function trialCost(a: TrialArm, b: TrialArm) {
+  const perUnit = !a.unitless && !b.unitless && !!a.units && !!b.units
+  return perUnit ? { per: "unit" as const, a: a.tokens / a.units!, b: b.tokens / b.units! } : { per: "task" as const, a: meanTokens(a), b: meanTokens(b) }
+}
 /** A note whose tasks used more than this many times the prompt tokens of tasks without it is retired. */
 export const TRIAL_COST = 1.15
 /** After adoption, a problem rate this far above the trial's tasks without the note retires it. */
 export const REGRESSION = 0.25
 const draftEvidence = (e: LessonEntry) => {
   const t = e.trial!
+  const cost = trialCost(t.with, t.without)
   return "proposed in " + e.count + " runs; on trial " + t.with.problems + " of " + t.with.tasks + " tasks with it had a problem, " +
-    t.without.problems + " of " + t.without.tasks + " without; mean prompt tokens " + Math.round(meanTokens(t.with)).toLocaleString("en-US") +
-    " against " + Math.round(meanTokens(t.without)).toLocaleString("en-US") +
+    t.without.problems + " of " + t.without.tasks + " without; prompt tokens per " + cost.per + " " + Math.round(cost.a).toLocaleString("en-US") +
+    " against " + Math.round(cost.b).toLocaleString("en-US") +
     (t.after?.tasks ? "; since adoption " + t.after.problems + " of " + t.after.tasks : "")
 }
 
@@ -502,11 +514,17 @@ export class TeamStore {
    * adopted notes it carried. Adopts or retires a note once both arms have enough tasks; retires an adopted note
    * whose tasks have since done clearly worse than the trial's tasks without it. Returns what changed.
    */
-  trialOutcome(input: { specialist: string; notes: NonNullable<TaskState["notes"]>; problem: boolean; tokens: number; tasks: number }) {
+  trialOutcome(input: { specialist: string; notes: NonNullable<TaskState["notes"]>; problem: boolean; tokens: number; units?: number; tasks: number }) {
     return this.serial(() => {
       const entries = this.lessons()
       const changed: { lesson: string; result: "adopted" | "retired"; reason: string }[] = []
-      const add = (arm: TrialArm) => { arm.tasks++; arm.problems += input.problem ? 1 : 0; arm.tokens += input.tokens }
+      const add = (arm: TrialArm) => {
+        arm.tasks++
+        arm.problems += input.problem ? 1 : 0
+        arm.tokens += input.tokens
+        if (input.units) arm.units = (arm.units ?? 0) + input.units
+        else arm.unitless = (arm.unitless ?? 0) + 1
+      }
       const books = this.playbooks()
       const end = (entry: LessonEntry, result: "adopted" | "retired", reason: string) => {
         entry.status = result === "adopted" ? "promoted" : "retired"
@@ -527,9 +545,10 @@ export class TeamStore {
         if (t.with.problems >= 2 && t.without.problems === 0 && t.without.tasks >= 2) {
           end(trial, "retired", "tasks given the note had problems (" + shown(t.with) + ") and tasks without it had none (" + shown(t.without) + ")")
         } else if (t.with.tasks >= input.tasks && t.without.tasks >= input.tasks) {
+          const cost = trialCost(t.with, t.without)
           if (rate(t.with) > rate(t.without)) end(trial, "retired", "more problems with the note: " + shown(t.with) + " against " + shown(t.without))
-          else if (meanTokens(t.with) > TRIAL_COST * meanTokens(t.without)) end(trial, "retired", "tasks with the note used " +
-            (meanTokens(t.with) / meanTokens(t.without)).toFixed(2) + " times the prompt tokens of tasks without it")
+          else if (cost.a > TRIAL_COST * cost.b) end(trial, "retired", "tasks with the note used " +
+            (cost.a / cost.b).toFixed(2) + " times the prompt tokens per " + cost.per + " of tasks without it")
           else end(trial, "adopted", "no more problems with the note (" + shown(t.with) + ") than without (" + shown(t.without) + ")")
         }
       }

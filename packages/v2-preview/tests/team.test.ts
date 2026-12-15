@@ -516,13 +516,14 @@ describe("verified notes", () => {
     expect(prompts.find(p => p.includes(NOTE))).toContain("your task above takes precedence")
     const lesson = store.lessons().find(l => l.text === NOTE)!
     expect(lesson.status).toBe("promoted")
-    expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 2, problems: 0 }, without: { tasks: 2, problems: 0 } })
+    expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 2, problems: 0, units: 2, unitless: 0 }, without: { tasks: 2, problems: 0, units: 2 } })
     expect(store.playbook("analyst").entries).toMatchObject([{ lesson: lesson.id, by: "trial" }])
     expect(state.learned).toMatchObject([{ lesson: lesson.id, result: "adopted" }])
     const draft = readFileSync(store.draftPath("analyst"), "utf8")
     expect(draft).toContain("name: alg-analyst-field-notes")
     expect(draft).toContain(NOTE)
     expect(draft).toContain("the plugin does not install it")
+    expect(draft).toContain("prompt tokens per unit")
     expect(store.drafts()).toEqual([{ specialist: "analyst", path: store.draftPath("analyst"), notes: 1 }])
     // Every worker of the next run gets the adopted note.
     const next = await run(runner, plan(fan(4), undefined, "team-" + "5".repeat(16)))
@@ -548,6 +549,16 @@ describe("verified notes", () => {
       expect(checked).toHaveLength(2)
       expect(new Set(checked.map(i => i % 2)).size).toBe(2)
     }
+  })
+
+  test("trial cost compares range slices per unit, so a small probe slice on one side does not tilt it", async () => {
+    const { trialCost } = await import("../src/team/store.ts")
+    // Five slices of 33 units and a probe of 10 without the note; six slices of 33 with it, at the same cost per unit.
+    const without = { tasks: 6, problems: 0, tokens: 5 * 10_725 + 3_250, units: 175, unitless: 0 }
+    const withNote = { tasks: 6, problems: 0, tokens: 6 * 10_725, units: 198, unitless: 0 }
+    expect(withNote.tokens / 6 / (without.tokens / 6)).toBeGreaterThan(1.1)
+    expect(trialCost(withNote, without)).toEqual({ per: "unit", a: 325, b: (5 * 10_725 + 3_250) / 175 })
+    expect(trialCost({ ...withNote, unitless: 1 }, without).per).toBe("task")
   })
 
   test("a note whose slices have problems is retired without reaching any other prompt", async () => {
