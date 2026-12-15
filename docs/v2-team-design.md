@@ -235,6 +235,10 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   720-record run gave Sol's counter 135 confirmations in four runs, but
   one note is tried at a time and a lesson needs only a few sources to
   qualify, so at most four workers of a specialist are asked in one run.
+  At `3914511` Sol's workers made 104 confirmations in six runs, its
+  first trial began in its second run as before, and its six memory runs
+  cost 3 percent less uncached input than the same cases at `972c750`,
+  which had no confirm turn, with the same 16 checks.
 - A trial gives one note at a time per worker specialist to alternate slices
   of its fan-outs (the side starts from the run's ID, so one-slice runs fall
   either way). Each finished task counts once, for the side it was on. A
