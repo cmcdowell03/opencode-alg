@@ -440,7 +440,8 @@ async function main(args: string[]) {
           const sizing = (result.team?.fans[0] as { sizing?: { basis?: string } } | undefined)?.sizing
           if (arm === "alg-team") assert.equal(sizing, undefined, "alg-team sized a fan-out for " + assignment.id)
           else {
-            const remembered = remembers(arm) && !!result.memory?.before?.facts.length
+            // Scripted workers read one record whatever their slice, so a remembered cost per unit can be zero, which sizes nothing.
+            const remembered = remembers(arm) && !!result.memory?.before?.facts.some(f => f.specialist === "counter" && f.per_unit > 0)
             assert.equal(sizing?.basis, remembered ? "fact" : "probe", "Sizing basis for " + assignment.id + ": " + JSON.stringify(sizing))
             // Scripted workers read one record whatever their slice, so the measured cost per unit can settle at zero.
             assert.ok(result.memory?.after?.facts.some(f => f.specialist === "counter" && f.observations > 0),
