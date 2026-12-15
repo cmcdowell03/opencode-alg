@@ -553,10 +553,12 @@ describe("verified notes", () => {
     expect([...plainPort.sessions.values()].every(s => s.prompts.length === 1)).toBeTrue()
   })
 
-  test("a note is tried on half of a fan-out, adopted when those slices do no worse, and written to a draft skill", async () => {
+  test("a note is tried on half of a fan-out, adopted when those slices cost measurably less, and written to a draft skill", async () => {
     const store = new TeamStore(await tempDir(), "p")
     await seed(store)
-    const port = new FakePort((_session, prompt) => counted(prompt.text))
+    // Slices given the note use about 40 percent fewer prompt tokens; each slice differs a little from the next.
+    const port = new FakePort((_session, prompt) => ({ state: "done", text: counted(prompt.text),
+      tokens: { ...tokens, input: (prompt.text.includes(NOTE) ? 60 : 100) + Number(/Item assigned to you: (\d+)/.exec(prompt.text)?.[1] ?? 0) } }))
     const { runner, plan } = harness(port, store, verified)
     const state = await run(runner, plan(fan(), undefined, "team-" + "4".repeat(16)))
     const prompts = [...port.sessions.values()].map(s => s.prompts[0]!.text)
@@ -566,6 +568,7 @@ describe("verified notes", () => {
     const lesson = store.lessons().find(l => l.text === NOTE)!
     expect(lesson.status).toBe("promoted")
     expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 2, problems: 0, units: 2, unitless: 0 }, without: { tasks: 2, problems: 0, units: 2 } })
+    expect(lesson.trial!.reason).toContain("cost less")
     expect(store.playbook("analyst").entries).toMatchObject([{ lesson: lesson.id, by: "trial" }])
     expect(state.learned).toMatchObject([{ lesson: lesson.id, result: "adopted" }])
     const draft = readFileSync(store.draftPath("analyst"), "utf8")
@@ -598,6 +601,33 @@ describe("verified notes", () => {
       expect(checked).toHaveLength(2)
       expect(new Set(checked.map(i => i % 2)).size).toBe(2)
     }
+  })
+
+  test("a trial adopts only a significant benefit, retires significant harm, and retires a note with no measurable effect", async () => {
+    const { decideTrial, hypergeometricTail } = await import("../src/team/store.ts")
+    // Slices of one run differ by about 30 percent in prompt tokens per unit: deterministic draws around a mean.
+    const spread = [0.62, 1.31, 0.88, 1.12, 0.71, 1.27, 0.95, 1.05, 0.79, 1.21, 0.9, 1.19]
+    const arm = (n: number, perUnit: number, problems = 0) => ({ tasks: n, problems, tokens: 0, units: 33 * n, unitless: 0,
+      samples: Array.from({ length: n }, (_, i) => [Math.round(perUnit * spread[i % spread.length]! * 33), 33] as [number, number]) })
+    const trial = (w: ReturnType<typeof arm>, wo: ReturnType<typeof arm>) => ({ started: 0, with: w, without: wo })
+    // The live case: 9 percent dearer per unit over 7 and 6 slices is within the spread, so the trial goes on.
+    expect(decideTrial(trial(arm(7, 528), arm(6, 485)), 6, 24)).toBeUndefined()
+    // At the cap with no measurable difference it is retired, not adopted.
+    expect(decideTrial(trial(arm(24, 520), arm(24, 500)), 6, 24)).toMatchObject({ result: "retired" })
+    expect(decideTrial(trial(arm(24, 520), arm(24, 500)), 6, 24)!.reason).toContain("no measurable effect")
+    // Clearly dearer is retired; clearly cheaper with no more problems is adopted.
+    expect(decideTrial(trial(arm(12, 700), arm(12, 450)), 6, 24)).toMatchObject({ result: "retired" })
+    expect(decideTrial(trial(arm(12, 330), arm(12, 500)), 6, 24)).toMatchObject({ result: "adopted" })
+    expect(decideTrial(trial(arm(12, 330, 3), arm(12, 500)), 6, 24)).toMatchObject({ result: "retired" })
+    // Fewer problems is a benefit only when the difference is significant.
+    expect(hypergeometricTail(4, 12, 4, 24)).toBeCloseTo(495 / 10626, 6)
+    expect(decideTrial(trial(arm(12, 500), arm(12, 500, 4)), 6, 24)).toMatchObject({ result: "adopted" })
+    expect(decideTrial(trial(arm(12, 500), arm(12, 500, 2)), 6, 24)).toBeUndefined()
+    // A probe or remainder slice is left out of the per-unit test.
+    const probe = arm(6, 500)
+    probe.samples.push([5_000, 5])
+    probe.tasks++
+    expect(decideTrial(trial(probe, arm(6, 500)), 6, 24)).toBeUndefined()
   })
 
   test("trial cost compares range slices per unit, so a small probe slice on one side does not tilt it", async () => {

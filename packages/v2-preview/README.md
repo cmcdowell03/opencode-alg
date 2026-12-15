@@ -1016,12 +1016,14 @@ label and saying how; each confirmation counts that worker as one more
 source. A worker lesson proposed or confirmed in
 `minCorroboration` separate runs, or by more than `minCorroboration`
 separate workers, never rated wrong and citing no numbers goes on trial: alternate
-slices of that specialist's fan-outs get it, the rest do not. After
+slices of that specialist's fan-outs get it, the rest do not. From
 `trialTasks` (default 6) finished tasks on each side, it is adopted only
-if its tasks had no more problems (a failed check, a miscounted slice, a
-report that needed repair or never became usable, an overflow) and used no
-more than 1.15 times the prompt tokens (per range unit, for slices).
-Otherwise it is retired. An adopted
+for a significant benefit: fewer problems (a failed check, a miscounted
+slice, a report that needed repair or never became usable, an overflow) by
+a one-sided exact test at 0.05, or fewer prompt tokens per range unit
+(per task, for other tasks) by a Welch t of 2 with no more problems.
+Significantly more problems or cost retires it, and so does no measurable
+effect once both sides reach `trialMax` (default 24) tasks. An adopted
 note whose later tasks do clearly worse than the trial's tasks without it is
 retired as well. Adopted notes are collected in a draft skill
 (`skill-drafts/<specialist>/SKILL.md` in the team store) that the plugin

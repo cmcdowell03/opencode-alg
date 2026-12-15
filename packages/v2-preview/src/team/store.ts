@@ -216,7 +216,9 @@ export type LessonEntry = {
  * Tasks in one arm of a trial: how many, how many had a problem, their work-stage prompt tokens, the range units they
  * covered, and how many had no units (tasks that were not range slices).
  */
-export type TrialArm = { tasks: number; problems: number; tokens: number; units?: number; unitless?: number }
+export type TrialArm = { tasks: number; problems: number; tokens: number; units?: number; unitless?: number
+  /** Each task's prompt tokens and range units (0 for a task that was not a slice), for the cost test. */
+  samples?: [number, number][] }
 export type LessonTrial = {
   started: number
   with: TrialArm
@@ -242,6 +244,8 @@ export type ScoreRow = {
 const MAX_LESSONS = 500
 const MAX_RUN_FILES = 200
 const MAX_SOURCES = 10
+/** Cost samples kept per trial arm. */
+const MAX_SAMPLES = 200
 /** Most lessons one worker is asked to confirm. */
 export const CANDIDATES = 4
 
@@ -286,8 +290,82 @@ export function trialCost(a: TrialArm, b: TrialArm) {
   const perUnit = !a.unitless && !b.unitless && !!a.units && !!b.units
   return perUnit ? { per: "unit" as const, a: a.tokens / a.units!, b: b.tokens / b.units! } : { per: "task" as const, a: meanTokens(a), b: meanTokens(b) }
 }
-/** A note whose tasks used more than this many times the prompt tokens of tasks without it is retired. */
-export const TRIAL_COST = 1.15
+/** One-sided significance a trial needs to call a difference in problems. */
+export const SIGNIFICANCE = 0.05
+/** Welch t a trial needs to call a difference in cost. */
+export const T_CRITICAL = 2
+
+/** P(X >= k) for X hypergeometric: k or more of `total` problems falling in an arm of `n` of `all` tasks. */
+export function hypergeometricTail(k: number, n: number, total: number, all: number) {
+  const lf = (x: number) => { let s = 0; for (let i = 2; i <= x; i++) s += Math.log(i); return s }
+  const choose = (a: number, b: number) => b < 0 || b > a ? -Infinity : lf(a) - lf(b) - lf(a - b)
+  let p = 0
+  for (let i = k; i <= Math.min(n, total); i++) p += Math.exp(choose(total, i) + choose(all - total, n - i) - choose(all, n))
+  return Math.min(1, p)
+}
+
+/**
+ * Each arm's cost values for the cost test: prompt tokens per unit when every sample is a range slice, leaving out
+ * slices under half the median size (a probe or a remainder costs more per unit for its size, not for the note);
+ * otherwise prompt tokens per task.
+ */
+export function trialCosts(a: TrialArm, b: TrialArm): { per: "unit" | "task"; a: number[]; b: number[] } {
+  const all = [...a.samples ?? [], ...b.samples ?? []]
+  if (all.length && all.every(([, units]) => units > 0)) {
+    const sizes = all.map(([, units]) => units).sort((x, y) => x - y)
+    const floor = sizes[Math.floor((sizes.length - 1) / 2)]! / 2
+    const per = (arm: TrialArm) => (arm.samples ?? []).filter(([, units]) => units >= floor).map(([tokens, units]) => tokens / units)
+    return { per: "unit", a: per(a), b: per(b) }
+  }
+  return { per: "task", a: (a.samples ?? []).map(([tokens]) => tokens), b: (b.samples ?? []).map(([tokens]) => tokens) }
+}
+
+/** Welch's t for the difference of two means; 0 with too few values, infinite when both spreads are zero. */
+export function welch(a: number[], b: number[]) {
+  if (a.length < 2 || b.length < 2) return 0
+  const stats = (xs: number[]) => {
+    const m = xs.reduce((s, x) => s + x, 0) / xs.length
+    return { m, v: xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1) / xs.length }
+  }
+  const x = stats(a), y = stats(b)
+  const se = Math.sqrt(x.v + y.v)
+  return se > 0 ? (x.m - y.m) / se : x.m === y.m ? 0 : x.m > y.m ? Infinity : -Infinity
+}
+
+/**
+ * Decide a note's trial. Slices of the same run differ by 20 to 40 percent in prompt tokens per unit, so a note is
+ * adopted only for a significant benefit: fewer problems (one-sided exact test), or a lower cost (Welch t) with no
+ * more problems. Significantly more problems or cost retires it, as does no measurable effect once both arms reach
+ * `max` tasks. Returns undefined while the trial goes on.
+ */
+export function decideTrial(t: LessonTrial, min: number, max: number): { result: "adopted" | "retired"; reason: string } | undefined {
+  const shown = (arm: TrialArm) => arm.problems + " of " + arm.tasks
+  if (t.with.problems >= 2 && t.without.problems === 0 && t.without.tasks >= 2) {
+    return { result: "retired", reason: "tasks given the note had problems (" + shown(t.with) + ") and tasks without it had none (" + shown(t.without) + ")" }
+  }
+  if (t.with.tasks < min || t.without.tasks < min) return undefined
+  const all = t.with.tasks + t.without.tasks, problems = t.with.problems + t.without.problems
+  const costs = trialCosts(t.with, t.without)
+  const tStat = welch(costs.a, costs.b)
+  const mean = (xs: number[]) => xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length).toLocaleString("en-US") : "-"
+  const cost = "prompt tokens per " + costs.per + " " + mean(costs.a) + " with it against " + mean(costs.b) + " without (t " +
+    (Number.isFinite(tStat) ? tStat.toFixed(1) : tStat > 0 ? "inf" : "-inf") + ")"
+  if (hypergeometricTail(t.with.problems, t.with.tasks, problems, all) < SIGNIFICANCE) {
+    return { result: "retired", reason: "more problems with the note: " + shown(t.with) + " against " + shown(t.without) }
+  }
+  if (hypergeometricTail(t.without.problems, t.without.tasks, problems, all) < SIGNIFICANCE) {
+    return { result: "adopted", reason: "fewer problems with the note: " + shown(t.with) + " against " + shown(t.without) + "; " + cost }
+  }
+  if (tStat >= T_CRITICAL) return { result: "retired", reason: "tasks with the note cost more: " + cost }
+  if (tStat <= -T_CRITICAL && rate(t.with) <= rate(t.without)) {
+    return { result: "adopted", reason: "tasks with the note cost less, with no more problems (" + shown(t.with) + " against " + shown(t.without) + "): " + cost }
+  }
+  if (t.with.tasks >= max && t.without.tasks >= max) {
+    return { result: "retired", reason: "no measurable effect after " + t.with.tasks + " and " + t.without.tasks + " tasks: problems " +
+      shown(t.with) + " against " + shown(t.without) + "; " + cost }
+  }
+  return undefined
+}
 /** After adoption, a problem rate this far above the trial's tasks without the note retires it. */
 export const REGRESSION = 0.25
 const draftEvidence = (e: LessonEntry) => {
@@ -562,7 +640,9 @@ export class TeamStore {
    * adopted notes it carried. Adopts or retires a note once both arms have enough tasks; retires an adopted note
    * whose tasks have since done clearly worse than the trial's tasks without it. Returns what changed.
    */
-  trialOutcome(input: { specialist: string; notes: NonNullable<TaskState["notes"]>; problem: boolean; tokens: number; units?: number; tasks: number }) {
+  trialOutcome(input: { specialist: string; notes: NonNullable<TaskState["notes"]>; problem: boolean; tokens: number; units?: number; tasks: number
+    /** Tasks on each side after which a note with no measurable effect is retired. */
+    max?: number }) {
     return this.serial(() => {
       const entries = this.lessons()
       const changed: { lesson: string; result: "adopted" | "retired"; reason: string }[] = []
@@ -572,6 +652,7 @@ export class TeamStore {
         arm.tokens += input.tokens
         if (input.units) arm.units = (arm.units ?? 0) + input.units
         else arm.unitless = (arm.unitless ?? 0) + 1
+        arm.samples = [...arm.samples ?? [], [input.tokens, input.units ?? 0] as [number, number]].slice(-MAX_SAMPLES)
       }
       const books = this.playbooks()
       const end = (entry: LessonEntry, result: "adopted" | "retired", reason: string) => {
@@ -589,16 +670,8 @@ export class TeamStore {
       if (trial?.trial) {
         const t = trial.trial
         add(input.notes.trial!.arm === "with" ? t.with : t.without)
-        const shown = (arm: TrialArm) => arm.problems + " of " + arm.tasks
-        if (t.with.problems >= 2 && t.without.problems === 0 && t.without.tasks >= 2) {
-          end(trial, "retired", "tasks given the note had problems (" + shown(t.with) + ") and tasks without it had none (" + shown(t.without) + ")")
-        } else if (t.with.tasks >= input.tasks && t.without.tasks >= input.tasks) {
-          const cost = trialCost(t.with, t.without)
-          if (rate(t.with) > rate(t.without)) end(trial, "retired", "more problems with the note: " + shown(t.with) + " against " + shown(t.without))
-          else if (cost.a > TRIAL_COST * cost.b) end(trial, "retired", "tasks with the note used " +
-            (cost.a / cost.b).toFixed(2) + " times the prompt tokens per " + cost.per + " of tasks without it")
-          else end(trial, "adopted", "no more problems with the note (" + shown(t.with) + ") than without (" + shown(t.without) + ")")
-        }
+        const decision = decideTrial(t, input.tasks, Math.max(input.tasks, input.max ?? 4 * input.tasks))
+        if (decision) end(trial, decision.result, decision.reason)
       }
       for (const id of input.notes.adopted) {
         const entry = entries.find(e => e.id === id && e.status === "promoted" && e.trial?.result === "adopted")

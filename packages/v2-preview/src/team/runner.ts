@@ -683,7 +683,7 @@ export class TeamRunner {
     const problem = task.status !== "done" || task.repaired || (task.mismatched ?? 0) > 0 || (task.overflowed ?? 0) > 0 ||
       task.history.some(h => h.verdict === "fail" || h.invalid)
     const changed = await this.deps.store.trialOutcome({ specialist: task.specialist, notes: task.notes, problem,
-      tokens: task.workTokens ?? 0, ...(task.units !== undefined ? { units: task.units } : {}), tasks: this.deps.config.learning.trialTasks })
+      tokens: task.workTokens ?? 0, ...(task.units !== undefined ? { units: task.units } : {}), tasks: this.deps.config.learning.trialTasks, max: this.deps.config.learning.trialMax })
     if (changed.length) run.learned = [...run.learned ?? [], ...changed]
   }
 

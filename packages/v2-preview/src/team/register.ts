@@ -39,6 +39,8 @@ export function ownerBriefing(contextTokens?: number) {
     "ALG team: alg_team runs specialist sub-agents. Each worker starts with a fresh context of its own. The plugin collects their reports " +
       "and returns only a short result to you, so work done by workers does not fill your context.",
     "Using the team is part of doing the task yourself: you need no permission for it, and a task being large is never a reason to stop or to ask.",
+    // Terra twice read one record of 240 and declined "with the tools available here", without calling alg_team.
+    "alg_team is one of your tools in this session: never answer that the sources are too many to cover with the tools you have; dispatch them.",
     (contextTokens ? "Your own context holds about " + contextTokens.toLocaleString("en-US") + " tokens. " : "") +
       "When it fills it is compacted: what you have read is replaced by a summary, and exact details such as running counts can be lost.",
     "Before reading a large set of sources, size it: count the sources and read one. If the whole set would take more than about half your " +

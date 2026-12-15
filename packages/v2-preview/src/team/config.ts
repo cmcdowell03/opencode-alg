@@ -46,9 +46,11 @@ export const teamConfigSchema = z.object({
     promotion: z.enum(["off", "owner", "corroborated", "verified"]).default("owner"),
     minCorroboration: z.number().int().min(2).max(10).default(2),
     playbookChars: z.number().int().min(200).max(4000).default(1500),
-    /** Tasks needed with and without a note on trial before it is adopted or retired. */
+    /** Tasks needed with and without a note on trial before it can be adopted or retired. */
     trialTasks: z.number().int().min(2).max(50).default(6),
-  }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500, trialTasks: 6 }),
+    /** Tasks on each side after which a note with no measurable benefit or harm is retired. */
+    trialMax: z.number().int().min(4).max(200).default(24),
+  }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500, trialTasks: 6, trialMax: 24 }),
   /**
    * Range fan-outs sized from measured worker context use. Off by default. When measured, the plugin
    * records how full each slice's worker got, keeps that as a fact per specialist and model, and cuts

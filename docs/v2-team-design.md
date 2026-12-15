@@ -233,14 +233,26 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   task had a problem if a check failed, its units_read was wrong, its report
   needed repair or never became usable, its worker overflowed, or it ended
   without a result; slices the plugin cut again are left out. With
-  `trialTasks` tasks on each side the note is adopted if its side had no
-  higher problem rate and no more than 1.15 times the prompt tokens (for range
-  slices, per unit over all of a side's slices, so that a small probe slice
-  on one side does not make it look cheaper); two
-  problems with the note against none without retire it early. An adopted
-  note is watched: once twice `trialTasks` later tasks carried it, a problem
-  rate 0.25 above the trial's side without it retires it. A retired note is
-  not tried again.
+  `trialTasks` tasks on each side a note is decided only on a significant
+  difference: fewer problems by a one-sided exact (hypergeometric) test at
+  0.05 adopts it; more problems retires it; prompt tokens per unit (for
+  range slices; per task otherwise) lower by a Welch t of 2, with no more
+  problems, adopts it, and higher retires it. Slices under half the median
+  size (a probe, a remainder) are left out of the cost test, since they cost
+  more per unit for their size. With no significant difference by
+  `trialMax` tasks on each side (default 24) the note is retired as having
+  no measurable effect, so that neutral notes do not fill prompts. Two
+  problems with the note against none without still retire it early. An
+  adopted note is watched: once twice `trialTasks` later tasks carried it, a
+  problem rate 0.25 above the trial's side without it retires it. A retired
+  note is not tried again.
+- The first rule (no more problems and at most 1.15 times the tokens, after
+  6 tasks a side) adopted two Sol counter notes at `972c750` that cost
+  1.09 and 1.14 times as much with no problems on either side. Slices of one
+  run differ by 20 to 40 percent in prompt tokens per unit (12 to 63 percent
+  over the learning studies), so a ratio over 6 slices a side has a spread of
+  10 to 25 percent: that rule adopted notes it could not tell from noise,
+  and adopted costlier ones as readily as cheaper.
 - Adopted notes are written to `skill-drafts/<specialist>/SKILL.md` with
   their evidence. The plugin does not install the draft; the owner is told
   where it is so that the user can review it. Notes tell workers that their
@@ -265,6 +277,10 @@ the team needs no permission and that size is never a reason to stop, and to
 dispatch the whole set in one run rather than splitting it between itself
 and workers. If a turn fills half its context or is compacted before the
 team has been used, a notice repeats this.
+Twice in the notes studies Terra read one record of 240 and answered that it
+could not cover them "with the tools available here", without calling
+`alg_team`; the briefing now also says that `alg_team` is one of its tools
+and that this is never the answer.
 
 ### 8. Verified facts and measured sizing (opt-in)
 
