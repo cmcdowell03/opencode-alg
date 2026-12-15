@@ -216,6 +216,18 @@ test("each slice's worker reports units_read, and the plugin checks it before th
   expect(digest.next).toContain("checked each slice's units_read against its assignment: 240 units, each read once")
 })
 
+test("a checker is told that units_read is the plugin's key and already checked", async () => {
+  const teamStore = await store()
+  const port = new Port(linear(3000, 180))
+  await execute(teamStore, port, [count(0, 239, 5, { check: { specialist: "verifier", sample: 2 } })], "team-" + "f".repeat(16))
+  const checks = port.prompts.filter(p => p.includes("checker on an ALG team"))
+  expect(checks).toHaveLength(2)
+  for (const prompt of checks) {
+    expect(prompt).toMatch(/The plugin told the worker to report in data the key "units_read" \(how many of the slice's \d+ units, \d+ to \d+, it read\)/)
+    expect(prompt).toContain("do not fail the report for it")
+  }
+})
+
 test("a slice that keeps misreporting its units does not count", async () => {
   const teamStore = await store()
   const port = new Port(linear(3000, 180), (units, item) => item === "5-47" ? units - 1 : units)

@@ -78,7 +78,8 @@ export function sizingBriefing(facts: readonly FactEntry[], target: number, reco
   })
   return "ALG team sizing: the plugin cuts range fan-outs itself from measured worker context use, so give the whole range in one task. " +
     "The size you give is used only for a first probe slice when nothing has been measured; the result says how the range was cut. " +
-    "Each slice's worker also reports units_read, which the plugin checks against its slice before its numbers count." +
+    "Each slice's worker also reports units_read, which the plugin checks against its slice before its numbers count. " +
+    "The plugin asks workers and checkers for it itself, so leave units_read out of the task text." +
     (known.length ? " Measured on earlier runs (recorded data): " + known.join("; ") + "." : "") +
     (checked.length ? " Independent checks on earlier runs (recorded data): " + checked.join("; ") + "." : "")
 }

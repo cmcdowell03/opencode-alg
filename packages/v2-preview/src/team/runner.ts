@@ -377,11 +377,11 @@ export class TeamRunner {
     const marker = JSON.stringify([run.runId, task.id, task.attempt, kind])
     const data = !checking && needsData(run, task)
     let text: string
+    const units = !fresh || !checksUnits(run, task) ? {} : { units: { count: task.units!, from: bounds(task.item!).from, to: bounds(task.item!).to } }
     if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker", { data })
-    else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...(notes ? { playbook: notes } : {}) })
+    else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...units, ...(notes ? { playbook: notes } : {}) })
     else {
       const byId = new Map(run.tasks.map(t => [t.id, t]))
-      const units = checksUnits(run, task) ? { units: { count: task.units!, from: bounds(task.item!).from, to: bounds(task.item!).to } } : {}
       text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}), ...units,
         dependencies: task.depends_on.map(id => byId.get(id)!), ...(notes ? { playbook: notes } : {}) })
     }

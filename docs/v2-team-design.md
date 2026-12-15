@@ -279,6 +279,13 @@ totals. This came from a live run: one Sol worker reported 33 records for a
 32-record slice, its other counts were right, and the orchestrator, unable to
 tell, counted all 720 records again at about 2.5 times the cost.
 
+A checker is told the same: the plugin asked for `units_read`, has checked
+it, and the key belongs in data whatever the task says about data keys. The
+owner is told to leave `units_read` out of its task. Without this, a live Sol
+run wrote "no other numeric keys in data. Report units_read separately" into
+its task; its checker recounted two slices, found every count right, and
+failed both three times for the key, costing about 170,000 tokens.
+
 Checker verdicts are the second record the plugin keeps itself: the
 scoreboard counts, per specialist and model, how often its checked reports
 passed, failed or were inconclusive. In the first live learning runs the
