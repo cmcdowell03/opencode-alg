@@ -1006,6 +1006,22 @@ are injected into later worker prompts as field notes, capped by
 person to write the skill. `feedback` rates a task's report
 useful/wrong/unused, and `roster` shows each specialist's track record.
 
+`"verified"` promotion tests a lesson before workers rely on it. A reworded
+lesson counts for the one already held, and a lesson that only restates its
+task is dropped. A worker lesson proposed in `minCorroboration` separate
+runs, never rated wrong and citing no numbers goes on trial: alternate
+slices of that specialist's fan-outs get it, the rest do not. After
+`trialTasks` (default 6) finished tasks on each side, it is adopted only
+if its tasks had no more problems (a failed check, a miscounted slice, a
+report that needed repair or never became usable, an overflow) and used no
+more than 1.15 times the prompt tokens. Otherwise it is retired. An adopted
+note whose later tasks do clearly worse than the trial's tasks without it is
+retired as well. Adopted notes are collected in a draft skill
+(`skill-drafts/<specialist>/SKILL.md` in the team store) that the plugin
+never installs; `lessons` lists it and the owner is told to mention it to
+the user. A check sample of two or more always covers slices on both sides
+of a trial.
+
 **Measured sizing.** With `"sizing": { "mode": "measured" }` (off by
 default; `target` 0.1 to 0.6, default 0.33) the plugin cuts range fan-outs
 itself. From the host's own token counts it records each slice worker's

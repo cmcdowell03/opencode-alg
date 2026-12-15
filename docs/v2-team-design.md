@@ -194,6 +194,32 @@ repeating; a lesson's count is the number of distinct runs that reported it.
 - `skill_gap` lessons are surfaced separately as candidate skills or
   specialists. Adding a skill or specialist changes permissions, so it stays
   a configuration change made by the user.
+- Policy `verified` (opt-in) replaces corroboration with a trial. The first
+  learning study showed why corroboration alone did not work: Sol's workers
+  left 87 lessons and Terra's 31, none of them in two runs, because each
+  worker words the same advice differently, and many lessons only repeated
+  the owner's task. Under `verified`, a lesson whose content words mostly
+  match one already held, with the same negations, counts for that one; a
+  lesson whose words are mostly in its own task is dropped; a lesson citing
+  numbers is kept but never tried automatically.
+- A trial gives one note at a time per worker specialist to alternate slices
+  of its fan-outs (the side starts from the run's ID, so one-slice runs fall
+  either way). Each finished task counts once, for the side it was on. A
+  task had a problem if a check failed, its units_read was wrong, its report
+  needed repair or never became usable, its worker overflowed, or it ended
+  without a result; slices the plugin cut again are left out. With
+  `trialTasks` tasks on each side the note is adopted if its side had no
+  higher problem rate and no more than 1.15 times the prompt tokens; two
+  problems with the note against none without retire it early. An adopted
+  note is watched: once twice `trialTasks` later tasks carried it, a problem
+  rate 0.25 above the trial's side without it retires it. A retired note is
+  not tried again.
+- Adopted notes are written to `skill-drafts/<specialist>/SKILL.md` with
+  their evidence. The plugin does not install the draft; the owner is told
+  where it is so that the user can review it. Notes tell workers that their
+  task takes precedence, and a check sample of two or more covers both sides
+  of a trial, so that a note that misleads on a look-alike task can fail a
+  check.
 
 ### 7. Dispatch policy for the orchestrator
 

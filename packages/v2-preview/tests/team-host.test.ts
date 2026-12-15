@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
-import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerTeam, settleTranscript, sizingBriefing,
+import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerTeam, settleTranscript, notesBriefing, sizingBriefing,
   TEAM_SESSION_PREFIX, verbatimRecord } from "../src/team/register.ts"
 
 type Context = Plugin.Context
@@ -272,6 +272,9 @@ test("the owner is told the plugin sizes range fan-outs, and what it has measure
   const checks = sizingBriefing([], 0.33, records)
   expect(checks).toContain("counter on openai/sol passed 29 of 29, so the plugin checks at most 2 slices of its sized fan-outs")
   expect(checks).toContain("counter on openai/terra passed 11 of 12; every slice you ask to check is checked")
+  expect(notesBriefing([])).toBeUndefined()
+  expect(notesBriefing([{ specialist: "counter", path: "/p/SKILL.md", notes: 2 }])).toContain(
+    "counter has 2 adopted notes, collected in a draft skill at /p/SKILL.md. The drafts are not installed")
 })
 
 test("a turn in which the worker was compacted is marked as out of context", () => {

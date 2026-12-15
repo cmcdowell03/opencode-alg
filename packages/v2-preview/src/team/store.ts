@@ -54,6 +54,10 @@ export type TaskState = {
   mismatched?: number
   /** A slice whose units were cut again into other slices; it is not part of the fan-out's result. */
   superseded?: true
+  /** Notes this task's worker was given under verified promotion, and the arm of the note on trial. */
+  notes?: { adopted: string[]; trial?: { lesson: string; arm: "with" | "without" }; scored?: true }
+  /** Prompt tokens of this task's work and repair stages (uncached plus cached), without its checks. */
+  workTokens?: number
 }
 
 /** How the plugin cut a range fan-out. */
@@ -96,6 +100,8 @@ export type RunState = {
   tasks: TaskState[]
   /** Fan-out tasks by id. With reduce, the host combines the slices' data. */
   fans?: Record<string, FanState>
+  /** Notes this run's tasks adopted or retired at the end of a trial. */
+  learned?: { lesson: string; result: "adopted" | "retired"; reason: string }[]
 }
 
 /** One finished range slice, measured by the plugin from its worker's own requests. */
@@ -189,12 +195,31 @@ export type LessonEntry = {
   models: string[]
   first: number
   last: number
-  status: "inbox" | "promoted" | "retired"
+  status: "inbox" | "trial" | "promoted" | "retired"
   useful: number
   wrong: number
+  /** Reworded copies merged into this lesson under verified promotion. */
+  variants?: number
+  /** Cites numbers, so it may carry one run's data: never tried automatically. */
+  specific?: true
+  /** The plugin's trial of this note: tasks given it against tasks of the same specialist that were not. */
+  trial?: LessonTrial
 }
 
-export type PlaybookEntry = { lesson: string; kind: LessonKind; text: string; by: "owner" | "auto"; at: number }
+/** Tasks in one arm of a trial: how many, how many had a problem, and their work-stage prompt tokens. */
+export type TrialArm = { tasks: number; problems: number; tokens: number }
+export type LessonTrial = {
+  started: number
+  with: TrialArm
+  without: TrialArm
+  /** Tasks given the note after it was adopted. */
+  after?: TrialArm
+  ended?: number
+  result?: "adopted" | "retired"
+  reason?: string
+}
+
+export type PlaybookEntry = { lesson: string; kind: LessonKind; text: string; by: "owner" | "auto" | "trial"; at: number }
 export type Playbook = { revision: string; entries: PlaybookEntry[] }
 
 export type ScoreRow = {
@@ -212,6 +237,47 @@ const MAX_SOURCES = 10
 const emptyPlaybook = (): Playbook => ({ revision: "none", entries: [] })
 export const playbookRevision = (entries: PlaybookEntry[]) =>
   entries.length ? sha256(JSON.stringify(entries.map(e => [e.kind, e.text]))).slice(0, 12) : "none"
+
+const STOP_WORDS = new Set(("a an the and or of to in for by on at with its it is are be each every before after then than do does from as " +
+  "that this into per one your you use using when any all".split(" ")))
+const NEGATIONS = new Set(["not", "no", "never", "without", "only", "except", "excluding", "unless", "nor", "dont", "doesnt", "isnt"])
+/** Content words of a lesson, lightly stemmed, for telling rewordings apart from different advice. */
+export function lessonWords(text: string) {
+  return new Set(text.toLowerCase().replace(/[’']/g, "").split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w.length > 2 && !STOP_WORDS.has(w)).map(w => w.replace(/(ings|ing|ed|es|s)$/, "")))
+}
+/** Share of words two lessons have in common that marks one as a rewording of the other. */
+export const REWORDING = 0.6
+/** Share of a lesson's words found in its task that marks it as the task restated. */
+export const ECHO = 0.8
+export function rewords(a: string, b: string) {
+  const x = lessonWords(a), y = lessonWords(b)
+  const negations = (s: Set<string>) => [...s].filter(w => NEGATIONS.has(w)).sort().join(" ")
+  if (negations(x) !== negations(y)) return false
+  let shared = 0
+  for (const w of x) if (y.has(w)) shared++
+  return shared / ((x.size + y.size - shared) || 1) >= REWORDING
+}
+export function echoesTask(lesson: string, task: string) {
+  const words = [...lessonWords(lesson)].filter(w => !NEGATIONS.has(w))
+  if (words.length < 3) return false
+  const source = lessonWords(task)
+  return words.filter(w => source.has(w)).length / words.length >= ECHO
+}
+const trialArm = (): TrialArm => ({ tasks: 0, problems: 0, tokens: 0 })
+const rate = (arm: TrialArm) => arm.tasks ? arm.problems / arm.tasks : 0
+const meanTokens = (arm: TrialArm) => arm.tasks ? arm.tokens / arm.tasks : 0
+/** A note whose tasks used more than this many times the prompt tokens of tasks without it is retired. */
+export const TRIAL_COST = 1.15
+/** After adoption, a problem rate this far above the trial's tasks without the note retires it. */
+export const REGRESSION = 0.25
+const draftEvidence = (e: LessonEntry) => {
+  const t = e.trial!
+  return "proposed in " + e.count + " runs; on trial " + t.with.problems + " of " + t.with.tasks + " tasks with it had a problem, " +
+    t.without.problems + " of " + t.without.tasks + " without; mean prompt tokens " + Math.round(meanTokens(t.with)).toLocaleString("en-US") +
+    " against " + Math.round(meanTokens(t.without)).toLocaleString("en-US") +
+    (t.after?.tasks ? "; since adoption " + t.after.problems + " of " + t.after.tasks : "")
+}
 
 export function lessonKey(specialist: string, kind: string, text: string) {
   const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
@@ -314,20 +380,30 @@ export class TeamStore {
     return this.read<{ entries: LessonEntry[] }>("lessons.json", () => ({ entries: [] })).entries
   }
 
-  /** Add lessons from one report. Duplicates corroborate: count is the number of distinct runs. */
-  harvest(input: { run: string; task: string; specialist: string; model: string; lessons: Lesson[] }) {
+  /**
+   * Add lessons from one report. Duplicates corroborate: count is the number of distinct runs. With merge
+   * (verified promotion), a rewording of a lesson already held counts for it, and a lesson that only restates
+   * its task is dropped.
+   */
+  harvest(input: { run: string; task: string; specialist: string; model: string; lessons: Lesson[]; merge?: { taskText: string } }) {
     if (!input.lessons.length) return Promise.resolve([] as LessonEntry[])
     return this.serial(() => {
       const entries = this.lessons()
       const touched: LessonEntry[] = []
       const now = Date.now()
       for (const lesson of input.lessons) {
+        if (input.merge && lesson.kind !== "skill_gap" && echoesTask(lesson.text, input.merge.taskText)) continue
         const id = lessonKey(input.specialist, lesson.kind, lesson.text)
         let entry = entries.find(e => e.id === id)
+        if (!entry && input.merge) {
+          entry = entries.find(e => e.specialist === input.specialist && e.kind === lesson.kind && rewords(e.text, lesson.text))
+          if (entry) entry.variants = (entry.variants ?? 0) + 1
+        }
         if (!entry) {
           entry = { id, specialist: input.specialist, kind: lesson.kind, text: lesson.text,
             ...(lesson.applies_to ? { applies_to: lesson.applies_to } : {}), count: 0, runs: [], sources: [],
-            models: [], first: now, last: now, status: "inbox", useful: 0, wrong: 0 }
+            models: [], first: now, last: now, status: "inbox", useful: 0, wrong: 0,
+            ...(/\d{2,}/.test(lesson.text) ? { specific: true as const } : {}) }
           entries.push(entry)
         }
         if (!entry.runs.includes(input.run)) {
@@ -347,9 +423,9 @@ export class TeamStore {
 
   private bounded(entries: LessonEntry[]) {
     if (entries.length <= MAX_LESSONS) return entries
-    // Keep promoted lessons; evict the least corroborated, then the oldest.
-    const keep = entries.filter(e => e.status === "promoted")
-    const rest = entries.filter(e => e.status !== "promoted").sort((a, b) => b.count - a.count || b.last - a.last)
+    // Keep promoted lessons and the one on trial; evict the least corroborated, then the oldest.
+    const keep = entries.filter(e => e.status === "promoted" || e.status === "trial")
+    const rest = entries.filter(e => e.status !== "promoted" && e.status !== "trial").sort((a, b) => b.count - a.count || b.last - a.last)
     return [...keep, ...rest].slice(0, MAX_LESSONS)
   }
 
@@ -400,6 +476,115 @@ export class TeamStore {
     })
   }
 
+  // Trials ------------------------------------------------------------------
+
+  /**
+   * The note on trial for a specialist, starting one when none is: the most corroborated inbox lesson seen in
+   * enough separate runs, never rated wrong, that cites no numbers. One note is tried at a time per specialist.
+   */
+  trialFor(specialist: string, minRuns: number): Promise<LessonEntry | undefined> {
+    return this.serial(() => {
+      const entries = this.lessons()
+      const current = entries.find(e => e.specialist === specialist && e.status === "trial")
+      if (current) return current
+      const next = entries.filter(e => e.specialist === specialist && e.status === "inbox" && e.kind !== "skill_gap" &&
+        e.wrong === 0 && !e.specific && e.count >= minRuns).sort((a, b) => b.count - a.count || a.first - b.first)[0]
+      if (!next) return undefined
+      next.status = "trial"
+      next.trial = { started: Date.now(), with: trialArm(), without: trialArm() }
+      this.write("lessons.json", { entries })
+      return next
+    })
+  }
+
+  /**
+   * Count one finished task toward the trial of the note it was or was not given, and toward the record of the
+   * adopted notes it carried. Adopts or retires a note once both arms have enough tasks; retires an adopted note
+   * whose tasks have since done clearly worse than the trial's tasks without it. Returns what changed.
+   */
+  trialOutcome(input: { specialist: string; notes: NonNullable<TaskState["notes"]>; problem: boolean; tokens: number; tasks: number }) {
+    return this.serial(() => {
+      const entries = this.lessons()
+      const changed: { lesson: string; result: "adopted" | "retired"; reason: string }[] = []
+      const add = (arm: TrialArm) => { arm.tasks++; arm.problems += input.problem ? 1 : 0; arm.tokens += input.tokens }
+      const books = this.playbooks()
+      const end = (entry: LessonEntry, result: "adopted" | "retired", reason: string) => {
+        entry.status = result === "adopted" ? "promoted" : "retired"
+        entry.trial = { ...entry.trial!, ended: Date.now(), result, reason }
+        const book = books[entry.specialist] ?? emptyPlaybook()
+        book.entries = result === "adopted"
+          ? [...book.entries.filter(e => e.lesson !== entry.id), { lesson: entry.id, kind: entry.kind, text: entry.text, by: "trial", at: Date.now() }]
+          : book.entries.filter(e => e.lesson !== entry.id)
+        book.revision = playbookRevision(book.entries)
+        books[entry.specialist] = book
+        changed.push({ lesson: entry.id, result, reason })
+      }
+      const trial = input.notes.trial && entries.find(e => e.id === input.notes.trial!.lesson && e.status === "trial")
+      if (trial?.trial) {
+        const t = trial.trial
+        add(input.notes.trial!.arm === "with" ? t.with : t.without)
+        const shown = (arm: TrialArm) => arm.problems + " of " + arm.tasks
+        if (t.with.problems >= 2 && t.without.problems === 0 && t.without.tasks >= 2) {
+          end(trial, "retired", "tasks given the note had problems (" + shown(t.with) + ") and tasks without it had none (" + shown(t.without) + ")")
+        } else if (t.with.tasks >= input.tasks && t.without.tasks >= input.tasks) {
+          if (rate(t.with) > rate(t.without)) end(trial, "retired", "more problems with the note: " + shown(t.with) + " against " + shown(t.without))
+          else if (meanTokens(t.with) > TRIAL_COST * meanTokens(t.without)) end(trial, "retired", "tasks with the note used " +
+            (meanTokens(t.with) / meanTokens(t.without)).toFixed(2) + " times the prompt tokens of tasks without it")
+          else end(trial, "adopted", "no more problems with the note (" + shown(t.with) + ") than without (" + shown(t.without) + ")")
+        }
+      }
+      for (const id of input.notes.adopted) {
+        const entry = entries.find(e => e.id === id && e.status === "promoted" && e.trial?.result === "adopted")
+        if (!entry) continue
+        const t = entry.trial!
+        t.after = t.after ?? trialArm()
+        add(t.after)
+        if (t.after.tasks >= 2 * input.tasks && rate(t.after) > rate(t.without) + REGRESSION) end(entry, "retired",
+          "since adoption " + t.after.problems + " of " + t.after.tasks + " tasks had a problem, against " + t.without.problems + " of " +
+          t.without.tasks + " without the note on trial")
+      }
+      this.write("lessons.json", { entries })
+      if (changed.length) {
+        this.write("playbooks.json", books)
+        for (const specialist of new Set(changed.map(c => entries.find(e => e.id === c.lesson)!.specialist))) this.writeDraft(specialist, entries)
+      }
+      return changed
+    })
+  }
+
+  /** Path of the draft skill holding a specialist's adopted notes. It is written for the user to review, never installed. */
+  draftPath(specialist: string) {
+    return this.path("skill-drafts", specialist, "SKILL.md")
+  }
+
+  /** Specialists with a draft skill, and how many adopted notes it holds. */
+  drafts(): { specialist: string; path: string; notes: number }[] {
+    const adopted = this.lessons().filter(e => e.status === "promoted" && e.trial?.result === "adopted")
+    return [...new Set(adopted.map(e => e.specialist))].map(specialist => ({ specialist, path: this.draftPath(specialist),
+      notes: adopted.filter(e => e.specialist === specialist).length })).filter(d => existsSync(d.path))
+  }
+
+  private writeDraft(specialist: string, entries: LessonEntry[]) {
+    const adopted = entries.filter(e => e.specialist === specialist && e.status === "promoted" && e.trial?.result === "adopted")
+    const file = this.draftPath(specialist)
+    if (!adopted.length) { rmSync(file, { force: true }); return }
+    atomicWriteFile(file, [
+      "---",
+      "name: alg-" + specialist + "-field-notes",
+      "description: Field notes the ALG team verified for its " + specialist + " specialist. A draft for review; the plugin does not install it.",
+      "---",
+      "",
+      "# " + specialist + " field notes (draft)",
+      "",
+      "Workers proposed each note in separate runs. The plugin then gave it to about half of this specialist's later tasks",
+      "and adopted it because those tasks had no more problems (failed checks, miscounted slices, unusable reports) than the",
+      "rest and did not cost more. The task you are given takes precedence over any note.",
+      "",
+      ...adopted.flatMap(e => ["- (" + e.kind + ") " + e.text, "  Evidence: " + draftEvidence(e) + "."]),
+      "",
+    ].join("\n"))
+  }
+
   retire(ids: string[]): Promise<string[]> {
     return this.serial(() => {
       const entries = this.lessons()
@@ -419,6 +604,7 @@ export class TeamStore {
       if (retired.length) {
         this.write("playbooks.json", books)
         this.write("lessons.json", { entries })
+        for (const specialist of new Set(retired.map(id => entries.find(e => e.id === id)!.specialist))) this.writeDraft(specialist, entries)
       }
       return retired
     })

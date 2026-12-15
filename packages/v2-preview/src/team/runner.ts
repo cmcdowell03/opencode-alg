@@ -2,7 +2,7 @@ import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
-import { addTokens, noTokens, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
+import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 /** Prompt tokens of a worker's first and fullest request, as the host counted them. */
@@ -72,7 +72,10 @@ export type SizingPlan = {
 function sampled(count: number, sample: number | undefined, seed: string) {
   if (!sample || sample >= count) return undefined
   const start = parseInt(sha256(seed).slice(0, 8), 16)
-  return new Set(Array.from({ length: sample }, (_, i) => (start + Math.floor(i * count / sample)) % count))
+  const picks = Array.from({ length: sample }, (_, i) => (start + Math.floor(i * count / sample)) % count)
+  // Two or more checks cover odd and even slices alike: a note on trial goes to every other slice of a fan-out.
+  if (sample >= 2 && picks.every(p => p % 2 === picks[0]! % 2)) picks[1] = picks[1]! + 1 < count ? picks[1]! + 1 : picks[1]! - 1
+  return new Set(picks)
 }
 export const runInputSchema = z.object({
   goal: z.string().trim().min(1).max(1000).optional(),
@@ -291,6 +294,7 @@ export class TeamRunner {
       if (next.task.stage !== next.stage || run.status !== "running") continue
       await this.settle(run, next.task, next.stage, next.reply, watch)
       await this.adapt(run, next.task)
+      await this.scoreNotes(run, next.task)
       this.persist(run)
     }
     if (run.status === "running" && run.tasks.every(task => TERMINAL.has(task.status))) run.status = "done"
@@ -355,7 +359,17 @@ export class TeamRunner {
       return this.end(task, "skipped", "session dispatch budget of " + config.maxDispatchesPerSession + " is spent")
     }
     const model = specialistModel(config, specialist, this.deps.ownerModel)
-    const book = store.playbook(specialist.id)
+    let book = store.playbook(specialist.id)
+    // Under verified promotion a worker gets the adopted notes, and about half of them also the note on trial.
+    if (kind === "work" && config.learning.promotion === "verified" && specialist.kind === "worker") {
+      const trial = await store.trialFor(specialist.id, config.learning.minCorroboration)
+      const arm = !trial ? undefined : task.notes?.trial?.lesson === trial.id ? task.notes.trial.arm : trialArm(run, task)
+      task.notes = { adopted: book.entries.filter(e => e.by === "trial").map(e => e.lesson), ...(trial && arm ? { trial: { lesson: trial.id, arm } } : {}) }
+      if (trial && arm === "with") {
+        const entries = [...book.entries, { lesson: trial.id, kind: trial.kind, text: trial.text, by: "trial" as const, at: trial.trial!.started }]
+        book = { revision: playbookRevision(entries), entries }
+      }
+    }
     const notes = config.learning.promotion === "off" ? undefined : playbookText(book, config.learning.playbookChars)
     if (!fresh && !repair) return this.end(task, "failed", "repair without a session")
     const sessionId = fresh ? this.deps.sessionPrefix + this.deps.newId() : repair!.sessionId
@@ -432,6 +446,7 @@ export class TeamRunner {
     task.stage = undefined
     // The host compacted the worker while it worked: what it read no longer fits, so its report may not cover the task.
     if (reply.overflowed && !checking) task.overflowed = (task.overflowed ?? 0) + 1
+    if (stage.kind === "work" || stage.kind === "repair") task.workTokens = (task.workTokens ?? 0) + reply.tokens.input + (reply.tokens.cacheRead ?? 0)
     // How full the worker got. Only a work stage starts from the task's own prompt, so only it measures the slice.
     if (stage.kind === "work") {
       if (reply.context) task.context = { ...reply.context, ...(reply.overflowed ? { overflowed: true as const } : {}) }
@@ -622,15 +637,45 @@ export class TeamRunner {
     }
   }
 
-  /** Harvest lessons; under the corroborated policy, promote lessons seen in enough distinct runs. */
+  /**
+   * Count a finished task toward the trial of the note it was or was not given. A problem is anything that kept its
+   * report from counting on the first try: a failed check, a miscounted slice, an unusable report (even one repaired), an
+   * overflow, or no result. A slice cut again by the plugin is left out: its size, not its notes, decided how it went.
+   */
+  private async scoreNotes(run: RunState, task: TaskState) {
+    if (!task.notes || task.notes.scored || task.superseded || !["done", "failed", "invalid"].includes(task.status)) return
+    task.notes.scored = true
+    const problem = task.status !== "done" || task.repaired || (task.mismatched ?? 0) > 0 || (task.overflowed ?? 0) > 0 ||
+      task.history.some(h => h.verdict === "fail" || h.invalid)
+    const changed = await this.deps.store.trialOutcome({ specialist: task.specialist, notes: task.notes, problem,
+      tokens: task.workTokens ?? 0, tasks: this.deps.config.learning.trialTasks })
+    if (changed.length) run.learned = [...run.learned ?? [], ...changed]
+  }
+
+  /**
+   * Harvest lessons; under the corroborated policy, promote lessons seen in enough distinct runs. Under the verified
+   * policy rewordings merge, restatements of the task are dropped, and promotion waits for a trial.
+   */
   private async learn(run: RunState, task: TaskState, specialist: string, report: Report) {
     const { store, config } = this.deps
-    const touched = await store.harvest({ run: run.runId, task: task.id, specialist, model: task.model, lessons: report.lessons })
+    const touched = await store.harvest({ run: run.runId, task: task.id, specialist, model: task.model, lessons: report.lessons,
+      ...(config.learning.promotion === "verified" ? { merge: { taskText: task.task + "\n" + (run.goal ?? "") } } : {}) })
     if (config.learning.promotion !== "corroborated") return
     const ready = touched.filter(e => e.status === "inbox" && e.kind !== "skill_gap" && e.wrong === 0 &&
       e.count >= config.learning.minCorroboration).map(e => e.id)
     if (ready.length) await store.promote(ready, "auto")
   }
+}
+
+/**
+ * Which arm of a note's trial a task falls in. Slices of a fan-out alternate, starting from a side the run's ID picks,
+ * so that a run of one slice is as likely to try the note as not; other tasks go by a hash of the run and task.
+ */
+function trialArm(run: RunState, task: TaskState): "with" | "without" {
+  const slice = task.fan ? /-(\d+)$/.exec(task.id)?.[1] : undefined
+  const n = slice !== undefined ? Number(slice) + parseInt(sha256(run.runId).slice(0, 8), 16)
+    : parseInt(sha256(run.runId + "\0" + task.id).slice(0, 8), 16)
+  return n % 2 === 0 ? "with" : "without"
 }
 
 export function message(error: unknown): string {

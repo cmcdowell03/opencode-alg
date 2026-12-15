@@ -99,7 +99,7 @@ export function workerPrompt(input: {
     ...(task.feedback?.length ? ["",
       "An independent checker rejected your previous attempt. Address every failure:", data(task.feedback)] : []),
     ...(input.playbook ? ["",
-      "Field notes from earlier runs of this specialist (advisory; verify before relying on them):", input.playbook] : []),
+      "Field notes from earlier runs of this specialist (advisory; verify before relying on them; your task above takes precedence):", input.playbook] : []),
     "",
     "Work with your own tools. Cite evidence as file paths with line numbers, tool calls with arguments, or URLs.",
     "Stay within your task; another worker handles the rest.",

@@ -11,16 +11,17 @@ import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
 import { MEMORY_FILES, teamStoreName, type FactEntry } from "../src/team/store.ts"
 import { pluginId } from "./host.ts"
 import { importNativeCredential, nativeModel, nativeProviderConfig, parseNativeAuthImport } from "./native-provider.ts"
-import { formatAnswer, gradeScale, MAX_SCALE_SIZE, scaleCase, type ScaleCase } from "./scale-cases.ts"
+import { formatAnswer, gradeScale, MAX_SCALE_SIZE, scaleCase, VARIANTS, type ScaleCase, type ScaleVariant } from "./scale-cases.ts"
 import { scriptedScaleModel, startScaleScript } from "./scale-script.ts"
 import { RECORDS_SERVER, recordTools, startRecords } from "./scale-tools.ts"
 
 /**
  * build: OpenCode's Build agent alone. alg-team: the team as first measured. alg-fresh: the team with range
  * fan-outs sized from measured worker context use, starting every run with empty memory. alg-learn: the same,
- * keeping the team's memory (its verified facts, lessons and track record) from one run to the next.
+ * keeping the team's memory (its verified facts, lessons and track record) from one run to the next. alg-notes:
+ * alg-learn with verified promotion, so that lessons workers propose are tried, adopted or retired across runs.
  */
-export const ARMS = ["build", "alg-team", "alg-fresh", "alg-learn"] as const
+export const ARMS = ["build", "alg-team", "alg-fresh", "alg-learn", "alg-notes"] as const
 export type Arm = typeof ARMS[number]
 const teamArm = (arm: Arm) => arm !== "build"
 const CONTEXT_TOKENS = 32768
@@ -48,19 +49,26 @@ export const scaleTeam = {
  * prompts, so what changes between runs is only what the plugin measured.
  */
 export const sizedTeam = { ...scaleTeam, learning: { promotion: "off" }, sizing: { mode: "measured" } }
-const teamFor = (arm: Arm) => arm === "alg-fresh" || arm === "alg-learn" ? sizedTeam : scaleTeam
+/** The sized team whose lessons reach workers' prompts only after a trial on half of a specialist's tasks. */
+export const notesTeam = { ...sizedTeam, learning: { promotion: "verified", minCorroboration: 2, trialTasks: 6 } }
+const teamFor = (arm: Arm) => arm === "alg-notes" ? notesTeam : arm === "alg-fresh" || arm === "alg-learn" ? sizedTeam : scaleTeam
+/** Arms that keep the team's memory between runs. */
+const remembers = (arm: Arm) => arm === "alg-learn" || arm === "alg-notes"
 
 /** What a team store has learned: its facts in full, and counts of its lessons and playbook notes. */
 export async function memorySummary(directory: string) {
   const read = async <T>(name: string, fallback: T): Promise<T> =>
     JSON.parse(await readFile(join(directory, name), "utf8").catch(() => JSON.stringify(fallback))) as T
   const facts = (await read<{ entries: FactEntry[] }>("facts.json", { entries: [] })).entries
-  const lessons = (await read<{ entries: { status: string }[] }>("lessons.json", { entries: [] })).entries
+  const lessons = (await read<{ entries: { status: string; text: string; count: number; trial?: { result?: string; reason?: string; with: object; without: object; after?: object } }[] }>(
+    "lessons.json", { entries: [] })).entries
   const books = await read<Record<string, { entries: unknown[] }>>("playbooks.json", {})
   return {
     facts: facts.map(({ observations, ...fact }) => ({ ...fact, observations: observations.length,
       slices: observations.map(o => [o.units, o.first, o.peak, o.overflowed ? 1 : 0]) })),
-    lessons: { total: lessons.length, promoted: lessons.filter(l => l.status === "promoted").length },
+    lessons: { total: lessons.length, promoted: lessons.filter(l => l.status === "promoted").length,
+      trial: lessons.filter(l => l.status === "trial").length, retired: lessons.filter(l => l.status === "retired").length,
+      tried: lessons.filter(l => l.trial).map(l => ({ text: l.text.slice(0, 200), runs: l.count, status: l.status, ...l.trial })) },
     playbookNotes: Object.fromEntries(Object.entries(books).map(([id, book]) => [id, book.entries.length])),
   }
 }
@@ -223,7 +231,7 @@ export async function runAssignment(options: {
   let rootRequests: { turn: number; chars: number; kinds: string[]; question: boolean; totals: boolean }[] | undefined
   let memory: { before: Awaited<ReturnType<typeof memorySummary>> | null; after: Awaited<ReturnType<typeof memorySummary>> | null } | undefined
   let storeDir: string | undefined
-  if ((assignment.arm === "alg-learn") !== !!options.memory) throw new Error("alg-learn and only alg-learn takes a memory directory")
+  if (remembers(assignment.arm) !== !!options.memory) throw new Error("Only alg-learn and alg-notes take a memory directory, and they need one")
   const records = startRecords(fixture.records)
   // The rehearsal slices by list position; the size keeps the largest case within one run's workers.
   const sliceSize = Math.max(10, Math.ceil(fixture.records.length / 48))
@@ -364,7 +372,7 @@ function table(rows: Awaited<ReturnType<typeof runAssignment>>[]) {
 async function main(args: string[]) {
   const { values: v } = parseArgs({ args, options: {
     mode: { type: "string" }, host: { type: "string" }, package: { type: "string" }, study: { type: "string" },
-    model: { type: "string" }, sizes: { type: "string" }, arms: { type: "string" }, seed: { type: "string" },
+    model: { type: "string" }, sizes: { type: "string" }, arms: { type: "string" }, seed: { type: "string" }, variant: { type: "string" },
     "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" }, memory: { type: "string" },
   } })
   assert.ok(v.host && v.package && v.study && (v.mode === "qualify" || v.mode === "live"), "Usage: --mode qualify|live --host BIN --package BUNDLE --study DIR")
@@ -377,7 +385,10 @@ async function main(args: string[]) {
   const seed = Number(v.seed ?? 1)
   assert.ok(Number.isSafeInteger(seed) && seed >= 1, "--seed must be a positive integer")
   // The memory lives outside the study output, so that a sequence of studies can share it.
-  assert.ok(arms.includes("alg-learn") === !!v.memory, "--memory is required with alg-learn and refused without it")
+  assert.ok(arms.some(remembers) === !!v.memory, "--memory is required with alg-learn or alg-notes and refused without them")
+  assert.ok(arms.filter(remembers).length <= 1, "alg-learn and alg-notes cannot share one memory directory")
+  const variant = (v.variant ?? "final") as ScaleVariant
+  assert.ok(VARIANTS.includes(variant), "--variant must be one of " + VARIANTS.join(", "))
   const memoryDir = v.memory ? resolve(v.memory) : undefined
   if (memoryDir) await mkdir(memoryDir, { recursive: true, mode: 0o700 })
   const binary = await realpath(v.host), bundle = await realpath(v.package)
@@ -388,18 +399,18 @@ async function main(args: string[]) {
   const results = []
   try {
     const version = await hostVersion(binary, join(scratch, "version"))
-    const plan = { live, model: v.model ?? null, sizes, arms, seed, version, bun: Bun.version,
+    const plan = { live, model: v.model ?? null, sizes, arms, seed, variant, version, bun: Bun.version,
       memory: memoryDir ? { directory: memoryDir, before: await memorySummary(memoryDir) } : null,
       bundle: await fileDigest(join(bundle, "dist", "index.js")), harness: await fileDigest(import.meta.path),
-      cases: sizes.map(size => { const c = scaleCase(size, seed); return { id: c.id, bytes: c.bytes, answer: formatAnswer(c), naive: c.naive } }) }
+      cases: sizes.map(size => { const c = scaleCase(size, seed, variant); return { id: c.id, bytes: c.bytes, answer: formatAnswer(c), naive: c.naive } }) }
     await writeFile(join(destination, "plan.json"), JSON.stringify(plan, null, 2), { flag: "wx" })
     console.log(JSON.stringify(plan.cases))
     for (const size of sizes) {
-      const fixture = scaleCase(size, seed)
+      const fixture = scaleCase(size, seed, variant)
       for (const arm of arms) {
         const assignment = { id: fixture.id + "-" + arm, size, arm }
         const result = await runAssignment({ assignment, fixture, binary, bundle, root: join(scratch, assignment.id),
-          ...(live ? { model: v.model!, authImport } : {}), ...(arm === "alg-learn" ? { memory: memoryDir! } : {}),
+          ...(live ? { model: v.model!, authImport } : {}), ...(remembers(arm) ? { memory: memoryDir! } : {}),
           deadlineMs: live ? 40 * 60_000 : 120_000 })
         results.push(result)
         await writeFile(join(destination, assignment.id + ".json"), JSON.stringify(result, null, 2), { flag: "wx" })
@@ -429,9 +440,10 @@ async function main(args: string[]) {
           const sizing = (result.team?.fans[0] as { sizing?: { basis?: string } } | undefined)?.sizing
           if (arm === "alg-team") assert.equal(sizing, undefined, "alg-team sized a fan-out for " + assignment.id)
           else {
-            const remembered = arm === "alg-learn" && !!result.memory?.before?.facts.length
+            const remembered = remembers(arm) && !!result.memory?.before?.facts.length
             assert.equal(sizing?.basis, remembered ? "fact" : "probe", "Sizing basis for " + assignment.id + ": " + JSON.stringify(sizing))
-            assert.ok(result.memory?.after?.facts.some(f => f.specialist === "counter" && f.per_unit > 0),
+            // Scripted workers read one record whatever their slice, so the measured cost per unit can settle at zero.
+            assert.ok(result.memory?.after?.facts.some(f => f.specialist === "counter" && f.observations > 0),
               "No slice fact was measured for " + assignment.id + ": " + JSON.stringify(result.memory))
           }
         }

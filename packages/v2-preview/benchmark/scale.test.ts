@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { trace, usage } from "./scale-run.ts"
-import { formatAnswer, gradeScale, scaleCase, TOOLS } from "./scale-cases.ts"
+import { formatAnswer, gradeScale, ROWS_QUESTION, scaleCase, TOOLS } from "./scale-cases.ts"
 
 test("scale cases are deterministic, unambiguous and defeat REJECT-row counting", () => {
   for (const size of [6, 48, 240]) {
@@ -27,6 +27,30 @@ test("scale cases are deterministic, unambiguous and defeat REJECT-row counting"
     expect(a.records.every(r => !r.content.includes(",final,"))).toBeTrue()
   }
   expect(scaleCase(240, 1).bytes).toBeGreaterThan(100_000)
+})
+
+test("the look-alike question counts every REJECT row, so keeping each unit's last row picks the wrong tool", () => {
+  for (const size of [48, 240, 720]) {
+    const final = scaleCase(size, 4)
+    const rows = scaleCase(size, 4, "rows")
+    expect(scaleCase(size, 4, "rows").records).toEqual(rows.records)
+    expect(final.variant).toBe("final")
+    expect(rows).toMatchObject({ id: "scale-" + size + "-s4-rows", variant: "rows", question: ROWS_QUESTION })
+    // Each question's wrong method is the other's right one.
+    expect(rows.naive.tool).not.toBe(rows.answer.tool)
+    const byRows = TOOLS.map(t => rows.totals[t].units ? rows.totals[t].rejectRows / rows.totals[t].units : 0).sort((x, y) => y - x)
+    expect(byRows[0]! - byRows[1]!).toBeGreaterThanOrEqual(0.015)
+    let rejects = 0, units = 0
+    for (const record of rows.records) {
+      if (!record.content.includes("tool: " + rows.answer.tool + "\n")) continue
+      const lines = record.content.split("\n").slice(4).filter(Boolean)
+      units += new Set(lines.map(line => line.split(",")[0])).size
+      rejects += lines.filter(line => line.endsWith(",REJECT")).length
+    }
+    expect({ rejects, units }).toEqual({ rejects: rows.answer.rejects, units: rows.answer.units })
+    expect(gradeScale(rows, formatAnswer(rows)).passed).toBeTrue()
+    expect(gradeScale(rows, formatAnswer(scaleCase(size, 4, "rows"))).naiveTool).toBeFalse()
+  }
 })
 
 test("grading needs the right tool and exact counts or a rate within rounding", () => {

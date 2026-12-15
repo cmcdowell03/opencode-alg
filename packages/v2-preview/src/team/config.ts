@@ -38,10 +38,16 @@ export const teamConfigSchema = z.object({
   retries: z.number().int().min(0).max(3).default(1),
   waitMs: z.number().int().min(1_000).max(3_600_000).default(900_000),
   learning: z.object({
-    promotion: z.enum(["off", "owner", "corroborated"]).default("owner"),
+    /**
+     * verified: a worker lesson proposed in minCorroboration separate runs is tried on about half of its
+     * specialist's later tasks and adopted only when those tasks did no worse than the rest.
+     */
+    promotion: z.enum(["off", "owner", "corroborated", "verified"]).default("owner"),
     minCorroboration: z.number().int().min(2).max(10).default(2),
     playbookChars: z.number().int().min(200).max(4000).default(1500),
-  }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500 }),
+    /** Tasks needed with and without a note on trial before it is adopted or retired. */
+    trialTasks: z.number().int().min(2).max(50).default(6),
+  }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500, trialTasks: 6 }),
   /**
    * Range fan-outs sized from measured worker context use. Off by default. When measured, the plugin
    * records how full each slice's worker got, keeps that as a fact per specialist and model, and cuts

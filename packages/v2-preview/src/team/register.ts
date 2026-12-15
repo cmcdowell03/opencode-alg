@@ -51,6 +51,16 @@ export function ownerBriefing(contextTokens?: number) {
 }
 
 /** Told to the owner when the plugin sizes range fan-outs: what it does, and what it has measured. */
+const STATUS_ORDER = ["trial", "inbox", "promoted", "retired"]
+
+/** One line telling the owner which specialists have verified notes and where their draft skills are. */
+export function notesBriefing(drafts: readonly { specialist: string; path: string; notes: number }[]) {
+  if (!drafts.length) return undefined
+  return "ALG team field notes (recorded data): the plugin gives workers notes it adopted after trying them on half of their tasks. " +
+    drafts.map(d => d.specialist + " has " + d.notes + (d.notes === 1 ? " adopted note" : " adopted notes") + ", collected in a draft skill at " + d.path)
+      .join("; ") + ". The drafts are not installed; mention them to the user, who may review and install them."
+}
+
 export function sizingBriefing(facts: readonly FactEntry[], target: number, records: readonly CheckRecord[] = []) {
   const share = Math.round(target * 100) + "%"
   const known = facts.filter(f => f.per_unit > 0).slice(0, 4).map(f => {
@@ -473,6 +483,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
             check_pass: sum("check_pass"), check_fail: sum("check_fail"), useful: sum("useful"), wrong: sum("wrong"),
             tokens_in: sum("tokens_in"), tokens_out: sum("tokens_out") },
           inbox: lessons.filter(l => l.specialist === s.id && l.status === "inbox").length,
+          ...(lessons.some(l => l.specialist === s.id && l.status === "trial") ? { on_trial: lessons.find(l => l.specialist === s.id && l.status === "trial")!.id } : {}),
         }
       }),
       skill_gaps: lessons.filter(l => l.kind === "skill_gap" && l.status === "inbox")
@@ -535,12 +546,17 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       case "lessons": {
         const filter = typeof args.specialist === "string" ? args.specialist : undefined
         const entries = store.lessons().filter(l => !filter || l.specialist === filter)
-          .sort((a, b) => Number(a.status !== "inbox") - Number(b.status !== "inbox") || b.count - a.count || b.last - a.last)
+          .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || b.count - a.count || b.last - a.last)
+        const drafts = store.drafts().filter(d => !filter || d.specialist === filter)
         return JSON.stringify({
           promotion: config.learning.promotion,
           lessons: entries.slice(0, 40).map(l => ({ id: l.id, specialist: l.specialist, kind: l.kind, text: l.text,
-            ...(l.applies_to ? { applies_to: l.applies_to } : {}), runs: l.count, status: l.status, useful: l.useful, wrong: l.wrong })),
+            ...(l.applies_to ? { applies_to: l.applies_to } : {}), runs: l.count, status: l.status, useful: l.useful, wrong: l.wrong,
+            ...(l.variants ? { rewordings: l.variants } : {}), ...(l.specific ? { cites_numbers: true } : {}),
+            ...(l.trial ? { trial: { with: l.trial.with, without: l.trial.without, ...(l.trial.after ? { after: l.trial.after } : {}),
+              ...(l.trial.result ? { result: l.trial.result, reason: l.trial.reason } : {}) } } : {}) })),
           total: entries.length,
+          ...(drafts.length ? { skill_drafts: drafts.map(d => ({ ...d, note: "Draft for the user to review; not installed." })) } : {}),
         })
       }
       case "promote": case "retire": {
@@ -636,6 +652,8 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       add(ownerBriefing(limit))
       if (config.sizing.mode === "measured") add(sizingBriefing(store.facts(), config.sizing.target,
         store.checkRecords().filter(r => roster.get(r.specialist)?.kind === "worker")))
+      const notes = config.learning.promotion === "verified" ? notesBriefing(store.drafts()) : undefined
+      if (notes) add(notes)
       const turn = turnOf(request.sessionID)
       if (turn.dispatched) return
       const share = limit ? estimateTokens(request.messages) / limit : 0

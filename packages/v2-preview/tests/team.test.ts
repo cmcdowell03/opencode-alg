@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { canonicalDirectory } from "../src/host.ts"
@@ -463,6 +464,108 @@ describe("learning", () => {
     expect(await store.promote([id], "owner")).toEqual([id])
     expect(await store.retire([id])).toEqual([id])
     expect(store.playbook("analyst").entries).toHaveLength(0)
+  })
+})
+
+describe("verified notes", () => {
+  const NOTE = "Keep the last result for each unit in physical row order."
+  const seed = async (store: TeamStore, text = NOTE) => {
+    for (const run of ["r1", "r2"]) await store.harvest({ run, task: "a", specialist: "analyst", model: "openai/terra",
+      lessons: [{ kind: "method", text: run === "r1" ? text : "Keep each unit's last result in physical row order." }], merge: { taskText: "Analyse lots" } })
+  }
+  const verified = { learning: { promotion: "verified" as const, minCorroboration: 2, trialTasks: 2 } }
+  const fan = (size = 8) => [{ id: "lots", specialist: "analyst", task: "Analyse each lot", range: { from: 1, to: size, size: 1 }, reduce: "sum" }]
+  const counted = (prompt: string) => report({ summary: "counted", data: { units: 1 } })
+
+  test("rewordings merge, restatements of the task are dropped, and notes citing numbers are never tried", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    await seed(store)
+    expect(store.lessons()).toHaveLength(1)
+    expect(store.lessons()[0]).toMatchObject({ text: NOTE, count: 2, variants: 1, status: "inbox" })
+    // Different advice that shares most words is kept apart by its negation.
+    await store.harvest({ run: "r3", task: "a", specialist: "analyst", model: "m", merge: { taskText: "Analyse lots" },
+      lessons: [{ kind: "method", text: "Do not keep the last result for each unit in physical row order." }] })
+    expect(store.lessons()).toHaveLength(2)
+    // A lesson that only restates the task is not a lesson.
+    await store.harvest({ run: "r3", task: "b", specialist: "analyst", model: "m", merge: { taskText: "Count final rejects from the last row of each unit." },
+      lessons: [{ kind: "gotcha", text: "Count each unit's final reject from its last row." }] })
+    expect(store.lessons()).toHaveLength(2)
+    await store.harvest({ run: "r3", task: "c", specialist: "analyst", model: "m", merge: { taskText: "x" },
+      lessons: [{ kind: "gotcha", text: "Lots 1000 to 1239 hold 240 records." }] })
+    await store.harvest({ run: "r4", task: "c", specialist: "analyst", model: "m", merge: { taskText: "x" },
+      lessons: [{ kind: "gotcha", text: "Lots 1000 to 1239 hold 240 records." }] })
+    expect(store.lessons().find(l => l.text.startsWith("Lots"))).toMatchObject({ count: 2, specific: true })
+    expect((await store.trialFor("analyst", 2))!.text).toBe(NOTE)
+    // Without merge (other policies) rewordings stay separate, as before.
+    const plain = new TeamStore(await tempDir(), "p")
+    for (const [run, text] of [["r1", NOTE], ["r2", "Keep each unit's last result in physical row order."]]) {
+      await plain.harvest({ run: run!, task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: text! }] })
+    }
+    expect(plain.lessons()).toHaveLength(2)
+  })
+
+  test("a note is tried on half of a fan-out, adopted when those slices do no worse, and written to a draft skill", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    await seed(store)
+    const port = new FakePort((_session, prompt) => counted(prompt.text))
+    const { runner, plan } = harness(port, store, verified)
+    const state = await run(runner, plan(fan(), undefined, "team-" + "4".repeat(16)))
+    const prompts = [...port.sessions.values()].map(s => s.prompts[0]!.text)
+    expect(prompts.filter(p => p.includes(NOTE)).length).toBe(4)
+    expect(prompts.filter(p => !p.includes(NOTE)).length).toBe(4)
+    expect(prompts.find(p => p.includes(NOTE))).toContain("your task above takes precedence")
+    const lesson = store.lessons().find(l => l.text === NOTE)!
+    expect(lesson.status).toBe("promoted")
+    expect(lesson.trial).toMatchObject({ result: "adopted", with: { tasks: 2, problems: 0 }, without: { tasks: 2, problems: 0 } })
+    expect(store.playbook("analyst").entries).toMatchObject([{ lesson: lesson.id, by: "trial" }])
+    expect(state.learned).toMatchObject([{ lesson: lesson.id, result: "adopted" }])
+    const draft = readFileSync(store.draftPath("analyst"), "utf8")
+    expect(draft).toContain("name: alg-analyst-field-notes")
+    expect(draft).toContain(NOTE)
+    expect(draft).toContain("the plugin does not install it")
+    expect(store.drafts()).toEqual([{ specialist: "analyst", path: store.draftPath("analyst"), notes: 1 }])
+    // Every worker of the next run gets the adopted note.
+    const next = await run(runner, plan(fan(4), undefined, "team-" + "5".repeat(16)))
+    const later = [...port.sessions.values()].slice(8).map(s => s.prompts[0]!.text)
+    expect(later.every(p => p.includes(NOTE))).toBeTrue()
+    expect(next.tasks.every(t => t.notes?.adopted.includes(lesson.id))).toBeTrue()
+    // An adopted note whose tasks then do clearly worse is retired, and its draft goes with it.
+    const failing = new FakePort(() => "no report")
+    const broken = harness(failing, store, verified)
+    await run(broken.runner, broken.plan(fan(4), undefined, "team-" + "6".repeat(16)))
+    expect(store.lessons().find(l => l.id === lesson.id)!).toMatchObject({ status: "retired", trial: { result: "retired" } })
+    expect(store.lessons().find(l => l.id === lesson.id)!.trial!.reason).toContain("since adoption")
+    expect(store.playbook("analyst").entries).toHaveLength(0)
+    expect(existsSync(store.draftPath("analyst"))).toBeFalse()
+  })
+
+  test("a check sample of two or more covers slices given the note and slices not given it", async () => {
+    const { plan } = harness(new FakePort(() => "x"), new TeamStore(await tempDir(), "p"))
+    for (const n of "0123456789abcdef") for (const size of [6, 8, 12]) {
+      const state = plan([{ id: "lots", specialist: "analyst", task: "t", range: { from: 1, to: size, size: 1 }, reduce: "sum",
+        check: { specialist: "verifier", sample: 2 } }], undefined, "team-" + n.repeat(16))
+      const checked = state.tasks.filter(t => t.check).map(t => Number(t.id.split("-")[1]))
+      expect(checked).toHaveLength(2)
+      expect(new Set(checked.map(i => i % 2)).size).toBe(2)
+    }
+  })
+
+  test("a note whose slices have problems is retired without reaching any other prompt", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    await seed(store)
+    // Workers given the note return reports the plugin cannot use; the others report normally.
+    const port = new FakePort((_session, prompt) => prompt.text.includes(NOTE) ? "no report" : counted(prompt.text))
+    const { runner, plan } = harness(port, store, verified)
+    const state = await run(runner, plan(fan(), undefined, "team-" + "7".repeat(16)))
+    const lesson = store.lessons().find(l => l.text === NOTE)!
+    expect(lesson).toMatchObject({ status: "retired", trial: { result: "retired" } })
+    expect(lesson.trial!.reason).toContain("had problems")
+    expect(state.learned).toMatchObject([{ lesson: lesson.id, result: "retired" }])
+    expect(store.playbook("analyst").entries).toHaveLength(0)
+    expect(store.drafts()).toEqual([])
+    // A retired note is not tried again, even when proposed again.
+    await store.harvest({ run: "r9", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: NOTE }], merge: { taskText: "x" } })
+    expect(await store.trialFor("analyst", 2)).toBeUndefined()
   })
 })
 

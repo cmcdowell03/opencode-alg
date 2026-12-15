@@ -5,6 +5,10 @@
  * a reject followed by a passing rework counts as a pass. Rework is planted on
  * one tool so that counting REJECT rows picks the wrong tool; only per-unit
  * final results give the right answer. Every record matters to the totals.
+ *
+ * The "rows" variant asks the look-alike question over records made the same way: the rate of REJECT rows,
+ * counting a reject even when rework later passed the unit. There, keeping only each unit's last row (the
+ * method the first question teaches) picks the wrong tool.
  */
 
 /** Record paths stay four digits wide, so they sort in lot order. */
@@ -12,15 +16,18 @@ export const MAX_SCALE_SIZE = 5000
 export const TOOLS = ["T1", "T2", "T3", "T4", "T5", "T6"] as const
 export type Tool = typeof TOOLS[number]
 export type ScaleRecord = { path: string; content: string }
+export const VARIANTS = ["final", "rows"] as const
+export type ScaleVariant = typeof VARIANTS[number]
 export type ToolTotals = Record<Tool, { units: number; finalRejects: number; rejectRows: number }>
 export type ScaleCase = {
   id: string
   size: number
   seed: number
+  variant: ScaleVariant
   records: ScaleRecord[]
   question: string
   answer: { tool: Tool; rejects: number; units: number; rate: number }
-  /** The tool a reader would pick by counting REJECT rows instead of final results. */
+  /** The tool a reader would pick with the other question's method: REJECT rows for "final", last rows for "rows". */
   naive: { tool: Tool; rate: number }
   totals: ToolTotals
   bytes: number
@@ -56,6 +63,14 @@ export const QUESTION = [
   "for example: `T9: 12/340 = 0.035`. Every record counts; do not estimate from a sample.",
 ].join(" ")
 
+export const ROWS_QUESTION = [
+  "The records in the `records` source describe inspected units, one production lot per record.",
+  "Every inspection row whose result is REJECT is a reject row, including one that a later passing rework row follows.",
+  "Across every record, which tool has the highest reject-row rate (reject rows divided by inspected units, each unit counted once)?",
+  "Reply with the tool ID, its reject rows and inspected units, and the rate to three decimals,",
+  "for example: `T9: 12/340 = 0.035`. Every record counts; do not estimate from a sample.",
+].join(" ")
+
 function totalsOf(records: { tool: Tool; units: { result: "PASS" | "REJECT"; rework: boolean }[] }[]) {
   const totals = Object.fromEntries(TOOLS.map(t => [t, { units: 0, finalRejects: 0, rejectRows: 0 }])) as ToolTotals
   for (const record of records) for (const unit of record.units) {
@@ -74,7 +89,7 @@ const best = (totals: ToolTotals, metric: (row: ToolTotals[Tool]) => number) =>
     .sort((a, b) => b.rate - a.rate)
 
 /** Deterministic case. Re-seeds until the answer is unambiguous and differs from the naive reading. */
-export function scaleCase(size: number, seed = 1): ScaleCase {
+export function scaleCase(size: number, seed = 1, variant: ScaleVariant = "final"): ScaleCase {
   if (!Number.isSafeInteger(size) || size < 2 || size > MAX_SCALE_SIZE) throw new Error("Invalid scale case size")
   for (let attempt = 0; attempt < 200; attempt++) {
     const random = rng(seed * 7919 + size * 104729 + attempt)
@@ -94,6 +109,8 @@ export function scaleCase(size: number, seed = 1): ScaleCase {
     const naive = best(totals, row => row.rejectRows)
     // Require a clear winner (at least 1.5 points) and a naive reading that disagrees.
     if (final[0]!.rate - final[1]!.rate < 0.015 || naive[0]!.tool === final[0]!.tool) continue
+    // The look-alike question needs as clear a winner by reject rows.
+    if (variant === "rows" && naive[0]!.rate - naive[1]!.rate < 0.015) continue
     const records = lots.map(lot => {
       const rows = lot.units.flatMap((unit, u) => {
         const id = "U" + lot.lot.slice(1) + "-" + String(u + 1).padStart(2, "0")
@@ -104,11 +121,12 @@ export function scaleCase(size: number, seed = 1): ScaleCase {
         "unit,step,result", ...rows, ""].join("\n")
       return { path: "lots/" + lot.lot + ".csv", content }
     })
-    const winner = final[0]!.tool
+    const rows = variant === "rows"
+    const [right, wrong] = rows ? [naive[0]!, final[0]!] : [final[0]!, naive[0]!]
     return {
-      id: "scale-" + size + "-s" + seed, size, seed, records, question: QUESTION, totals,
-      answer: { tool: winner, rejects: totals[winner].finalRejects, units: totals[winner].units, rate: final[0]!.rate },
-      naive: { tool: naive[0]!.tool, rate: naive[0]!.rate },
+      id: "scale-" + size + "-s" + seed + (rows ? "-rows" : ""), size, seed, variant, records, question: rows ? ROWS_QUESTION : QUESTION, totals,
+      answer: { tool: right.tool, rejects: rows ? totals[right.tool].rejectRows : totals[right.tool].finalRejects, units: totals[right.tool].units, rate: right.rate },
+      naive: { tool: wrong.tool, rate: wrong.rate },
       bytes: records.reduce((sum, r) => sum + Buffer.byteLength(r.content), 0),
     }
   }
