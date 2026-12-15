@@ -243,6 +243,14 @@ With `sizing.mode: "measured"` the plugin cuts range fan-outs from facts:
   runs' observations: the newest source wins, and the contradiction is
   counted. Agreement across two or more runs marks the fact confirmed.
 
+A sized range with `reduce` also checks coverage. Each slice's worker is told
+how many units its slice holds and reports `units_read`; a report whose count
+differs is refused like an unreadable one (one repair in the same session,
+then a fresh worker), so a miscounted slice is corrected before it reaches the
+totals. This came from a live run: one Sol worker reported 33 records for a
+32-record slice, its other counts were right, and the orchestrator, unable to
+tell, counted all 720 records again at about 2.5 times the cost.
+
 The owner is told that the plugin sizes ranges, and the measured facts in one
 line each, so it can also judge whether evidence fits its own context. The
 result's fan-out row says how the range was cut. Facts never enter a

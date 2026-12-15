@@ -81,7 +81,9 @@ export function startScaleScript(options: { answer: string; question: string; pa
         }
         step = turn === 0 ? { tool: recordTools.read, args: { path: first } }
           : { content: workPad + "```json\n" + JSON.stringify({ summary: "Counted positions " + slice[1] + " to " + slice[2],
-            data: { records: Number(slice[2]) - Number(slice[1]) + 1 },
+            data: { records: Number(slice[2]) - Number(slice[1]) + 1,
+              // A sized slice is asked how many of its units it read, and the plugin checks the number.
+              ...(firstUser.includes("\"units_read\"") ? { units_read: Number(slice[2]) - Number(slice[1]) + 1 } : {}) },
             findings: [{ claim: "Read the assigned records", evidence: [first], confidence: "high" }],
             lessons: [{ kind: "gotcha", text: "A reject followed by a passing rework row is a pass; count the last row per unit." }],
             open_questions: [], skills_used: [] }) + "\n```" }

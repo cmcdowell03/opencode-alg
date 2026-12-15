@@ -1,3 +1,4 @@
+import { UNITS_READ } from "./prompt.ts"
 import { normalizedAnswer, sumData } from "./report.ts"
 import { TERMINAL, type RunState, type TaskState } from "./store.ts"
 
@@ -82,6 +83,9 @@ export function fanResults(run: RunState) {
       ...(stopped.length ? { not_done: stopped.slice(0, NOT_DONE_SHOWN).map(task => ({ id: task.id, item: clip(task.item ?? "", 40),
         status: task.status, ...(task.error ? { error: clip(task.error, 80) } : {}) })) } : {}),
       ...(stopped.length > NOT_DONE_SHOWN ? { not_done_more: stopped.length - NOT_DONE_SHOWN } : {}),
+      // Units the plugin checked: every done slice reported reading exactly the units it was given.
+      ...(fan.sizing && done.length && done.every(task => task.units !== undefined && task.report?.data?.[UNITS_READ] === task.units)
+        ? { units_checked: done.reduce((sum, task) => sum + task.units!, 0) } : {}),
       // How the plugin cut the range, so a size that differs from the one asked for is not a surprise.
       ...(fan.sizing ? { sizing: { basis: fan.sizing.basis, asked: fan.sizing.asked, ...(fan.sizing.used ? { used: fan.sizing.used } : {}),
         ...((fan.sizing.probes ?? 0) > 1 ? { probes: fan.sizing.probes } : {}), ...(fan.sizing.recut ? { recut: fan.sizing.recut } : {}) } } : {}),
@@ -108,8 +112,10 @@ function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof 
     "Call alg_team with action retry and this run_id to re-dispatch only those; do not read them yourself."
   if (disagreements) return "Workers disagree; check the cited evidence or dispatch a checker before answering."
   if (current(run).some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
-  if (fans.length) return "The totals cover every slice. Answer from them. Use action read with task_id (for example " + fans[0]!.id +
-    "-1) to inspect one slice."
+  const checked = fans.filter(fan => fan.units_checked !== undefined)
+  if (fans.length) return "The totals cover every slice." + (checked.length ? " The plugin checked each slice's " + UNITS_READ +
+    " against its assignment: " + checked.map(fan => fan.units_checked).join(" and ") + " units, each read once. Do not count again to confirm coverage." : "") +
+    " Answer from them. Use action read with task_id (for example " + fans[0]!.id + "-1) to inspect one slice."
   if (cut) return "This fan-out was not reduced, so each slice's answer is cut short above. " + SUM_INSTEAD
   return "Use action read with task_id for a full report. Rate reports you used with action feedback."
 }

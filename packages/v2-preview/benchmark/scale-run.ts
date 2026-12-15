@@ -412,7 +412,9 @@ async function main(args: string[]) {
           const counted = (result.team?.detail ?? []).reduce((sum, t) => sum + ((t.data as { records?: number } | undefined)?.records ?? 0), 0)
           const returned = result.trace.find(row => row[1] === "alg_team")?.[4] ?? ""
           assert.ok(result.team?.fans.length === 1 && result.team.statuses.done === result.team.tasks && counted === size &&
-            returned.includes("\"totals\":{\"records\":" + size + "}") && result.context.evidenceCharsRead === 0 &&
+            // A sized slice also reports units_read, which the plugin checked against its assignment.
+            returned.includes("\"totals\":{\"records\":" + size + (arm === "alg-team" ? "}" : ",\"units_read\":" + size + "}")) &&
+            (arm === "alg-team" || returned.includes("\"units_checked\":" + size)) && result.context.evidenceCharsRead === 0 &&
             result.context.teamCharsReturned > 0 && result.context.teamCharsReturned < 2000,
           "Fan-out rehearsal failed for " + assignment.id + ": " + JSON.stringify({ team: result.team, context: result.context, returned }))
           // The host hands each worker's last message to the root session. None of it may reach the model, however many

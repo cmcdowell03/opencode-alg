@@ -50,6 +50,8 @@ export type TaskState = {
   units?: number
   /** Prompt tokens of the worker's first and fullest request in its latest work attempt, as the host counted them. */
   context?: { first: number; peak: number; overflowed?: true }
+  /** Reports whose units_read did not match the slice: each was sent back before its numbers counted. */
+  mismatched?: number
   /** A slice whose units were cut again into other slices; it is not part of the fan-out's result. */
   superseded?: true
 }

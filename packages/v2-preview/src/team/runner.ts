@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
-import { checkerPrompt, playbookText, workerPrompt } from "./prompt.ts"
+import { checkerPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
 import { addTokens, noTokens, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
@@ -210,6 +210,20 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
 /** Slices of a reducing fan-out must report numbers. */
 export const needsData = (run: RunState, task: TaskState) => !!(task.fan && run.fans?.[task.fan]?.reduce)
 
+/** Slices of a reducing range the plugin sized: their worker reports how many units it read, and the plugin checks it. */
+export const checksUnits = (run: RunState, task: TaskState) =>
+  needsData(run, task) && task.units !== undefined && !!task.item && !!run.fans?.[task.fan!]?.sizing
+
+/** Why a slice's units_read is refused, or undefined when it matches the slice. */
+export function unitsProblem(task: TaskState, data: Report["data"]): string | undefined {
+  const read = data?.[UNITS_READ]
+  if (read === task.units) return undefined
+  const [from, to] = task.item!.split("-")
+  return (typeof read === "number" ? "data." + UNITS_READ + " is " + read : "data." + UNITS_READ + " is missing") + ", but your slice " +
+    task.item + " holds " + task.units + " units. From what you read, find which units you counted; remove any outside " + from + " to " + to +
+    " or counted twice from every number, add any you missed, and set " + UNITS_READ + " to the units you actually read."
+}
+
 /** Re-open the tasks of a finished run that did not finish, so the same run can be continued. */
 export function reopen(run: RunState): number {
   let reopened = 0
@@ -346,7 +360,8 @@ export class TeamRunner {
     else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...(notes ? { playbook: notes } : {}) })
     else {
       const byId = new Map(run.tasks.map(t => [t.id, t]))
-      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}),
+      const units = checksUnits(run, task) ? { units: { count: task.units!, from: bounds(task.item!).from, to: bounds(task.item!).to } } : {}
+      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}), ...units,
         dependencies: task.depends_on.map(id => byId.get(id)!), ...(notes ? { playbook: notes } : {}) })
     }
     try {
@@ -434,6 +449,12 @@ export class TeamRunner {
     }
     let parsed: ParsedReport = parseReport(reply.text, checking ? "checker" : "worker")
     if (!checking && parsed.ok && needsData(run, task) && !parsed.report.data) parsed = { ok: false, error: DATA_REQUIRED }
+    // A slice that says it read more or fewer units than it was given is sent back before its numbers count.
+    const units = !checking && parsed.ok && checksUnits(run, task) ? unitsProblem(task, parsed.report.data) : undefined
+    if (units) {
+      parsed = { ok: false, error: units }
+      task.mismatched = (task.mismatched ?? 0) + 1
+    }
     if (!checking) {
       if (!parsed.ok) {
         if (stage.kind === "work" && !task.repaired) {

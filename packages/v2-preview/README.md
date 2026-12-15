@@ -1019,7 +1019,12 @@ not counted twice. A slice that measures more than 1.5 times heavier than
 predicted re-cuts the slices that have not started, and a later run that
 disagrees with a fact replaces its observations. The fan-out row of the
 result says how the range was cut (`sizing`), and the owner is told what
-has been measured. See section 8 of the design.
+has been measured. Each slice of a sized range with `reduce` also reports
+`units_read`; the plugin compares it with the slice it assigned and sends a
+report that disagrees back for repair, then to a fresh worker, before its
+numbers count. When every slice matches, the row carries `units_checked`
+and the owner is told not to count again to confirm coverage. See section 8
+of the design.
 
 **Measured against Build.** A counting task over 240, 720 and 1,440 records
 (1.4 to 8.3 times a 32,768-token context), one live run per cell on Luna,

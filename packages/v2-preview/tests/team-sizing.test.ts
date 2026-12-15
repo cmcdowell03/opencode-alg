@@ -28,22 +28,27 @@ const config = (sizing: "off" | "measured" = "measured", extra: Partial<TeamConf
 })
 
 type Cost = (units: number, attempt: number) => { first: number; peak: number; overflowed?: boolean }
-/** Workers report one record per unit of their slice; their prompt sizes come from `cost`. */
+/** Workers report one record per unit of their slice; their prompt sizes come from `cost`, and `read` says how many units they claim. */
 class Port implements WorkerPort {
   replies = new Map<string, WorkerReply>()
   items: string[] = []
   prompts: string[] = []
   stopped: string[] = []
-  constructor(private cost: Cost) {}
+  last = new Map<string, RegExpExecArray>()
+  constructor(private cost: Cost, private read: (units: number, item: string, prompt: string) => number = units => units) {}
   async open() {}
   async send(input: { sessionId: string; promptId: string; text: string }) {
     this.prompts.push(input.text)
-    const slice = /Item assigned to you: (\d+)-(\d+)/.exec(input.text)
+    // A repair prompt carries no slice of its own; it continues the session's last one.
+    const slice = /Item assigned to you: (\d+)-(\d+)/.exec(input.text) ?? (input.text.startsWith("Your final report could not be accepted")
+      ? this.last.get(input.sessionId) ?? null : null)
+    if (slice) this.last.set(input.sessionId, slice)
     const verdict = input.text.includes("checker on an ALG team")
     const units = slice ? Number(slice[2]) - Number(slice[1]) + 1 : 0
     if (slice && !verdict) this.items.push(slice[1] + "-" + slice[2])
     const text = "```json\n" + JSON.stringify({ summary: "ok", findings: [], open_questions: [], lessons: [], skills_used: [],
-      ...(verdict ? { verdict: { result: "pass", failures: [] } } : slice ? { data: { records: units } } : { answer: "written" }) }) + "\n```"
+      ...(verdict ? { verdict: { result: "pass", failures: [] } } : slice ? { data: { records: units,
+        ...(input.text.includes("units_read") ? { units_read: this.read(units, slice[1] + "-" + slice[2], input.text) } : {}) } } : { answer: "written" }) }) + "\n```"
     const tokens = { input: 100, output: 10, reasoning: 0, cacheRead: 0 }
     const measured = slice && !verdict ? this.cost(units, this.items.filter(i => i === slice[1] + "-" + slice[2]).length) : undefined
     this.replies.set(input.promptId, { state: "done", text, tokens,
@@ -193,6 +198,36 @@ test("tasks that wait on a sized fan-out receive every slice, and a sampled chec
   expect(run.tasks.filter(t => t.fan === "count" && t.check)).toHaveLength(2)
 })
 
+test("each slice's worker reports units_read, and the plugin checks it before the slice counts", async () => {
+  const teamStore = await store()
+  // The worker on 48-90 first claims one unit too many, then corrects itself when asked.
+  const port = new Port(linear(3000, 180), (units, item, prompt) =>
+    item === "48-90" && !prompt.startsWith("Your final report could not be accepted") ? units + 1 : units)
+  const { run } = await execute(teamStore, port, [count(0, 239, 5)], "team-" + "9".repeat(16))
+  expect(port.prompts[0]).toContain("Your slice holds 5 numbered units, 0 to 4 with both ends included.")
+  expect(port.prompts[0]).toContain("\"units_read\"")
+  const repair = port.prompts.find(p => p.startsWith("Your final report could not be accepted"))!
+  expect(repair).toContain("data.units_read is 44, but your slice 48-90 holds 43 units.")
+  const slice = run.tasks.find(t => t.item === "48-90")!
+  expect(slice).toMatchObject({ status: "done", mismatched: 1 })
+  const digest = JSON.parse(renderDigest(run))
+  expect(digest.fan_out[0]).toMatchObject({ totals: { records: 240, units_read: 240 }, units_checked: 240 })
+  expect(digest.next).toContain("checked each slice's units_read against its assignment: 240 units, each read once")
+})
+
+test("a slice that keeps misreporting its units does not count", async () => {
+  const teamStore = await store()
+  const port = new Port(linear(3000, 180), (units, item) => item === "5-47" ? units - 1 : units)
+  const { run } = await execute(teamStore, port, [count(0, 239, 5)], "team-" + "a".repeat(16))
+  const slice = run.tasks.find(t => t.item === "5-47")!
+  // One repair in the same session, then one fresh worker with its own repair.
+  expect(slice).toMatchObject({ status: "invalid", mismatched: 4, retried: 1 })
+  const digest = JSON.parse(renderDigest(run))
+  expect(digest.fan_out[0].done).toBe(6)
+  expect(digest.fan_out[0].units_checked).toBe(197)
+  expect(digest.next).toStartWith("1 slice did not finish")
+})
+
 test("plan errors still guard slice ids, and sizing off changes nothing", async () => {
   const teamStore = await store()
   const team = config()
@@ -207,4 +242,6 @@ test("plan errors still guard slice ids, and sizing off changes nothing", async 
   expect(planned).toHaveLength(6)
   expect(run.fans!.count).toEqual({ reduce: "sum" })
   expect(teamStore.facts()).toEqual([])
+  expect(port.prompts.some(p => p.includes("units_read"))).toBeFalse()
+  expect(JSON.parse(renderDigest(run)).fan_out[0].units_checked).toBeUndefined()
 })
