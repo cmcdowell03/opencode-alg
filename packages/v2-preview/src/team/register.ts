@@ -19,6 +19,8 @@ const HARD_LIMIT_MS = 4 * 3_600_000
 const POINTER_MAX_CHARS = 700
 /** A finished run's result is restated in full after compaction when it is at most this long. */
 export const RESULT_MAX_CHARS = 1800
+/** How much of the owner's request is kept to restate after a compaction. */
+export const REQUEST_MAX_CHARS = 4000
 const actions = ["roster", "run", "wait", "status", "retry", "read", "feedback", "lessons", "promote", "retire", "cancel"] as const
 type Action = typeof actions[number]
 
@@ -59,6 +61,79 @@ export function pressureNotice(pressure: { compactions: number; share?: number }
 /** Rough token estimate for a request window; good enough to decide when to delegate. */
 export function estimateTokens(messages: readonly unknown[]) {
   return Math.ceil(JSON.stringify(messages).length / 3.5)
+}
+
+/**
+ * OpenCode hands every finished child session's last message to its parent as a
+ * `<subagent>` message. For team workers that is the full report the plugin has
+ * already reduced, once per worker, so it is taken out of what the owner's model
+ * is sent. Other sub-agents' messages are left alone.
+ */
+const WORKER_ECHO = new RegExp("^\\s*<subagent sessionID=\"" + TEAM_SESSION_PREFIX + "[0-9a-f]{32}\"")
+export function dropWorkerEchoes(messages: SessionContext["messages"]): number {
+  let dropped = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.role !== "user") continue
+    const child = message.metadata?.source === "subagent" ? message.metadata.childID : undefined
+    const texts = Array.isArray(message.content)
+      ? message.content.flatMap(part => part.type === "text" ? [part.text] : [])
+      : typeof message.content === "string" ? [message.content] : []
+    const echo = typeof child === "string" ? child.startsWith(TEAM_SESSION_PREFIX)
+      : texts.length > 0 && texts.every(part => WORKER_ECHO.test(part))
+    if (!echo) continue
+    messages.splice(i, 1)
+    dropped++
+  }
+  return dropped
+}
+
+/** Share of the context a word-for-word record may take when it stands in for a model-written summary. */
+export const VERBATIM_SHARE = 0.4
+const VERBATIM_FALLBACK_CHARS = 24_000
+const SUMMARY_REQUEST = /^\s*(?:You MUST summarize the conversation above|Update the existing checkpoint|The previous response did not fill in)/
+
+/**
+ * The conversation written out word for word, in the host's summary layout. Undefined when it
+ * holds something that is not text, or is longer than `maxChars`: the host then summarizes as usual.
+ */
+export function verbatimRecord(messages: SessionContext["messages"], maxChars: number): string | undefined {
+  const lines: string[] = []
+  for (const message of messages) {
+    if (message.role === "system") continue
+    const content = message.content as unknown
+    const parts = (typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : []) as
+      Array<{ type: string; text?: unknown; name?: unknown; input?: unknown; result?: { type?: string; value?: unknown } }>
+    for (const part of parts) {
+      if (part.type === "text") {
+        const said = typeof part.text === "string" ? part.text.trim() : ""
+        if (said && !(message.role === "user" && SUMMARY_REQUEST.test(said))) lines.push("[" + message.role + "] " + said)
+      } else if (part.type === "tool-call") {
+        lines.push("[assistant called " + String(part.name) + "] " + JSON.stringify(part.input ?? {}))
+      } else if (part.type === "tool-result") {
+        const value = part.result?.value
+        const body = part.result?.type === "content" && Array.isArray(value)
+          ? value.map(item => typeof item?.text === "string" ? item.text : "[file]").join("\n")
+          : typeof value === "string" ? value : JSON.stringify(value ?? null)
+        lines.push("[" + (part.result?.type === "error" ? "error from " : "result of ") + String(part.name) + "] " + body)
+      } else if (part.type !== "reasoning" && part.type !== "effort") return undefined
+    }
+  }
+  if (!lines.length) return undefined
+  const record = [
+    "## Objective",
+    "- Answer the user's request, which is quoted word for word under Important Context.",
+    "",
+    "## Work State",
+    "### Active",
+    "- Continue from the record under Important Context.",
+    "",
+    "## Important Context",
+    "- This is the conversation so far, kept word for word; nothing in it was summarized or left out. Team workers' own reports are " +
+      "held by the plugin and were never part of it.",
+    ...lines,
+  ].join("\n")
+  return record.length <= maxChars ? record : undefined
 }
 
 /** Workers run unattended: no ALG owner tools, and no interactive questions. */
@@ -242,8 +317,10 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   const registrations: Registration[] = []
   const projected = new WeakSet<object>()
   // Per owner session, since its latest user prompt: compactions seen and whether the team was used.
-  const turns = new Map<string, { compactions: number; dispatched: boolean }>()
+  const turns = new Map<string, { compactions: number; dispatched: boolean; request?: string }>()
   const contextLimits = new Map<string, number | null>()
+  /** Notices standing in for dropped worker reports; removed whenever a request is prepared again. */
+  const standIns = new WeakSet<object>()
   let disposed = false
 
   function turnOf(sessionID: string) {
@@ -439,10 +516,41 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     }
     // Dispatch policy in context: a turn starts at each user prompt; owner compactions count against it.
     registrations.push(await ctx.session.hook("prompt", event => {
-      if (!isTeamSession(event.sessionID)) turns.set(event.sessionID, { compactions: 0, dispatched: false })
+      if (isTeamSession(event.sessionID)) return
+      // Kept outside the context so that it can be restated if a compaction summarizes it away.
+      const request = typeof event.prompt?.text === "string" ? event.prompt.text.trim().slice(0, REQUEST_MAX_CHARS) : ""
+      turns.set(event.sessionID, { compactions: 0, dispatched: false, ...(request ? { request } : {}) })
     }))
-    registrations.push(await ctx.session.hook("compaction", event => {
-      if (!isTeamSession(event.sessionID) && event.agent === host.ownerAgent) turnOf(event.sessionID).compactions++
+    registrations.push(await ctx.session.hook("compaction", async event => {
+      if (isTeamSession(event.sessionID) || event.agent !== host.ownerAgent) return
+      // The summary is written from what the owner said and did, not from every worker's report.
+      const dropped = Array.isArray(event.messages) ? dropWorkerEchoes(event.messages) : 0
+      if (dropped && !event.result) {
+        // The host counts those reports when it decides to compact. Without them the conversation is
+        // usually small, and is then kept word for word instead of being rewritten by a model.
+        const limit = await contextLimit(event.model)
+        const record = verbatimRecord(event.messages, limit ? Math.floor(limit * VERBATIM_SHARE * 3.5) : VERBATIM_FALLBACK_CHARS)
+        if (record) {
+          event.result = { summary: record, metadata: { source: "alg.team.verbatim", dropped } }
+          return
+        }
+      }
+      turnOf(event.sessionID).compactions++
+    }))
+    // Runs before the hooks below, so their size estimates see what the model will be sent.
+    registrations.push(await ctx.session.hook("context", request => {
+      if (disposed || isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
+      const dropped = dropWorkerEchoes(request.messages)
+      // A request prepared a second time has no reports left to drop and keeps the notice it was given.
+      if (!dropped) return
+      for (let i = request.messages.length - 1; i >= 0; i--) if (standIns.has(request.messages[i]!)) request.messages.splice(i, 1)
+      // Reports that arrive after the owner's turn ended start a new one; it still needs something to answer.
+      if (request.messages.at(-1)?.role !== "assistant") return
+      const notice: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text: "ALG team (recorded data): " + dropped +
+        (dropped === 1 ? " worker session has" : " worker sessions have") + " finished since your last reply. Their reports are held by the " +
+        "plugin; call alg_team with action status for the result if you still need it." }] }
+      request.messages.push(notice)
+      standIns.add(notice)
     }))
     // The owner is told its context size and when to delegate, and is pushed to delegate once a turn outgrows it.
     registrations.push(await ctx.session.hook("context", async request => {
@@ -460,21 +568,32 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       const share = limit ? estimateTokens(request.messages) / limit : 0
       if (turn.compactions || share >= PRESSURE_SHARE) add(pressureNotice({ compactions: turn.compactions, share }))
     }))
-    // After compaction, remind the owner of its latest run so it can be recalled.
+    // After compaction, restate what must not be lost: the request being worked on and the latest run's result.
     registrations.push(await ctx.session.hook("context", async request => {
       for (let i = request.messages.length - 1; i >= 0; i--) if (projected.has(request.messages[i]!)) request.messages.splice(i, 1)
       if (disposed || isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
+      const seen = JSON.stringify(request.messages.map(m => m.content))
+      const turn = turnOf(request.sessionID)
+      const lines: string[] = []
+      // JSON.stringify escapes the request the same way it is escaped inside `seen`.
+      if (turn.compactions && turn.request && !seen.includes(JSON.stringify(turn.request.slice(0, 200)).slice(1, -1))) {
+        lines.push("ALG (recorded data): your context was compacted during this task. The request you are answering, word for word: " +
+          JSON.stringify(turn.request) + " Finish by answering exactly that, in the form it asks for.")
+      }
       const runId = store.runsFor(request.sessionID).at(-1)
       const run = runId ? (active.get(runId)?.run ?? store.readRun(runId)) : undefined
-      if (!run || request.messages.some(m => JSON.stringify(m.content).includes(run.runId))) return
-      const done = run.tasks.filter(t => t.status === "done").length
-      // A short result is restated whole, so the owner need not ask for it again; a long one is pointed to.
-      const result = run.status === "running" ? "" : renderDigest(run)
-      const text = result && result.length <= RESULT_MAX_CHARS
-        ? "ALG team (recorded data): the result of your latest run, kept outside your context: " + result
-        : ("ALG team (recorded data): run " + run.runId + " is " + run.status + " with " + done + " of " +
-          run.tasks.length + " tasks done. Call alg_team with action status and run_id " + run.runId + " for its digest.")
-          .slice(0, POINTER_MAX_CHARS)
+      if (run && !seen.includes(run.runId)) {
+        const done = run.tasks.filter(t => t.status === "done").length
+        // A short result is restated whole, so the owner need not ask for it again; a long one is pointed to.
+        const result = run.status === "running" ? "" : renderDigest(run)
+        lines.push(result && result.length <= RESULT_MAX_CHARS
+          ? "ALG team (recorded data): the result of your latest run, kept outside your context: " + result
+          : ("ALG team (recorded data): run " + run.runId + " is " + run.status + " with " + done + " of " +
+            run.tasks.length + " tasks done. Call alg_team with action status and run_id " + run.runId + " for its digest.")
+            .slice(0, POINTER_MAX_CHARS))
+      }
+      if (!lines.length) return
+      const text = lines.join("\n")
       let latestUser = request.messages.length - 1
       while (latestUser >= 0 && request.messages[latestUser]?.role !== "user") latestUser--
       if (latestUser < 0) return

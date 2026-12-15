@@ -970,6 +970,12 @@ size does not grow with the number of slices. `action: "retry"` re-dispatches
 only the unfinished tasks of a run. After a compaction a finished run's
 result is restated to the owner when it is at most 1,800 characters.
 
+OpenCode also hands each finished child session's last message to its parent.
+For team workers the plugin removes those messages from the owner's requests,
+supplies a word-for-word record in place of a model-written summary when they
+alone cause a compaction, and otherwise restates the owner's request after
+the compaction. Workers remain native child sessions.
+
 ```json
 { "action": "run", "goal": "Final reject rate per tool", "tasks": [
   { "id": "count", "specialist": "counter",

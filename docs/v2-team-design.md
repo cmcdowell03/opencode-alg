@@ -125,6 +125,29 @@ The row's size does not depend on the number of slices: 4 and 64 slices
 produce results within a few characters of each other. A task that depends
 on a reduced fan-out receives the same totals instead of the slice reports.
 
+**What the host adds on its own.** OpenCode 2.3.2 hands the last message of
+every finished child session to its parent as a `<subagent>` message, so a
+run with 60 workers put 60 full reports into the orchestrator's context after
+the tool had returned one row. In the first live run at 1,440 records this
+filled the context, the host compacted it, and the summary dropped the form
+of answer the user had asked for. The plugin now handles this in three
+places, keeping workers as native child sessions:
+
+- Before every orchestrator request it removes those messages for team
+  workers (matched by the host's `source: "subagent"` metadata and the team
+  session prefix). Other sub-agents' messages are untouched. If reports arrive
+  after the orchestrator's turn has ended, one short notice stands in for them.
+- The host decides to compact from its stored transcript, which still holds
+  them. When that happens and the conversation without them is at most 40% of
+  the context, the plugin supplies the compaction result itself: the
+  conversation word for word in the host's summary layout, with no model call.
+- When a model does write the summary, the request for the turn is restated
+  word for word afterwards, next to the latest run's result.
+
+The scripted rehearsal gives each worker 6,000 characters of notes and fails
+if any orchestrator request exceeds 12,000 characters or if the request that
+produces the answer lacks the question or the totals.
+
 Two limits are deliberate. The plugin, not a model, does the addition, so
 this measures delegation and context use, not a model's arithmetic. And the
 loop lives in the team layer: workers' reads are not recorded in the

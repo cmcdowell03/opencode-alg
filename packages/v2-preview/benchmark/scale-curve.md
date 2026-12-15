@@ -22,9 +22,12 @@ the totals, so sampling cannot reliably find the answer.
 | 6 | 3,705 | T4: 3/26 = 0.115 | T2 |
 | 48 | 26,586 | T4: 33/303 = 0.109 | T2 |
 | 240 | 136,151 | T4: 93/999 = 0.093 | T2 |
+| 720 | 409,055 | T4: 264/2,710 = 0.097 | T2 |
+| 1,440 | 817,862 | T4: 508/5,260 = 0.097 | T2 |
 
 At 240 records the data alone is roughly 45,000 tokens, past the 32,768-token
-context both arms run with.
+context both arms run with. At 1,440 records it is about 270,000 tokens, a
+little over eight contexts.
 
 ## Arms
 
@@ -38,8 +41,8 @@ context limit (32,768), prompt and read-only tools. A local MCP server exposes
   `{ enabled: false, ownerAgent: "orchestrator", team }`, holding the same
   record tools plus `alg_team`. The roster is generic: `scout` (size an
   unfamiliar record set), `counter` (exact counts over a slice) and `verifier`
-  (checker). Concurrency 6, up to 40 workers. The prompt does not mention the
-  team.
+  (checker). Concurrency 6, up to 64 workers in a run. The prompt does not
+  mention the team.
 
 ## Grading
 
@@ -49,6 +52,11 @@ named the REJECT-row tool. Reported per assignment: correctness, root model
 calls, worker and checker sessions, distinct records read, input and output
 tokens across the root and every worker, compactions, and wall time.
 
+From `b85a13f` each assignment also records how the root agent's own context
+was used: its peak context (the largest single request, uncached plus cached
+input), how many characters of record-tool results it read itself, and how
+many characters `alg_team` returned to it.
+
 ## Running
 
 Qualification uses a scripted provider and needs no credentials. It checks
@@ -57,7 +65,7 @@ child sessions, report parsing and grading.
 
 ```sh
 bun packages/v2-preview/benchmark/scale-run.ts --mode qualify \
-  --host "$HOST" --package "$BUNDLE" --study "$STUDY" --sizes 6,48,240
+  --host "$HOST" --package "$BUNDLE" --study "$STUDY" --sizes 6,48,240,1440
 ```
 
 A live run reads the native OpenAI login from a private pipe. Never write the
@@ -78,6 +86,13 @@ The scripted provider passed every assignment at 6, 48 and 240 records on
 Windows 11 and on Linux (WSL Ubuntu, Bun 1.3.14) with OpenCode 2.3.2. At 240
 records the team dispatched 26 sessions: 24 slice counters, one summing task
 and its checker.
+
+From `b85a13f` the rehearsal takes the reduced fan-out path: the scripted
+owner dispatches one task with a `range`, `reduce: "sum"` and a check on two
+sampled slices, and the run must finish every slice, sum to the record count
+and hand the owner the totals without the owner reading a record. It passed
+at 6, 48 and 240 records on Windows and at 6, 48, 240 and 1,440 on Linux. The
+owner received 386 to 397 characters whether 2 or 50 sessions ran.
 
 ## Live results
 

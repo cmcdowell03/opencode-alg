@@ -4,7 +4,8 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
-import { ownerBriefing, PRESSURE_SHARE, pressureNotice, registerTeam, settleTranscript, TEAM_SESSION_PREFIX } from "../src/team/register.ts"
+import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, registerTeam, settleTranscript, TEAM_SESSION_PREFIX,
+  verbatimRecord } from "../src/team/register.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -279,4 +280,77 @@ test("the owner learns its context size and is pushed to delegate when a turn ou
   const other = { ...owner(), agent: "build" }
   await fire("context", other)
   expect(other.system).toEqual([])
+})
+
+test("worker reports the host hands to the owner never reach its model", async () => {
+  const { hooks } = await fixture()
+  const fire = async (name: string, event: object) => { for (const callback of hooks.get(name) ?? []) await callback(event) }
+  const worker = TEAM_SESSION_PREFIX + "a".repeat(32)
+  const echo = (id: string, body: string, tagged = true) => ({ role: "user", ...(tagged ? { metadata: { source: "subagent", childID: id } } : {}),
+    content: [{ type: "text", text: "<subagent sessionID=\"" + id + "\" state=\"completed\" description=\"x\">\n" + body + "\n</subagent>" }] })
+  const question = { role: "user", content: [{ type: "text", text: "Which tool is worst? Reply as `T9: 12/340 = 0.035`." }] }
+  const call = { role: "assistant", content: [{ type: "reasoning", text: "hidden" }, { type: "tool-call", id: "c1", name: "alg_team", input: { action: "run" } }] }
+  const result = { role: "tool", content: [{ type: "tool-result", id: "c1", name: "alg_team", result: { type: "text", value: "{\"totals\":{\"T4\":3}}" } }] }
+  const other = echo("ses_someone_else", "a native sub-agent's answer")
+  const owner = (messages: object[]) => ({ sessionID: "owner", agent: "orchestrator", tools: {}, model: { providerID: "openai", id: "terra" },
+    system: [] as any[], messages: messages as any[] })
+
+  // Matched by the host's metadata or, without it, by the text; other sub-agents' messages stay.
+  const messages = [question, call, result, echo(worker, "x".repeat(5000)), other, echo(worker, "y".repeat(5000), false)] as any[]
+  expect(dropWorkerEchoes([...messages])).toBe(2)
+  const request = owner(messages)
+  await fire("prompt", { sessionID: "owner", prompt: { text: question.content[0]!.text } })
+  await fire("context", request)
+  expect(request.messages).toEqual([question, call, result, other])
+  expect(JSON.stringify(request.system)).not.toContain("% full")
+
+  // Reports that arrive after the owner's turn ended leave it one short notice to answer.
+  const late = owner([question, { role: "assistant", content: [{ type: "text", text: "T4" }] }, echo(worker, "z".repeat(5000)), echo(worker, "w")])
+  await fire("context", late)
+  expect(late.messages).toHaveLength(3)
+  expect(late.messages[2].content[0].text).toContain("2 worker sessions have finished")
+  await fire("context", late)
+  expect(late.messages).toHaveLength(3)
+
+  // When those reports are why the host compacts, the conversation is kept word for word and no model is asked.
+  const summarize = { role: "user", content: [{ type: "text", text: "You MUST summarize the conversation above into a structured summary." }] }
+  const compaction = { ...owner([question, call, result, echo(worker, "x".repeat(90_000)), summarize]), result: undefined as { summary: string } | undefined }
+  await fire("compaction", compaction)
+  expect(compaction.result!.summary).toContain("## Objective")
+  expect(compaction.result!.summary).toContain("[user] Which tool is worst? Reply as `T9: 12/340 = 0.035`.")
+  expect(compaction.result!.summary).toContain("[assistant called alg_team] {\"action\":\"run\"}")
+  expect(compaction.result!.summary).toContain("[result of alg_team] {\"totals\":{\"T4\":3}}")
+  expect(compaction.result!.summary).not.toContain("xxxx")
+  expect(compaction.result!.summary).not.toContain("You MUST summarize")
+  // Nothing was lost, so nothing is restated afterwards.
+  const after = owner([{ role: "user", content: [{ type: "text", text: "<conversation-checkpoint>" + compaction.result!.summary }] }])
+  await fire("context", after)
+  expect(after.messages).toHaveLength(1)
+
+  // A conversation that is large in its own right is left to the host, and the request is restated after its summary.
+  const big = { ...owner([question, call, { role: "tool", content: [{ type: "tool-result", id: "c1", name: "records_read_many",
+    result: { type: "text", value: "r".repeat(80_000) } }] }, echo(worker, "x")]), result: undefined as { summary: string } | undefined }
+  await fire("compaction", big)
+  expect(big.result).toBeUndefined()
+  expect(big.messages).toHaveLength(3)
+  const summarized = owner([{ role: "user", content: [{ type: "text", text: "<conversation-checkpoint>## Objective\n- Find the worst tool." }] }])
+  await fire("context", summarized)
+  expect(summarized.messages).toHaveLength(2)
+  expect(summarized.messages[0].content[0].text).toContain("word for word: \"Which tool is worst? Reply as `T9: 12/340 = 0.035`.\"")
+  expect(JSON.stringify(summarized.system)).toContain("compacted 1 time")
+  // A new prompt starts a new turn: the earlier request is no longer restated.
+  await fire("prompt", { sessionID: "owner", prompt: { text: "Thanks." } })
+  const next = owner([{ role: "user", content: [{ type: "text", text: "Thanks." }] }])
+  await fire("context", next)
+  expect(next.messages).toHaveLength(1)
+})
+
+test("a word-for-word record is refused when it would not fit or holds non-text content", () => {
+  const user = { role: "user", content: [{ type: "text", text: "Count the lots." }] }
+  expect(verbatimRecord([user] as any[], 2000)).toContain("[user] Count the lots.")
+  expect(verbatimRecord([user] as any[], 100)).toBeUndefined()
+  expect(verbatimRecord([{ role: "user", content: [{ type: "media", media: {} }] }] as any[], 2000)).toBeUndefined()
+  expect(verbatimRecord([{ role: "system", content: [{ type: "text", text: "rules" }] }] as any[], 2000)).toBeUndefined()
+  const error = { role: "tool", content: [{ type: "tool-result", id: "1", name: "records_read", result: { type: "error", value: "Record path unavailable" } }] }
+  expect(verbatimRecord([user, error] as any[], 2000)).toContain("[error from records_read] Record path unavailable")
 })

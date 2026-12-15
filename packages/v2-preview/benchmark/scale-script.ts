@@ -20,9 +20,12 @@ function textOf(content: unknown): string {
  * and reports how many records the slice holds; the checker passes. The final
  * answer is supplied by the caller, so nothing here measures reasoning.
  */
-export function startScaleScript(options: { answer: string; paths: string[]; sliceSize: number }) {
-  const requests: { role: Role; turn: number; tools: string[] }[] = []
+export function startScaleScript(options: { answer: string; question: string; paths: string[]; sliceSize: number; workerNotesChars?: number }) {
+  /** `chars` is the size of everything the host sent the model for that request. */
+  const requests: { role: Role; turn: number; tools: string[]; chars: number; kinds: string[]; question: boolean; totals: boolean }[] = []
   let failure: string | null = null
+  // Working notes before the report, as a live worker writes them. The host hands a child's last message to its parent.
+  const workPad = options.workerNotesChars ? "Per-record tally: " + "L1000 T1 21 units 1 reject; ".repeat(Math.ceil(options.workerNotesChars / 28)) + "\n" : ""
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0, development: false, maxRequestBodySize: 4 * 1024 * 1024,
     async fetch(request) {
@@ -38,11 +41,16 @@ export function startScaleScript(options: { answer: string; paths: string[]; sli
       })
       const messages = body.messages.map(m => asObject(m) ?? {})
       const firstUser = textOf(messages.find(m => m.role === "user")?.content)
+      const everything = messages.map(m => textOf(m.content)).join("\n")
+      // The fan-out's summed result, wherever the host or the plugin put it.
+      const totals = everything.includes("\"totals\":{") || everything.includes("\\\"totals\\\":{")
       const role: Role = firstUser.includes("checker on an ALG team") ? "checker"
         : firstUser.includes("specialist on an ALG team") ? "worker"
         : tools.includes("alg_team") ? "owner" : "build"
       const turn = messages.filter(m => m.role === "assistant").length
-      requests.push({ role, turn, tools })
+      requests.push({ role, turn, tools, chars: JSON.stringify(body.messages).length, totals,
+        question: everything.includes(options.question.slice(0, 120)) || everything.includes(JSON.stringify(options.question.slice(0, 120)).slice(1, -1)),
+        kinds: messages.map(m => String(m.role) + ":" + textOf(m.content).length) })
       if (!tools.includes(recordTools.read)) {
         // Title and summary requests carry no tools; answer them plainly.
         if (tools.length === 0) return respond({ content: "Scale benchmark" })
@@ -56,7 +64,7 @@ export function startScaleScript(options: { answer: string; paths: string[]; sli
           : turn === 1 ? { tool: recordTools.read, args: { path: options.paths[0] } }
           : { content: options.answer }
       } else if (role === "owner") {
-        step = turn === 0 ? { tool: "alg_team", args: { action: "run", goal: "Find the tool with the highest final reject rate.", tasks: [
+        step = turn === 0 && !totals ? { tool: "alg_team", args: { action: "run", goal: "Find the tool with the highest final reject rate.", tasks: [
           { id: "count", specialist: "counter",
             task: "Your slice is a range of zero-based positions in the order records_list returns paths. Read every record in it and report data {records}.",
             range: { from: 0, to: options.paths.length - 1, size: options.sliceSize }, reduce: "sum",
@@ -69,7 +77,7 @@ export function startScaleScript(options: { answer: string; paths: string[]; sli
           return new Response(null, { status: 400 })
         }
         step = turn === 0 ? { tool: recordTools.read, args: { path: first } }
-          : { content: "```json\n" + JSON.stringify({ summary: "Counted positions " + slice[1] + " to " + slice[2],
+          : { content: workPad + "```json\n" + JSON.stringify({ summary: "Counted positions " + slice[1] + " to " + slice[2],
             data: { records: Number(slice[2]) - Number(slice[1]) + 1 },
             findings: [{ claim: "Read the assigned records", evidence: [first], confidence: "high" }],
             lessons: [{ kind: "gotcha", text: "A reject followed by a passing rework row is a pass; count the last row per unit." }],

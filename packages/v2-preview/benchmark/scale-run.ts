@@ -149,6 +149,10 @@ async function teamJournal(directory: string) {
 }
 
 export type Assignment = { id: string; size: number; arm: Arm }
+/** Rehearsal workers' notes: with 24 or more workers they exceed the root agent's whole context. */
+const WORKER_NOTES_CHARS = 6000
+/** The rehearsal's root requests stay under this many characters whether 2 or 50 workers ran. */
+const ROOT_REQUEST_MAX_CHARS = 12_000
 
 export async function runAssignment(options: {
   assignment: Assignment; fixture: ScaleCase; binary: string; bundle: string; root: string
@@ -163,10 +167,13 @@ export async function runAssignment(options: {
   let answer = ""
   let rootRows: SessionMessageInfo[] = []
   let team: Awaited<ReturnType<typeof teamJournal>> | null = null
+  let rootRequests: { turn: number; chars: number; kinds: string[]; question: boolean; totals: boolean }[] | undefined
   const records = startRecords(fixture.records)
   // The rehearsal slices by list position; the size keeps the largest case within one run's workers.
   const sliceSize = Math.max(10, Math.ceil(fixture.records.length / 48))
-  const script = native ? undefined : startScaleScript({ answer: formatAnswer(fixture), paths: records.paths, sliceSize })
+  // Workers write notes about as long as a live worker's, so that what the host hands back to the root agent is realistic.
+  const script = native ? undefined : startScaleScript({ answer: formatAnswer(fixture), question: fixture.question, paths: records.paths, sliceSize,
+    workerNotesChars: WORKER_NOTES_CHARS })
   await mkdir(options.root, { recursive: true, mode: 0o700 })
   const root = await realpath(options.root)
   const home = join(root, "host")
@@ -249,6 +256,7 @@ export async function runAssignment(options: {
     if (assignment.arm === "alg-team") team = await teamJournal(join(root, "project")).catch(() => null)
     if (host && !host.process.exited()) await host.process.kill().catch(() => {})
     records.stop()
+    rootRequests = script?.requests.filter(r => r.role === "owner" || r.role === "build").map(({ turn, chars, kinds, question, totals }) => ({ turn, chars, kinds, question, totals }))
     script?.stop()
     await rm(home, { recursive: true, force: true, maxRetries: 3 }).catch(() => { problem ??= "CREDENTIAL_CLEANUP_FAILED" })
   }
@@ -260,6 +268,8 @@ export async function runAssignment(options: {
     ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
     answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
     root: root_, team, records: records.stats(), trace: trace(rootRows),
+    // Rehearsal only: the size of each request the host sent for the root agent.
+    ...(rootRequests ? { rootRequests } : {}),
     // How the root agent's own context was used: the evidence is fixture.bytes long.
     context: { limit: CONTEXT_TOKENS, peakTokens: root_.peak, compactions: root_.compactions, evidenceBytes: fixture.bytes,
       evidenceCharsRead: evidenceRead, teamCharsReturned: teamReturned,
@@ -327,6 +337,12 @@ async function main(args: string[]) {
             returned.includes("\"totals\":{\"records\":" + size + "}") && result.context.evidenceCharsRead === 0 &&
             result.context.teamCharsReturned > 0 && result.context.teamCharsReturned < 2000,
           "Fan-out rehearsal failed for " + assignment.id + ": " + JSON.stringify({ team: result.team, context: result.context, returned }))
+          // The host hands each worker's last message to the root session. None of it may reach the model, however many
+          // workers ran, and the request that produces the answer must still hold the question and the totals.
+          const sent = result.rootRequests ?? []
+          const last = sent.at(-1)
+          assert.ok(sent.length >= 2 && Math.max(...sent.map(r => r.chars)) < ROOT_REQUEST_MAX_CHARS && last?.question && last.totals,
+            "Worker output reached the root agent for " + assignment.id + ": " + JSON.stringify(sent.map(r => ({ ...r, kinds: r.kinds.length }))))
         }
       }
     }
