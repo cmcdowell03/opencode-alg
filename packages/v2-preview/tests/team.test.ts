@@ -7,7 +7,7 @@ import { teamConfigSchema, type TeamConfigInput } from "../src/team/config.ts"
 import { agreement, renderDigest } from "../src/team/digest.ts"
 import { lastJsonObject, parseData, parseReport, reportInstructions, sumData } from "../src/team/report.ts"
 import { PlanError, planRun, reopen, TeamRunner, type WorkerPort, type WorkerReply } from "../src/team/runner.ts"
-import { TeamStore, type RunState } from "../src/team/store.ts"
+import { lessonWords, TeamStore, type RunState } from "../src/team/store.ts"
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
@@ -506,12 +506,51 @@ describe("verified notes", () => {
     await within("s3", "Cross-check the tool totals against batch subtotals.")
     expect(await one.trialFor("counter", 2)).toMatchObject({ count: 1, variants: 2, status: "trial" })
     expect(reportInstructions("worker")).toContain("one rule in one sentence")
+    // Common words do not count toward a match.
+    expect([...lessonWords("Keep the tally per lot before merging.")]).toEqual(["keep", "tally", "lot", "merg"])
     // Without merge (other policies) rewordings stay separate, as before.
     const plain = new TeamStore(await tempDir(), "p")
     for (const [run, text] of [["r1", NOTE], ["r2", "Keep each unit's last result in physical row order."]]) {
       await plain.harvest({ run: run!, task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: text! }] })
     }
     expect(plain.lessons()).toHaveLength(2)
+  })
+
+  test("workers confirm by ID, after their own report, lessons other workers wrote, and that can qualify one for trial", async () => {
+    const OTHER = "Keep a per-lot tally before merging by tool."
+    const store = new TeamStore(await tempDir(), "p")
+    await store.harvest({ run: "r0", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: OTHER }], merge: { taskText: "x" } })
+    expect(store.candidates("analyst", "r0", "a")).toEqual([])
+    let asked = 0
+    const port = new FakePort((_session, prompt) => {
+      if (!prompt.text.includes("Other workers of your specialist wrote")) return counted(prompt.text)
+      asked++
+      // A confirmation without a reason and a reply without JSON count for nothing, and neither fails the task.
+      if (asked === 1) return report({ confirms: [{ note: "n1" }] })
+      if (asked === 2) return "nothing to add"
+      return report({ confirms: [{ note: "n1", because: "Tallying lot by lot caught a duplicate row." }, { note: "n9", because: "a note nobody listed" }] })
+    })
+    const { runner, plan } = harness(port, store, verified)
+    const state = await run(runner, plan(fan(4), undefined, "team-" + "8".repeat(16)))
+    expect(state.tasks.map(t => t.status)).toEqual(["done", "done", "done", "done"])
+    expect(state.tasks.every(t => t.confirming === undefined)).toBeTrue()
+    const sessions = [...port.sessions.values()]
+    // The note stays out of the work itself; it is shown only once the worker's report is in.
+    expect(sessions.every(s => !s.prompts[0]!.text.includes(OTHER))).toBeTrue()
+    expect(sessions.map(s => s.prompts.length)).toEqual([2, 2, 2, 2])
+    expect(sessions[0]!.prompts[1]!.text).toContain("n1: " + OTHER)
+    const lesson = store.lessons().find(l => l.text === OTHER)!
+    expect(lesson).toMatchObject({ count: 2, confirmed: 2, status: "inbox" })
+    expect(lesson.sources).toHaveLength(3)
+    expect(await store.trialFor("analyst", 2)).toMatchObject({ text: OTHER, status: "trial" })
+    // A lesson on trial is not shown for confirmation, and under other policies nobody is asked.
+    expect(store.candidates("analyst", "r5", "a")).toEqual([])
+    const other = new TeamStore(await tempDir(), "p")
+    await other.harvest({ run: "r0", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: OTHER }] })
+    const plainPort = new FakePort((_session, prompt) => counted(prompt.text))
+    const plain = harness(plainPort, other, { learning: { promotion: "owner", minCorroboration: 2, trialTasks: 2 } })
+    await run(plain.runner, plain.plan(fan(4), undefined, "team-" + "9".repeat(16)))
+    expect([...plainPort.sessions.values()].every(s => s.prompts.length === 1)).toBeTrue()
   })
 
   test("a note is tried on half of a fan-out, adopted when those slices do no worse, and written to a draft skill", async () => {

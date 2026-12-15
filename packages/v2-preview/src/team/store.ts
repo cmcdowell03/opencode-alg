@@ -12,7 +12,7 @@ export function addTokens(into: TokenUse, add: TokenUse): TokenUse {
   return into
 }
 
-export type StageKind = "work" | "repair" | "check" | "recheck"
+export type StageKind = "work" | "repair" | "check" | "recheck" | "confirm"
 export type Stage = { kind: StageKind; sessionId: string; promptId: string; started: number; agent: string; model: string }
 export type TaskStatus = "waiting" | "working" | "repairing" | "checking" | "done" | "failed" | "invalid" | "blocked" | "skipped"
 export const TERMINAL: ReadonlySet<TaskStatus> = new Set(["done", "failed", "invalid", "blocked", "skipped"])
@@ -58,6 +58,8 @@ export type TaskState = {
   notes?: { adopted: string[]; trial?: { lesson: string; arm: "with" | "without" }; scored?: true }
   /** Prompt tokens of this task's work and repair stages (uncached plus cached), without its checks. */
   workTokens?: number
+  /** Lessons other workers wrote that this task's worker is asked to confirm, once its report is in. */
+  confirming?: { lesson: string; text: string }[]
 }
 
 /** How the plugin cut a range fan-out. */
@@ -202,6 +204,8 @@ export type LessonEntry = {
   wrong: number
   /** Reworded copies merged into this lesson under verified promotion. */
   variants?: number
+  /** Workers who, after their own report, said their work showed this lesson to hold. */
+  confirmed?: number
   /** Cites numbers, so it may carry one run's data: never tried automatically. */
   specific?: true
   /** The plugin's trial of this note: tasks given it against tasks of the same specialist that were not. */
@@ -238,13 +242,15 @@ export type ScoreRow = {
 const MAX_LESSONS = 500
 const MAX_RUN_FILES = 200
 const MAX_SOURCES = 10
+/** Most lessons one worker is asked to confirm. */
+export const CANDIDATES = 4
 
 const emptyPlaybook = (): Playbook => ({ revision: "none", entries: [] })
 export const playbookRevision = (entries: PlaybookEntry[]) =>
   entries.length ? sha256(JSON.stringify(entries.map(e => [e.kind, e.text]))).slice(0, 12) : "none"
 
 const STOP_WORDS = new Set(("a an the and or of to in for by on at with its it is are be each every before after then than do does from as " +
-  "that this into per one your you use using when any all".split(" ")))
+  "that this into per one your you use using when any all").split(" "))
 const NEGATIONS = new Set(["not", "no", "never", "without", "only", "except", "excluding", "unless", "nor", "dont", "doesnt", "isnt"])
 /** Content words of a lesson, lightly stemmed, for telling rewordings apart from different advice. */
 export function lessonWords(text: string) {
@@ -431,6 +437,43 @@ export class TeamStore {
         touched.push(entry)
       }
       this.write("lessons.json", { entries: this.bounded(entries) })
+      return touched
+    })
+  }
+
+  /**
+   * Lessons a worker is asked to confirm once its own report is in: inbox lessons of its specialist that other workers
+   * wrote, that could be tried and are not on trial, most corroborated first, then the newest.
+   */
+  candidates(specialist: string, run: string, task: string, limit = CANDIDATES): LessonEntry[] {
+    return this.lessons().filter(e => e.specialist === specialist && e.status === "inbox" && e.kind !== "skill_gap" && e.wrong === 0 &&
+      !e.specific && !e.sources.some(s => s.run === run && s.task === task))
+      .sort((a, b) => b.sources.length - a.sources.length || b.count - a.count || b.last - a.last).slice(0, limit)
+  }
+
+  /**
+   * A worker's confirmation of lessons other workers wrote: it becomes one more source for each, and one more run for a
+   * lesson first written in another run. Workers confirm by ID, so corroboration does not depend on matching wording.
+   */
+  confirm(input: { run: string; task: string; model: string; ids: string[] }) {
+    if (!input.ids.length) return Promise.resolve([] as LessonEntry[])
+    return this.serial(() => {
+      const entries = this.lessons()
+      const touched: LessonEntry[] = []
+      for (const id of new Set(input.ids)) {
+        const entry = entries.find(e => e.id === id && e.status === "inbox")
+        if (!entry || entry.sources.some(s => s.run === input.run && s.task === input.task)) continue
+        if (!entry.runs.includes(input.run)) {
+          entry.runs = [...entry.runs, input.run].slice(-MAX_SOURCES)
+          entry.count++
+        }
+        entry.sources = [...entry.sources, { run: input.run, task: input.task }].slice(-MAX_SOURCES)
+        if (!entry.models.includes(input.model)) entry.models = [...entry.models, input.model].slice(-5)
+        entry.confirmed = (entry.confirmed ?? 0) + 1
+        entry.last = Date.now()
+        touched.push(entry)
+      }
+      if (touched.length) this.write("lessons.json", { entries })
       return touched
     })
   }

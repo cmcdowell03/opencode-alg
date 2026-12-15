@@ -209,6 +209,29 @@ export function parseReport(text: string, kind: "worker" | "checker"): ParsedRep
   return { ok: true, report }
 }
 
+/**
+ * Which of `count` listed notes a worker's reply confirms: entries that name a listed note and say how the worker's own
+ * work showed it. A malformed reply confirms none.
+ */
+export function parseConfirms(text: string, count: number): number[] {
+  const json = lastJsonObject(text)
+  if (!json) return []
+  let raw: unknown
+  try { raw = JSON.parse(json) } catch { return [] }
+  const list = raw && typeof raw === "object" && Array.isArray((raw as { confirms?: unknown }).confirms) ? (raw as { confirms: unknown[] }).confirms : []
+  const found = new Set<number>()
+  for (const item of list.slice(0, count)) {
+    if (!item || typeof item !== "object") continue
+    const row = item as Record<string, unknown>
+    const note = typeof row.note === "string" ? /^\s*n?(\d+)\s*$/i.exec(row.note) : null
+    const because = typeof row.because === "string" ? row.because.trim() : ""
+    if (!note || because.length < 8) continue
+    const index = Number(note[1]) - 1
+    if (index >= 0 && index < count) found.add(index)
+  }
+  return [...found].sort((a, b) => a - b)
+}
+
 export function repairPrompt(error: string, kind: "worker" | "checker", options: { data?: boolean } = {}): string {
   return [
     "Your final report could not be accepted: " + error,

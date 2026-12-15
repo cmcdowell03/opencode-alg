@@ -212,6 +212,21 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   more than `minCorroboration` separate workers report it within fewer
   runs: workers start from fresh contexts, so several reaching the same
   advice is evidence of its own, and the trial decides whether it helps.
+- Matching wording still did not make lessons recur. In the first runs at
+  `972c750` three Sol counters each wrote "keep per-lot subtotals before
+  grouping by tool" in their own words, at 0.2 to 0.47 word overlap against
+  the 0.6 needed (and the stop-word list had been parsed as single
+  characters, so words like "the" and "per" counted). Lessons are now
+  corroborated by ID instead: once a worker's report is accepted, the
+  plugin asks it in the same session which of up to four inbox lessons
+  other workers of its specialist wrote its own work showed to hold, and
+  why. Each confirmation with a reason counts that worker as one more
+  source, and one more run when the lesson came from another run. Asking
+  after the work keeps unverified lessons out of the work itself and out of
+  both sides of a trial; the lesson on trial is never shown. Workers that
+  overflowed or misreported their units are not asked. The turn costs one
+  short follow-up per slice; a confirmation only qualifies a lesson for a
+  trial, and the trial still decides.
 - A trial gives one note at a time per worker specialist to alternate slices
   of its fan-outs (the side starts from the run's ID, so one-slice runs fall
   either way). Each finished task counts once, for the side it was on. A

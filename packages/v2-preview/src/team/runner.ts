@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
-import { checkerPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
-import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
+import { checkerPrompt, confirmPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
+import { DATA_REQUIRED, normalizedAnswer, parseConfirms, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
 import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
@@ -347,7 +347,10 @@ export class TeamRunner {
     return this.deps.roster.get(kind === "check" || kind === "recheck" ? task.check!.specialist : task.specialist)
   }
 
-  /** Open a session (except for repairs) and send one prompt. Returns false when the task ended instead. */
+  /**
+   * Open a session (except for repairs and confirmations, which follow up in the worker's own) and send one prompt.
+   * Returns false when the task ended instead, or when a confirmation could not be sent.
+   */
   private async start(run: RunState, task: TaskState, kind: StageKind,
       repair?: { error: string; sessionId: string }): Promise<boolean> {
     const { config, store, port } = this.deps
@@ -378,7 +381,8 @@ export class TeamRunner {
     const data = !checking && needsData(run, task)
     let text: string
     const units = !fresh || !checksUnits(run, task) ? {} : { units: { count: task.units!, from: bounds(task.item!).from, to: bounds(task.item!).to } }
-    if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker", { data })
+    if (kind === "confirm") text = confirmPrompt((task.confirming ?? []).map(note => note.text))
+    else if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker", { data })
     else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...units, ...(notes ? { playbook: notes } : {}) })
     else {
       const byId = new Map(run.tasks.map(t => [t.id, t]))
@@ -390,10 +394,12 @@ export class TeamRunner {
         title: "ALG team: " + specialist.id + " · " + task.id, marker, deny: specialist.deny })
       await port.send({ sessionId, promptId, text, skills: specialist.skills, marker })
     } catch (error) {
+      // A confirmation is optional: the worker's report stands without it.
+      if (kind === "confirm") { delete task.confirming; return false }
       return this.end(task, "failed", "dispatch failed: " + message(error))
     }
     task.stage = { kind, sessionId, promptId, started: Date.now(), agent: specialist.agent, model: modelKey(model) }
-    task.status = kind === "work" ? "working" : kind === "repair" ? "repairing" : "checking"
+    task.status = kind === "work" || kind === "confirm" ? "working" : kind === "repair" ? "repairing" : "checking"
     if (kind === "work") {
       task.playbook = book.revision
       task.model = modelKey(model)
@@ -444,6 +450,16 @@ export class TeamRunner {
     const key = checker ? { specialist: checker.id, playbook: store.playbook(checker.id).revision, model: stage.model } : this.workerKey(task)
     const usage = { tokens_in: reply.tokens.input, tokens_out: reply.tokens.output, ms }
     task.stage = undefined
+    // A confirmation follows a report already accepted: record what it confirms, then go on as the report would have.
+    if (stage.kind === "confirm") {
+      await store.score(key, usage)
+      const shown = task.confirming ?? []
+      delete task.confirming
+      const ids = reply.state === "done" ? parseConfirms(reply.text, shown.length).map(i => shown[i]!.lesson) : []
+      if (ids.length) await store.confirm({ run: run.runId, task: task.id, model: task.model, ids })
+      await this.checkOrFinish(run, task, watch)
+      return
+    }
     // The host compacted the worker while it worked: what it read no longer fits, so its report may not cover the task.
     if (reply.overflowed && !checking) task.overflowed = (task.overflowed ?? 0) + 1
     if (stage.kind === "work" || stage.kind === "repair") task.workTokens = (task.workTokens ?? 0) + reply.tokens.input + (reply.tokens.cacheRead ?? 0)
@@ -496,11 +512,8 @@ export class TeamRunner {
       await store.score(key, { reported: 1, ...usage })
       await this.learn(run, task, task.specialist, parsed.report)
       await this.observe(run, task)
-      if (task.check) {
-        if (await this.start(run, task, "check")) watch(task)
-        return
-      }
-      task.status = "done"
+      if (await this.askConfirm(run, task, stage.sessionId)) { watch(task); return }
+      await this.checkOrFinish(run, task, watch)
       return
     }
     // Checker stage.
@@ -535,6 +548,28 @@ export class TeamRunner {
     }
     if (verdict.result === "fail") this.end(task, "failed", "checker rejected attempt " + task.attempt)
     else task.status = "done"
+  }
+
+  private async checkOrFinish(run: RunState, task: TaskState, watch: (task: TaskState) => void) {
+    if (task.check) {
+      if (await this.start(run, task, "check")) watch(task)
+      return
+    }
+    task.status = "done"
+  }
+
+  /**
+   * Under verified promotion, ask a worker whose report was accepted which lessons other workers of its specialist wrote
+   * its own work showed to hold. Workers that overflowed or misreported their units are not asked.
+   */
+  private async askConfirm(run: RunState, task: TaskState, sessionId: string): Promise<boolean> {
+    const { config, store, roster } = this.deps
+    if (config.learning.promotion !== "verified" || roster.get(task.specialist)?.kind !== "worker") return false
+    if (task.overflowed || task.mismatched) return false
+    const shown = store.candidates(task.specialist, run.runId, task.id)
+    if (!shown.length) return false
+    task.confirming = shown.map(e => ({ lesson: e.id, text: e.text }))
+    return this.start(run, task, "confirm", { error: "", sessionId })
   }
 
   /** Record a range slice's measured context use as a verified fact for its specialist and model. */
