@@ -213,6 +213,41 @@ dispatch the whole set in one run rather than splitting it between itself
 and workers. If a turn fills half its context or is compacted before the
 team has been used, a notice repeats this.
 
+### 8. Verified facts and measured sizing (opt-in)
+
+Lessons are what a model says it learned; nothing checks them, and they are
+promoted by repeated wording. A fact is what the plugin measured itself. The
+first kind is `slice_cost`: for one specialist on one model, how full a
+range slice's worker got. Every settled work stage reports, from the host's
+own token counts, the worker's first request, its fullest request and
+whether it was compacted. Each finished slice is one observation; a fact
+keeps the latest 48, fits fullest request = first + fixed + per unit × units
+(the fixed part separates once slices of clearly different sizes have been
+seen), and records which runs it came from, how many slices overflowed and
+how often it was contradicted.
+
+With `sizing.mode: "measured"` the plugin cuts range fan-outs from facts:
+
+- With a fact for the slice's specialist and model, the range is cut so one
+  slice's fullest request is predicted to fill `target` (default a third) of
+  a worker's context, and never above half the smallest slice that
+  overflowed.
+- Without one, a single probe slice of the size the owner asked for goes
+  first; the rest of the range is cut from what it measured. A probe that
+  overflowed is cut again at `target` / 2 of its size, its units return to
+  the range, and the superseded slice is left out of the result.
+- The first slice of a fact-sized range that measures more than 1.5 times
+  heavier than predicted re-cuts the slices that have not started.
+- An observation from a later run that the fact mispredicts by more than
+  1.5 times, or an overflow where it predicted room, replaces the earlier
+  runs' observations: the newest source wins, and the contradiction is
+  counted. Agreement across two or more runs marks the fact confirmed.
+
+The owner is told that the plugin sizes ranges, and the measured facts in one
+line each, so it can also judge whether evidence fits its own context. The
+result's fan-out row says how the range was cut. Facts never enter a
+worker's prompt, and nothing here writes a skill.
+
 ## Out of scope here
 
 - Writing native skill files from lessons (user approval remains the gate).

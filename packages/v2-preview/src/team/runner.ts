@@ -2,12 +2,15 @@ import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, playbookText, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
-import { addTokens, noTokens, sha256, TERMINAL, type RunState, type StageKind, type TaskState, type TeamStore, type TokenUse } from "./store.ts"
+import { addTokens, noTokens, predictPeak, sha256, sliceSize, AGREEMENT, TERMINAL, type FactEntry, type FanSizing, type RunState, type StageKind,
+  type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
+/** Prompt tokens of a worker's first and fullest request, as the host counted them. */
+export type PromptSizes = { first: number; peak: number }
 export type WorkerReply =
-  | { state: "done"; text: string; tokens: TokenUse; overflowed?: boolean }
+  | { state: "done"; text: string; tokens: TokenUse; overflowed?: boolean; context?: PromptSizes }
   | { state: "pending" }
-  | { state: "failed"; reason: string; tokens: TokenUse; overflowed?: boolean }
+  | { state: "failed"; reason: string; tokens: TokenUse; overflowed?: boolean; context?: PromptSizes }
 
 /** Host operations the runner needs. The plugin implements it over OpenCode 2 sessions. */
 export interface WorkerPort {
@@ -48,6 +51,21 @@ function rangeItems(range: { from: number; to: number; size: number }) {
   return items
 }
 
+/** The first and last unit of a range slice. */
+function bounds(item: string) {
+  const [from, to] = item.split("-").map(Number)
+  return { from: from!, to: to! }
+}
+const unitsOf = (item: string) => bounds(item).to - bounds(item).from + 1
+
+/** What planning needs to size range fan-outs from measurements. */
+export type SizingPlan = {
+  target: number
+  /** Context limit in tokens of a model key, when the host reports one. */
+  context(model: string): number | undefined
+  fact(specialist: string, model: string): FactEntry | undefined
+}
+
 /** Which slices of a fan-out get the check: spread evenly, starting at a point fixed by the run. */
 function sampled(count: number, sample: number | undefined, seed: string) {
   if (!sample || sample >= count) return undefined
@@ -64,7 +82,7 @@ export class PlanError extends Error {}
 
 /** Validate a run request against the roster and expand fan-out items. */
 export function planRun(input: RunInput, roster: Map<string, Specialist>, config: TeamConfig,
-    owner: string, runId: string, ownerModel?: ModelRef): RunState {
+    owner: string, runId: string, ownerModel?: ModelRef, sizing?: SizingPlan): RunState {
   const parsed = runInputSchema.safeParse(input)
   if (!parsed.success) throw new PlanError("Invalid tasks: " + parsed.error.issues.slice(0, 3).map(i => i.path.join(".") + " " + i.message).join("; "))
   const tasks = parsed.data.tasks
@@ -73,6 +91,8 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
     if (ids.has(task.id)) throw new PlanError("Duplicate task id " + task.id)
     ids.add(task.id)
   }
+  /** Range fan-outs the plugin sizes: the slice size it starts with and how it chose it. */
+  const cuts = new Map<string, { size: number; sizing: FanSizing }>()
   for (const task of tasks) {
     const specialist = roster.get(task.specialist)
     if (!specialist) throw new PlanError("Unknown specialist " + task.specialist + " in task " + task.id)
@@ -90,10 +110,28 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
     if (task.items && task.range) throw new PlanError("Task " + task.id + " has both items and range; use one")
     if (task.range) {
       if (task.range.to < task.range.from) throw new PlanError("Task " + task.id + " range ends before it starts")
-      const count = Math.ceil((task.range.to - task.range.from + 1) / task.range.size)
+      const units = task.range.to - task.range.from + 1
+      const count = Math.ceil(units / task.range.size)
       // Say what would fit, so the owner can correct the plan in one step.
       const most = Math.min(MAX_SLICES, config.maxWorkersPerRun)
-      if (count > most) {
+      const model = modelKey(specialistModel(config, specialist, ownerModel))
+      const context = sizing?.context(model)
+      if (sizing && context) {
+        // The smallest size that keeps the range within one run.
+        const least = Math.ceil(units / most)
+        const fact = sizing.fact(specialist.id, model)
+        const measured = fact ? sliceSize(fact, context, sizing.target) : undefined
+        if (fact && measured) {
+          const size = Math.min(units, Math.max(least, measured))
+          cuts.set(task.id, { size, sizing: { basis: "fact", asked: task.range.size, used: size, context, fact: fact.id,
+            model: { base: fact.base, fixed: fact.fixed, per_unit: fact.per_unit } } })
+        } else {
+          // Nothing measured yet: one slice of the asked size goes first, and the rest is cut from what it measured.
+          const size = Math.min(units, Math.max(least, task.range.size))
+          cuts.set(task.id, { size, sizing: { basis: "probe", asked: task.range.size, context, probes: 1,
+            ...(size < units ? { pending: { from: task.range.from + size, to: task.range.to } } : { used: size }) } })
+        }
+      } else if (count > most) {
         throw new PlanError("Task " + task.id + " range makes " + count + " slices and at most " + most +
           " fit in one run; use a size of at least " + Math.ceil((task.range.to - task.range.from + 1) / most))
       }
@@ -101,7 +139,17 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
     if (task.reduce && !task.items && !task.range) throw new PlanError("Task " + task.id + " reduce needs range or items")
     if (task.check?.sample && !task.items && !task.range) throw new PlanError("Task " + task.id + " check sample needs range or items")
   }
-  const slices = new Map(tasks.map(task => [task.id, task.items ?? (task.range ? rangeItems(task.range) : undefined)]))
+  const slices = new Map(tasks.map(task => {
+    const cut = cuts.get(task.id)
+    const range = task.range && cut ? { from: task.range.from, to: cut.sizing.pending ? cut.sizing.pending.from - 1 : task.range.to, size: cut.size }
+      : task.range
+    return [task.id, task.items ?? (range ? rangeItems(range) : undefined)]
+  }))
+  // Slices the plugin adds later are numbered after these; no other task may take those ids.
+  for (const id of cuts.keys()) {
+    const taken = tasks.find(task => task.id !== id && task.id.startsWith(id + "-") && /^\d+$/.test(task.id.slice(id.length + 1)))
+    if (taken) throw new PlanError("Task " + taken.id + " collides with the slices of " + id + "; rename it")
+  }
   // Reject cycles before expansion.
   const indegree = new Map(tasks.map(t => [t.id, (t.depends_on ?? []).length]))
   const queue = tasks.filter(t => !indegree.get(t.id)).map(t => t.id)
@@ -146,10 +194,13 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
       model: modelKey(specialistModel(config, specialist, ownerModel)), tokens: noTokens(), ms: 0, history: [],
     }
     if (!items) { states.push({ ...base, ...check, id: task.id }); continue }
-    fans[task.id] = task.reduce ? { reduce: task.reduce } : {}
+    const cut = cuts.get(task.id)
+    fans[task.id] = { ...(task.reduce ? { reduce: task.reduce } : {}), ...(cut ? { sizing: cut.sizing } : {}),
+      ...(cut && task.check ? { check: { specialist: task.check.specialist, max_attempts: task.check.max_attempts ?? 2,
+        ...(task.check.sample !== undefined ? { sample: task.check.sample } : {}) } } : {}) }
     const checked = sampled(items.length, task.check?.sample, runId + "\0" + task.id)
     items.forEach((item, i) => states.push({ ...base, ...(!checked || checked.has(i) ? check : {}),
-      id: task.id + "-" + (i + 1), item, fan: task.id, tokens: noTokens(), history: [] }))
+      id: task.id + "-" + (i + 1), item, fan: task.id, tokens: noTokens(), history: [], ...(task.range ? { units: unitsOf(item) } : {}) }))
   }
   const now = Date.now()
   return { version: 1, runId, owner, ...(parsed.data.goal ? { goal: parsed.data.goal } : {}),
@@ -163,7 +214,7 @@ export const needsData = (run: RunState, task: TaskState) => !!(task.fan && run.
 export function reopen(run: RunState): number {
   let reopened = 0
   for (const task of run.tasks) {
-    if (!TERMINAL.has(task.status) || task.status === "done") continue
+    if (!TERMINAL.has(task.status) || task.status === "done" || task.superseded) continue
     task.status = "waiting"
     task.error = undefined
     task.stage = undefined
@@ -202,6 +253,8 @@ export class TeamRunner {
         .then(reply => ({ task, stage, reply })))
     }
     for (const task of run.tasks) if (task.stage && !TERMINAL.has(task.status)) watch(task)
+    // A run resumed after a restart may hold a probe that finished while nothing was cutting the rest.
+    for (const task of [...run.tasks]) if (task.fan && run.fans?.[task.fan]?.sizing?.pending) await this.adapt(run, task)
 
     while (!signal.aborted && run.status === "running") {
       await this.launchReady(run, inflight.size, watch, signal)
@@ -216,6 +269,7 @@ export class TeamRunner {
       // A cancelled or superseded stage is ignored.
       if (next.task.stage !== next.stage || run.status !== "running") continue
       await this.settle(run, next.task, next.stage, next.reply, watch)
+      await this.adapt(run, next.task)
       this.persist(run)
     }
     if (run.status === "running" && run.tasks.every(task => TERMINAL.has(task.status))) run.status = "done"
@@ -356,8 +410,14 @@ export class TeamRunner {
     task.stage = undefined
     // The host compacted the worker while it worked: what it read no longer fits, so its report may not cover the task.
     if (reply.overflowed && !checking) task.overflowed = (task.overflowed ?? 0) + 1
+    // How full the worker got. Only a work stage starts from the task's own prompt, so only it measures the slice.
+    if (stage.kind === "work") {
+      if (reply.context) task.context = { ...reply.context, ...(reply.overflowed ? { overflowed: true as const } : {}) }
+      else delete task.context
+    }
     if (reply.state === "failed") {
       await store.score(key, { failed: 1, ...usage })
+      if (!checking && reply.overflowed) await this.observe(run, task)
       if (checking && task.report) {
         // A broken checker session does not discredit the worker's report; record an inconclusive check.
         task.checkerReport = { summary: "Checker session failed: " + reply.reason, findings: [], open_questions: [],
@@ -392,6 +452,7 @@ export class TeamRunner {
       task.report = parsed.report
       await store.score(key, { reported: 1, ...usage })
       await this.learn(run, task, task.specialist, parsed.report)
+      await this.observe(run, task)
       if (task.check) {
         if (await this.start(run, task, "check")) watch(task)
         return
@@ -431,6 +492,106 @@ export class TeamRunner {
     }
     if (verdict.result === "fail") this.end(task, "failed", "checker rejected attempt " + task.attempt)
     else task.status = "done"
+  }
+
+  /** Record a range slice's measured context use as a verified fact for its specialist and model. */
+  private async observe(run: RunState, task: TaskState) {
+    const sizing = task.fan ? run.fans?.[task.fan]?.sizing : undefined
+    if (this.deps.config.sizing.mode !== "measured" || !sizing || task.units === undefined || !task.context) return
+    await this.deps.store.observe({ specialist: task.specialist, model: task.model, context: sizing.context,
+      observation: { run: run.runId, task: task.id, units: task.units, first: task.context.first, peak: task.context.peak,
+        input: task.tokens.input, output: task.tokens.output, ms: task.ms, overflowed: !!task.context.overflowed, at: Date.now() } })
+  }
+
+  /**
+   * Cut the rest of a range fan-out from what its first slices measured. A probe slice that reported is the
+   * measurement for its pending units; one that overflowed is cut again, smaller, with them. Under a fact, the
+   * first slice that measures heavier than the fact said re-cuts the slices that have not started.
+   */
+  private async adapt(run: RunState, task: TaskState) {
+    const fanId = task.fan
+    const sizing = fanId ? run.fans?.[fanId]?.sizing : undefined
+    if (!fanId || !sizing || task.superseded || task.units === undefined || !task.item) return
+    const { target } = this.deps.config.sizing
+    const measured = (fallback: number) => {
+      if (!task.context || task.context.overflowed) return fallback
+      const size = sliceSize({ base: task.context.first, fixed: 0, per_unit: (task.context.peak - task.context.first) / task.units!,
+        observations: [] }, sizing.context, target)
+      return size ?? fallback
+    }
+    if (sizing.pending) {
+      if (!task.report && !TERMINAL.has(task.status) && !task.overflowed) return
+      if (task.overflowed) {
+        // The probe did not fit its worker. Its units go back with the rest, and a smaller probe goes first.
+        const stage = task.stage
+        task.status = "skipped"
+        task.superseded = true
+        task.error = "slice was too large for one worker; its units were cut again"
+        task.stage = undefined
+        if (stage) await this.deps.port.stop?.(stage.sessionId)
+        const from = bounds(task.item).from
+        this.cut(run, fanId, { from, to: sizing.pending.to }, Math.max(1, Math.floor(task.units * target / 2)), true)
+        return
+      }
+      const pending = sizing.pending
+      this.cut(run, fanId, pending, task.report ? measured(sizing.asked) : sizing.asked, false)
+      return
+    }
+    if (sizing.basis !== "fact" || sizing.recut || !sizing.model || !task.context) return
+    const heavier = task.context.overflowed || task.context.peak > AGREEMENT * predictPeak(sizing.model, task.units)
+    if (!heavier) return
+    const waiting = run.tasks.filter(t => t.fan === fanId && !t.superseded && t.status === "waiting" && !t.history.length)
+      .sort((a, b) => bounds(a.item!).from - bounds(b.item!).from)
+    if (!waiting.length || waiting.some((t, i) => i && bounds(t.item!).from !== bounds(waiting[i - 1]!.item!).to + 1)) return
+    const size = task.context.overflowed ? Math.max(1, Math.floor(task.units * target / 2)) : measured(sizing.used ?? sizing.asked)
+    if (size >= (sizing.used ?? Infinity)) return
+    const range = { from: bounds(waiting[0]!.item!).from, to: bounds(waiting.at(-1)!.item!).to }
+    const dropped = new Set(waiting.map(t => t.id))
+    run.tasks = run.tasks.filter(t => !dropped.has(t.id))
+    for (const t of run.tasks) t.depends_on = t.depends_on.filter(id => !dropped.has(id))
+    sizing.recut = (sizing.recut ?? 0) + 1
+    this.cut(run, fanId, range, size, false, dropped)
+  }
+
+  /** Add slices of `size` over a range of a fan-out; a probe adds one slice and leaves the rest pending. */
+  private cut(run: RunState, fanId: string, range: { from: number; to: number }, size: number, probe: boolean,
+      replaced: ReadonlySet<string> = new Set()) {
+    const fan = run.fans![fanId]!
+    const sizing = fan.sizing!
+    const mine = run.tasks.filter(t => t.fan === fanId)
+    const template = mine[0]!
+    const units = range.to - range.from + 1
+    const capacity = Math.max(1, this.deps.config.maxWorkersPerRun - run.tasks.length)
+    size = Math.min(units, probe ? size : Math.max(size, Math.ceil(units / capacity)))
+    const items = rangeItems({ from: range.from, to: probe ? range.from + size - 1 : range.to, size })
+    let next = Math.max(0, ...mine.map(t => Number(t.id.slice(fanId.length + 1)) || 0)) + 1
+    for (const id of replaced) next = Math.max(next, (Number(id.slice(fanId.length + 1)) || 0) + 1)
+    let pick: Set<number> | undefined
+    if (fan.check?.sample !== undefined) {
+      const left = fan.check.sample - mine.filter(t => t.check && !t.superseded).length
+      pick = left <= 0 ? new Set() : sampled(items.length, left, run.runId + "\0" + fanId + "\0" + next) ?? new Set(items.keys())
+    }
+    const added: TaskState[] = items.map((item, i) => ({
+      id: fanId + "-" + (next + i), group: template.group, specialist: template.specialist, task: template.task,
+      depends_on: [...template.depends_on], status: "waiting", attempt: 1, repaired: false, playbook: "none", model: template.model,
+      tokens: noTokens(), ms: 0, history: [], item, fan: fanId, units: unitsOf(item),
+      ...(fan.check && (!pick || pick.has(i)) ? { check: { specialist: fan.check.specialist, max_attempts: fan.check.max_attempts } } : {}),
+    }))
+    const at = run.tasks.lastIndexOf(mine.at(-1)!) + 1
+    run.tasks.splice(at, 0, ...added)
+    // Tasks that waited on this fan-out wait on its new slices too, and no longer on a slice that was cut again.
+    const old = new Set([...mine.map(t => t.id), ...replaced])
+    const gone = new Set([...mine.filter(t => t.superseded).map(t => t.id), ...replaced])
+    for (const t of run.tasks) if (t.fan !== fanId && t.depends_on.some(id => old.has(id))) {
+      t.depends_on = [...new Set([...t.depends_on.filter(id => !gone.has(id)), ...added.map(a => a.id)])]
+    }
+    if (probe && items.length && bounds(items.at(-1)!).to < range.to) {
+      sizing.pending = { from: bounds(items.at(-1)!).to + 1, to: range.to }
+      sizing.probes = (sizing.probes ?? 1) + 1
+    } else {
+      delete sizing.pending
+      sizing.used = size
+    }
   }
 
   /** Harvest lessons; under the corroborated policy, promote lessons seen in enough distinct runs. */

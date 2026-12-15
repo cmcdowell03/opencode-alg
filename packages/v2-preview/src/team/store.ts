@@ -46,6 +46,39 @@ export type TaskState = {
   error?: string
   history: AttemptRecord[]
   rating?: "useful" | "wrong" | "unused"
+  /** Numbered units in this range slice. */
+  units?: number
+  /** Prompt tokens of the worker's first and fullest request in its latest work attempt, as the host counted them. */
+  context?: { first: number; peak: number; overflowed?: true }
+  /** A slice whose units were cut again into other slices; it is not part of the fan-out's result. */
+  superseded?: true
+}
+
+/** How the plugin cut a range fan-out. */
+export type FanSizing = {
+  basis: "fact" | "probe"
+  /** The slice size the owner asked for. */
+  asked: number
+  /** The slice size the plugin chose; absent while a probe slice runs. */
+  used?: number
+  /** Context limit of the workers' model, in tokens. */
+  context: number
+  fact?: string
+  /** The fact's prediction of a slice's fullest request, kept to notice slices that measure heavier. */
+  model?: { base: number; fixed: number; per_unit: number }
+  /** Units not yet sliced: they are cut once the probe slice's measurement is in. */
+  pending?: { from: number; to: number }
+  /** Probe slices dispatched, counting re-probes after a slice overflowed. */
+  probes?: number
+  /** Waiting slices cut again because the first ones measured heavier than the fact said. */
+  recut?: number
+}
+
+export type FanState = {
+  reduce?: "sum"
+  sizing?: FanSizing
+  /** The check asked for the fan-out, applied to slices the plugin adds later. */
+  check?: { specialist: string; max_attempts: number; sample?: number }
 }
 
 export type RunState = {
@@ -58,8 +91,81 @@ export type RunState = {
   status: "running" | "done" | "cancelled"
   tasks: TaskState[]
   /** Fan-out tasks by id. With reduce, the host combines the slices' data. */
-  fans?: Record<string, { reduce?: "sum" }>
+  fans?: Record<string, FanState>
 }
+
+/** One finished range slice, measured by the plugin from its worker's own requests. */
+export type SliceObservation = {
+  run: string; task: string; units: number; first: number; peak: number
+  input: number; output: number; ms: number; overflowed: boolean; at: number
+}
+
+/**
+ * A verified fact: measured by the plugin, never written by a model. A `slice_cost` fact says how much of
+ * a worker's context a range slice takes for one specialist on one model: the worker's first request
+ * (`base`), plus `fixed` once it starts reading, plus `per_unit` for each numbered unit of its slice.
+ * A later run whose slices disagree with it by more than `AGREEMENT` replaces its observations.
+ */
+export type FactEntry = {
+  id: string; kind: "slice_cost"; specialist: string; model: string; context: number
+  /** measured: from one run; confirmed: later runs agreed with it. */
+  status: "measured" | "confirmed"
+  base: number; fixed: number; per_unit: number
+  runs: string[]; observations: SliceObservation[]
+  overflows: number; contradictions: number
+  first: number; last: number
+}
+
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2
+}
+
+/** Fit peak = base + fixed + per_unit × units over slices that fit their worker. Undefined without one. */
+export function sliceModel(observations: readonly SliceObservation[]) {
+  const clean = observations.filter(o => !o.overflowed && o.units > 0 && o.first > 0 && o.peak >= o.first)
+  if (!clean.length) return undefined
+  const base = median(clean.map(o => o.first))
+  const units = clean.map(o => o.units)
+  // With slices of clearly different sizes the fixed part of reading separates from the part that grows.
+  if (Math.max(...units) >= 1.5 * Math.min(...units)) {
+    const mu = units.reduce((a, b) => a + b, 0) / units.length
+    const growth = clean.map(o => o.peak - o.first)
+    const mg = growth.reduce((a, b) => a + b, 0) / growth.length
+    const slope = clean.reduce((sum, o, i) => sum + (o.units - mu) * (growth[i]! - mg), 0) /
+      clean.reduce((sum, o) => sum + (o.units - mu) ** 2, 0)
+    const fixed = mg - slope * mu
+    if (slope > 0 && fixed >= 0) return { base, fixed, per_unit: slope }
+  }
+  return { base, fixed: 0, per_unit: median(clean.map(o => (o.peak - o.first) / o.units)) }
+}
+
+export const predictPeak = (model: { base: number; fixed: number; per_unit: number }, units: number) =>
+  model.base + model.fixed + model.per_unit * units
+
+/**
+ * Largest slice whose predicted fullest request stays within `target` of the context, never above half of
+ * the smallest slice that overflowed. Undefined when the measurements cannot size a slice.
+ */
+export function sliceSize(fact: Pick<FactEntry, "base" | "fixed" | "per_unit" | "observations">, context: number, target: number) {
+  if (!(fact.per_unit > 0)) return undefined
+  let size = Math.floor((target * context - fact.base - fact.fixed) / fact.per_unit)
+  const overflowed = fact.observations.filter(o => o.overflowed && o.units > 0).map(o => o.units)
+  if (overflowed.length) size = Math.min(size, Math.floor(Math.min(...overflowed) / 2))
+  return size >= 1 ? size : undefined
+}
+
+/** Observations from another run agree when the fact predicted these slices within this factor. */
+export const AGREEMENT = 1.5
+const MAX_FACTS = 100
+const MAX_OBSERVATIONS = 48
+const MAX_FACT_RUNS = 10
+/** Files that hold what a team learned, as opposed to the journal of its runs. */
+export const MEMORY_FILES = ["facts.json", "lessons.json", "playbooks.json", "scoreboard.json"] as const
+export const teamStoreName = (project: string) => "v2-team-" + sha256(project).slice(0, 40)
+export const factKey = (kind: FactEntry["kind"], specialist: string, model: string) =>
+  "F" + sha256([kind, specialist, model].join("\0")).slice(0, 12)
 
 export type LessonEntry = {
   id: string
@@ -111,7 +217,7 @@ export class TeamStore {
   private chain: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly directory: string, project: string) {
-    this.root = "v2-team-" + sha256(project).slice(0, 40)
+    this.root = teamStoreName(project)
   }
 
   private path(...segments: string[]) {
@@ -325,6 +431,60 @@ export class TeamStore {
       }
       rows[id] = row
       this.write("scoreboard.json", rows)
+    })
+  }
+
+  // Verified facts ------------------------------------------------------------
+
+  facts(): FactEntry[] {
+    return this.read<{ entries: FactEntry[] }>("facts.json", () => ({ entries: [] })).entries
+  }
+
+  fact(kind: FactEntry["kind"], specialist: string, model: string): FactEntry | undefined {
+    const id = factKey(kind, specialist, model)
+    return this.facts().find(entry => entry.id === id)
+  }
+
+  /**
+   * Record one measured slice. Slices of a new run that the fact mispredicted by more than AGREEMENT, or that
+   * overflowed where it predicted room, replace the observations of earlier runs: the newest source wins.
+   */
+  observe(input: { specialist: string; model: string; context: number; observation: SliceObservation }): Promise<FactEntry> {
+    return this.serial(() => {
+      const entries = this.facts()
+      const { observation } = input
+      const id = factKey("slice_cost", input.specialist, input.model)
+      let entry = entries.find(e => e.id === id)
+      if (!entry) {
+        entry = { id, kind: "slice_cost", specialist: input.specialist, model: input.model, context: input.context, status: "measured",
+          base: 0, fixed: 0, per_unit: 0, runs: [], observations: [], overflows: 0, contradictions: 0,
+          first: observation.at, last: observation.at }
+        entries.push(entry)
+      }
+      const earlier = entry.observations.filter(o => o.run !== observation.run)
+      const prior = sliceModel(earlier)
+      if (prior && earlier.length) {
+        const predicted = predictPeak(prior, observation.units)
+        const ratio = observation.peak / predicted
+        const disagrees = observation.overflowed ? predicted < 0.8 * input.context
+          : observation.units > 0 && (ratio > AGREEMENT || ratio < 1 / AGREEMENT)
+        if (disagrees) {
+          entry.contradictions++
+          entry.observations = entry.observations.filter(o => o.run === observation.run)
+          entry.runs = entry.runs.filter(run => run === observation.run)
+        }
+      }
+      entry.observations = [...entry.observations, observation].slice(-MAX_OBSERVATIONS)
+      if (!entry.runs.includes(observation.run)) entry.runs = [...entry.runs, observation.run].slice(-MAX_FACT_RUNS)
+      if (observation.overflowed) entry.overflows++
+      const model = sliceModel(entry.observations)
+      if (model) Object.assign(entry, { base: Math.round(model.base), fixed: Math.round(model.fixed), per_unit: Number(model.per_unit.toFixed(2)) })
+      entry.status = entry.runs.length >= 2 ? "confirmed" : "measured"
+      entry.context = input.context
+      entry.last = observation.at
+      const kept = entries.sort((a, b) => b.last - a.last).slice(0, MAX_FACTS)
+      this.write("facts.json", { entries: kept })
+      return entry
     })
   }
 }

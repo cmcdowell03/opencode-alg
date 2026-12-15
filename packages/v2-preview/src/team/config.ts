@@ -42,6 +42,16 @@ export const teamConfigSchema = z.object({
     minCorroboration: z.number().int().min(2).max(10).default(2),
     playbookChars: z.number().int().min(200).max(4000).default(1500),
   }).strict().default({ promotion: "owner", minCorroboration: 2, playbookChars: 1500 }),
+  /**
+   * Range fan-outs sized from measured worker context use. Off by default. When measured, the plugin
+   * records how full each slice's worker got, keeps that as a fact per specialist and model, and cuts
+   * later ranges so one slice fills about `target` of a worker's context; with no fact yet it probes
+   * one slice first and cuts the rest from what that slice measured.
+   */
+  sizing: z.object({
+    mode: z.enum(["off", "measured"]).default("off"),
+    target: z.number().min(0.1).max(0.6).default(0.33),
+  }).strict().default({ mode: "off", target: 0.33 }),
 }).strict().superRefine((config, issues) => {
   for (const specialist of config.specialists) {
     if (specialist.tier && !config.models[specialist.tier]) {

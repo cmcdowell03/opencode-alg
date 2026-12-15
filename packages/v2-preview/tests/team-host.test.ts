@@ -4,8 +4,8 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
-import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, registerTeam, settleTranscript, TEAM_SESSION_PREFIX,
-  verbatimRecord } from "../src/team/register.ts"
+import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerTeam, settleTranscript, sizingBriefing,
+  TEAM_SESSION_PREFIX, verbatimRecord } from "../src/team/register.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -244,12 +244,29 @@ test("transcripts settle on the idle marker, or on the session record when it is
     tokens: { input: 7, output: 3, reasoning: 0, cache: { read: 0, write: 0 } } } as unknown as Message
   expect(settleTranscript([user], "msg_1", 0)).toBeUndefined()
   expect(settleTranscript([user, answer, { type: "idle", outcome: "succeeded" } as unknown as Message], "msg_1", 0))
-    .toEqual({ state: "done", text: "hi", tokens: { input: 7, output: 3, reasoning: 0, cacheRead: 0 } })
+    .toEqual({ state: "done", text: "hi", tokens: { input: 7, output: 3, reasoning: 0, cacheRead: 0 }, context: { first: 7, peak: 7 } })
   expect(settleTranscript([user, answer, { type: "idle", outcome: "interrupted" } as unknown as Message], "msg_1", 0)?.state).toBe("failed")
   expect(settleTranscript([user, answer], "msg_1", 0)).toBeUndefined()
   expect(settleTranscript([user, answer], "msg_1", 0, { outcome: "succeeded", time: { busy: 10, idle: 13 } } as never)?.state).toBe("done")
   // A compacted window without the prompt falls back to messages created after dispatch.
   expect(settleTranscript([answer, { type: "idle", outcome: "succeeded", time: { created: 13 } } as unknown as Message], "msg_1", 11)?.state).toBe("done")
+})
+
+test("a worker's first and fullest requests are measured from the host's token counts", () => {
+  const call = (input: number, read: number) => ({ type: "assistant", finish: "tool-calls", time: { created: 11 }, content: [],
+    tokens: { input, output: 5, reasoning: 0, cache: { read, write: 0 } } }) as unknown as Message
+  expect(promptSizes([call(3000, 0), call(400, 3100), call(900, 3500), call(0, 0)])).toEqual({ first: 3000, peak: 4400 })
+  expect(promptSizes([{ type: "user" } as unknown as Message])).toBeUndefined()
+})
+
+test("the owner is told the plugin sizes range fan-outs, and what it has measured", () => {
+  expect(sizingBriefing([], 0.33)).toContain("give the whole range in one task")
+  expect(sizingBriefing([], 0.33)).not.toContain("Measured on earlier runs")
+  const fact = { id: "F1", kind: "slice_cost", specialist: "counter", model: "openai/sol", context: 32768, status: "confirmed",
+    base: 3000, fixed: 0, per_unit: 180, runs: ["a", "b"], observations: [], overflows: 0, contradictions: 0, first: 1, last: 2 } as const
+  const text = sizingBriefing([{ ...fact, runs: [...fact.runs], observations: [] }], 0.33)
+  expect(text).toContain("counter on openai/sol: its first request takes about 3,000 tokens and each unit of its range about 180 more")
+  expect(text).toContain("slices of 43 units fill about 33% of its context (2 runs)")
 })
 
 test("a turn in which the worker was compacted is marked as out of context", () => {

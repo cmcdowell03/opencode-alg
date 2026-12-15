@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -8,14 +8,21 @@ import { parseArgs } from "node:util"
 import type { SessionMessageInfo } from "@opencode/client"
 import { fixtureProject, hostVersion, requestOptions, startHost } from "../acceptance/host.ts"
 import { fileDigest, isolate, waitFor } from "../acceptance/runtime.ts"
+import { MEMORY_FILES, teamStoreName, type FactEntry } from "../src/team/store.ts"
 import { pluginId } from "./host.ts"
 import { importNativeCredential, nativeModel, nativeProviderConfig, parseNativeAuthImport } from "./native-provider.ts"
 import { formatAnswer, gradeScale, MAX_SCALE_SIZE, scaleCase, type ScaleCase } from "./scale-cases.ts"
 import { scriptedScaleModel, startScaleScript } from "./scale-script.ts"
 import { RECORDS_SERVER, recordTools, startRecords } from "./scale-tools.ts"
 
-export const ARMS = ["build", "alg-team"] as const
+/**
+ * build: OpenCode's Build agent alone. alg-team: the team as first measured. alg-fresh: the team with range
+ * fan-outs sized from measured worker context use, starting every run with empty memory. alg-learn: the same,
+ * keeping the team's memory (its verified facts, lessons and track record) from one run to the next.
+ */
+export const ARMS = ["build", "alg-team", "alg-fresh", "alg-learn"] as const
 export type Arm = typeof ARMS[number]
+const teamArm = (arm: Arm) => arm !== "build"
 const CONTEXT_TOKENS = 32768
 const deny = { action: "*", resource: "*", effect: "deny" }
 const allow = (action: string, resource = "*") => ({ action, resource, effect: "allow" })
@@ -34,6 +41,36 @@ export const scaleTeam = {
   ],
   concurrency: 6, maxWorkersPerRun: 64, maxDispatchesPerSession: 200, waitMs: 30 * 60_000,
   learning: { promotion: "corroborated", minCorroboration: 2 },
+}
+
+/**
+ * The team that sizes range fan-outs from measurements. Lessons are still collected but not put into workers'
+ * prompts, so what changes between runs is only what the plugin measured.
+ */
+export const sizedTeam = { ...scaleTeam, learning: { promotion: "off" }, sizing: { mode: "measured" } }
+const teamFor = (arm: Arm) => arm === "alg-fresh" || arm === "alg-learn" ? sizedTeam : scaleTeam
+
+/** What a team store has learned: its facts in full, and counts of its lessons and playbook notes. */
+export async function memorySummary(directory: string) {
+  const read = async <T>(name: string, fallback: T): Promise<T> =>
+    JSON.parse(await readFile(join(directory, name), "utf8").catch(() => JSON.stringify(fallback))) as T
+  const facts = (await read<{ entries: FactEntry[] }>("facts.json", { entries: [] })).entries
+  const lessons = (await read<{ entries: { status: string }[] }>("lessons.json", { entries: [] })).entries
+  const books = await read<Record<string, { entries: unknown[] }>>("playbooks.json", {})
+  return {
+    facts: facts.map(({ observations, ...fact }) => ({ ...fact, observations: observations.length,
+      slices: observations.map(o => [o.units, o.first, o.peak, o.overflowed ? 1 : 0]) })),
+    lessons: { total: lessons.length, promoted: lessons.filter(l => l.status === "promoted").length },
+    playbookNotes: Object.fromEntries(Object.entries(books).map(([id, book]) => [id, book.entries.length])),
+  }
+}
+
+/** Copy what a team learned between its store and a memory directory kept outside the run. */
+async function copyMemory(from: string, to: string) {
+  await mkdir(to, { recursive: true, mode: 0o700 })
+  for (const name of MEMORY_FILES) await copyFile(join(from, name), join(to, name)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
 }
 
 type Turn = { text: string; rows: SessionMessageInfo[] }
@@ -136,7 +173,8 @@ async function teamJournal(directory: string) {
   const lessons = teamDirs.length ? JSON.parse(await readFile(join(runs, teamDirs[0]!, "lessons.json"), "utf8").catch(() => "{\"entries\":[]}")) : { entries: [] }
   type Task = { id: string; specialist: string; item?: string; task: string; depends_on: string[]; status: string; attempt: number; error?: string
     retried?: number; overflowed?: number; report?: { summary: string; answer?: string; data?: unknown }; checkerReport?: { verdict?: { result: string } }
-    tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[] }
+    tokens: { input: number; output: number; cacheRead?: number }; history: { worker: string; checker?: string }[]
+    units?: number; context?: { first: number; peak: number; overflowed?: true }; superseded?: true }
   const tasks: Task[] = results.flatMap(run => run.tasks)
   return {
     runs: results.length,
@@ -145,6 +183,8 @@ async function teamJournal(directory: string) {
     // Tasks whose worker the host compacted: the slice was larger than a worker context.
     overflowed: tasks.filter(t => t.overflowed).length,
     tasks: tasks.length,
+    // Slices whose units the plugin cut again into others after they overflowed.
+    superseded: tasks.filter(t => t.superseded).length,
     statuses: tasks.reduce<Record<string, number>>((all, t) => ({ ...all, [t.status]: (all[t.status] ?? 0) + 1 }), {}),
     sessions: tasks.reduce((sum, t) => sum + t.history.reduce((n, h) => n + 1 + (h.checker ? 1 : 0), 0), 0),
     input: tasks.reduce((sum, t) => sum + t.tokens.input, 0),
@@ -154,7 +194,8 @@ async function teamJournal(directory: string) {
     detail: tasks.map(t => ({ id: t.id, specialist: t.specialist, item: t.item, depends_on: t.depends_on, task: clipText(t.task, 300),
       status: t.status, attempts: t.attempt, retried: t.retried, overflowed: t.overflowed, answer: t.report?.answer ? clipText(t.report.answer, 300) : undefined,
       data: t.report?.data, check: t.checkerReport?.verdict?.result,
-      summary: t.report ? clipText(t.report.summary, 200) : undefined, error: t.error, tokens: t.tokens })),
+      summary: t.report ? clipText(t.report.summary, 200) : undefined, error: t.error, tokens: t.tokens,
+      units: t.units, context: t.context, superseded: t.superseded })),
   }
 }
 
@@ -167,6 +208,8 @@ const ROOT_REQUEST_MAX_CHARS = 12_000
 export async function runAssignment(options: {
   assignment: Assignment; fixture: ScaleCase; binary: string; bundle: string; root: string
   model?: string; authImport?: ReturnType<typeof parseNativeAuthImport>; deadlineMs: number
+  /** alg-learn: the directory that carries the team's memory from one run to the next. */
+  memory?: string
 }) {
   const { assignment, fixture } = options
   const native = !!options.model
@@ -178,6 +221,9 @@ export async function runAssignment(options: {
   let rootRows: SessionMessageInfo[] = []
   let team: Awaited<ReturnType<typeof teamJournal>> | null = null
   let rootRequests: { turn: number; chars: number; kinds: string[]; question: boolean; totals: boolean }[] | undefined
+  let memory: { before: Awaited<ReturnType<typeof memorySummary>> | null; after: Awaited<ReturnType<typeof memorySummary>> | null } | undefined
+  let storeDir: string | undefined
+  if ((assignment.arm === "alg-learn") !== !!options.memory) throw new Error("alg-learn and only alg-learn takes a memory directory")
   const records = startRecords(fixture.records)
   // The rehearsal slices by list position; the size keeps the largest case within one run's workers.
   const sliceSize = Math.max(10, Math.ceil(fixture.records.length / 48))
@@ -191,6 +237,15 @@ export async function runAssignment(options: {
   let sessionID: string | undefined
   try {
     const project = await fixtureProject(root, "project")
+    if (teamArm(assignment.arm)) {
+      // The plugin keeps a team's store under the project's run directory, named for the project.
+      storeDir = join(project.directory, ".opencode", "runs", teamStoreName(project.id))
+      if (options.memory) {
+        stage = "MEMORY_IMPORT_FAILED"
+        await copyMemory(options.memory, storeDir)
+      }
+      memory = { before: await memorySummary(storeDir), after: null }
+    }
     await mkdir(home, { mode: 0o700 })
     const env = await isolate(home)
     const git = Bun.which("git")
@@ -201,8 +256,8 @@ export async function runAssignment(options: {
     }
     const owner = assignment.arm === "build" ? "build" : "orchestrator"
     const agents: Record<string, unknown> = { [owner]: { mode: "primary",
-      permissions: [...recordPermissions, ...(assignment.arm === "alg-team" ? [allow("tool.use", "alg_team"), allow("alg_team")] : [])] } }
-    if (assignment.arm === "alg-team") {
+      permissions: [...recordPermissions, ...(teamArm(assignment.arm) ? [allow("tool.use", "alg_team"), allow("alg_team")] : [])] } }
+    if (teamArm(assignment.arm)) {
       for (const s of scaleTeam.specialists) agents[s.agent] = { mode: "subagent", permissions: recordPermissions }
     }
     const configPath = join(root, "opencode.json")
@@ -216,8 +271,8 @@ export async function runAssignment(options: {
           settings: { baseURL: script!.url, compaction: { type: "summary" } },
           models: { [model.id]: { type: "chat", limit: { context: CONTEXT_TOKENS, output: 2048 }, capabilities: { tools: true } } } },
       },
-      plugins: assignment.arm === "alg-team" ? [{ package: pathToFileURL(options.bundle).href,
-        options: { enabled: false, ownerAgent: "orchestrator", team: scaleTeam } }] : [],
+      plugins: teamArm(assignment.arm) ? [{ package: pathToFileURL(options.bundle).href,
+        options: { enabled: false, ownerAgent: "orchestrator", team: teamFor(assignment.arm) } }] : [],
       permissions: [deny],
       mcp: { servers: { [RECORDS_SERVER]: { type: "remote", url: records.url, oauth: false, codemode: false, protocol: "legacy" } } },
       agents,
@@ -235,7 +290,7 @@ export async function runAssignment(options: {
       const plugins = (await active.client.plugin.list({ location }, requestOptions())).data
       const preview = plugins.find(item => item.id === pluginId)
       if (preview?.state.status === "failed") throw new Error("PLUGIN_FAILED")
-      if (assignment.arm === "alg-team" && preview?.state.status !== "active") return
+      if (teamArm(assignment.arm) && preview?.state.status !== "active") return
       const remotes = (await active.client.mcp.list({ location }, requestOptions())).data
       return remotes.length === 1 && remotes[0]?.status.status === "connected" ? true : undefined
     }, 20_000, stage)
@@ -263,8 +318,13 @@ export async function runAssignment(options: {
       if (problem === "TURN_DEADLINE") await host.client.session.interrupt({ sessionID }, requestOptions()).catch(() => {})
       rootRows = await fullTranscript(host.client, sessionID).catch(() => [])
     }
-    if (assignment.arm === "alg-team") team = await teamJournal(join(root, "project")).catch(() => null)
+    if (teamArm(assignment.arm)) team = await teamJournal(join(root, "project")).catch(() => null)
     if (host && !host.process.exited()) await host.process.kill().catch(() => {})
+    if (memory && storeDir) {
+      memory.after = await memorySummary(storeDir).catch(() => null)
+      // What this run measured is kept for the next one, whatever became of its answer.
+      if (options.memory) await copyMemory(storeDir, options.memory).catch(() => { problem ??= "MEMORY_EXPORT_FAILED" })
+    }
     records.stop()
     rootRequests = script?.requests.filter(r => r.role === "owner" || r.role === "build").map(({ turn, chars, kinds, question, totals }) => ({ turn, chars, kinds, question, totals }))
     script?.stop()
@@ -277,7 +337,7 @@ export async function runAssignment(options: {
   return {
     ...assignment, model: model.providerID + "/" + model.id, problem, elapsedMs: Date.now() - started,
     answer: answer.slice(0, 2000), grade, expected: formatAnswer(fixture), naive: fixture.naive,
-    root: root_, team, records: records.stats(), trace: trace(rootRows),
+    root: root_, team, records: records.stats(), trace: trace(rootRows), ...(memory ? { memory } : {}),
     // Rehearsal only: the size of each request the host sent for the root agent.
     ...(rootRequests ? { rootRequests } : {}),
     // How the root agent's own context was used: the evidence is fixture.bytes long.
@@ -305,7 +365,7 @@ async function main(args: string[]) {
   const { values: v } = parseArgs({ args, options: {
     mode: { type: "string" }, host: { type: "string" }, package: { type: "string" }, study: { type: "string" },
     model: { type: "string" }, sizes: { type: "string" }, arms: { type: "string" }, seed: { type: "string" },
-    "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" },
+    "allow-model-calls": { type: "boolean" }, "auth-stdin": { type: "boolean" }, memory: { type: "string" },
   } })
   assert.ok(v.host && v.package && v.study && (v.mode === "qualify" || v.mode === "live"), "Usage: --mode qualify|live --host BIN --package BUNDLE --study DIR")
   const live = v.mode === "live"
@@ -315,6 +375,11 @@ async function main(args: string[]) {
   const arms = (v.arms ?? ARMS.join(",")).split(",") as Arm[]
   assert.ok(arms.every(arm => ARMS.includes(arm)) && sizes.every(n => Number.isSafeInteger(n) && n >= 2 && n <= MAX_SCALE_SIZE))
   const seed = Number(v.seed ?? 1)
+  assert.ok(Number.isSafeInteger(seed) && seed >= 1, "--seed must be a positive integer")
+  // The memory lives outside the study output, so that a sequence of studies can share it.
+  assert.ok(arms.includes("alg-learn") === !!v.memory, "--memory is required with alg-learn and refused without it")
+  const memoryDir = v.memory ? resolve(v.memory) : undefined
+  if (memoryDir) await mkdir(memoryDir, { recursive: true, mode: 0o700 })
   const binary = await realpath(v.host), bundle = await realpath(v.package)
   const destination = join(resolve(v.study), v.mode!)
   await mkdir(destination, { recursive: true, mode: 0o700 })
@@ -324,6 +389,7 @@ async function main(args: string[]) {
   try {
     const version = await hostVersion(binary, join(scratch, "version"))
     const plan = { live, model: v.model ?? null, sizes, arms, seed, version, bun: Bun.version,
+      memory: memoryDir ? { directory: memoryDir, before: await memorySummary(memoryDir) } : null,
       bundle: await fileDigest(join(bundle, "dist", "index.js")), harness: await fileDigest(import.meta.path),
       cases: sizes.map(size => { const c = scaleCase(size, seed); return { id: c.id, bytes: c.bytes, answer: formatAnswer(c), naive: c.naive } }) }
     await writeFile(join(destination, "plan.json"), JSON.stringify(plan, null, 2), { flag: "wx" })
@@ -333,13 +399,14 @@ async function main(args: string[]) {
       for (const arm of arms) {
         const assignment = { id: fixture.id + "-" + arm, size, arm }
         const result = await runAssignment({ assignment, fixture, binary, bundle, root: join(scratch, assignment.id),
-          ...(live ? { model: v.model!, authImport } : {}), deadlineMs: live ? 40 * 60_000 : 120_000 })
+          ...(live ? { model: v.model!, authImport } : {}), ...(arm === "alg-learn" ? { memory: memoryDir! } : {}),
+          deadlineMs: live ? 40 * 60_000 : 120_000 })
         results.push(result)
         await writeFile(join(destination, assignment.id + ".json"), JSON.stringify(result, null, 2), { flag: "wx" })
         console.log(JSON.stringify([assignment.id, result.problem, result.grade.passed, result.grade.tool, result.root.calls,
           result.team?.sessions ?? 0, result.totals.input, Math.round(result.elapsedMs / 1000) + "s"]))
         if (!live) assert.ok(!result.problem && result.grade.passed, "Qualification failed for " + assignment.id + ": " + JSON.stringify(result))
-        if (!live && arm === "alg-team") {
+        if (!live && teamArm(arm)) {
           // The rehearsal must take the fan-out path: every slice done, the host's sum equal to the
           // record count, and the root agent given the totals without reading any record itself.
           const counted = (result.team?.detail ?? []).reduce((sum, t) => sum + ((t.data as { records?: number } | undefined)?.records ?? 0), 0)
@@ -356,6 +423,15 @@ async function main(args: string[]) {
             "Worker output reached the root agent for " + assignment.id + ": " + JSON.stringify(sent.map(r => ({ ...r, kinds: r.kinds.length }))))
           // The scripted provider cannot write a summary, so any compaction here must be the plugin's own record.
           assert.equal(result.root.modelCompactions, 0, "The host asked a model to summarize the root agent for " + assignment.id)
+          // A sized team probes when it knows nothing and sizes from its fact once it does; only alg-learn remembers.
+          const sizing = (result.team?.fans[0] as { sizing?: { basis?: string } } | undefined)?.sizing
+          if (arm === "alg-team") assert.equal(sizing, undefined, "alg-team sized a fan-out for " + assignment.id)
+          else {
+            const remembered = arm === "alg-learn" && !!result.memory?.before?.facts.length
+            assert.equal(sizing?.basis, remembered ? "fact" : "probe", "Sizing basis for " + assignment.id + ": " + JSON.stringify(sizing))
+            assert.ok(result.memory?.after?.facts.some(f => f.specialist === "counter" && f.per_unit > 0),
+              "No slice fact was measured for " + assignment.id + ": " + JSON.stringify(result.memory))
+          }
         }
       }
     }

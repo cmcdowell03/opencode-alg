@@ -24,6 +24,7 @@ export function startScaleScript(options: { answer: string; question: string; pa
   /** `chars` is the size of everything the host sent the model for that request. */
   const requests: { role: Role; turn: number; tools: string[]; chars: number; kinds: string[]; question: boolean; totals: boolean }[] = []
   let failure: string | null = null
+  let promptTokens = 300
   // Working notes before the report, as a live worker writes them. The host hands a child's last message to its parent.
   const workPad = options.workerNotesChars ? "Per-record tally: " + "L1000 T1 21 units 1 reject; ".repeat(Math.ceil(options.workerNotesChars / 28)) + "\n" : ""
   const server = Bun.serve({
@@ -48,6 +49,8 @@ export function startScaleScript(options: { answer: string; question: string; pa
         : firstUser.includes("specialist on an ALG team") ? "worker"
         : tools.includes("alg_team") ? "owner" : "build"
       const turn = messages.filter(m => m.role === "assistant").length
+      // Usage grows with the request, so that the plugin's measurements of a worker's context have something to measure.
+      promptTokens = Math.ceil(JSON.stringify(body).length / 4)
       requests.push({ role, turn, tools, chars: JSON.stringify(body.messages).length, totals,
         question: everything.includes(options.question.slice(0, 120)) || everything.includes(JSON.stringify(options.question.slice(0, 120)).slice(1, -1)),
         kinds: messages.map(m => String(m.role) + ":" + textOf(m.content).length) })
@@ -96,7 +99,7 @@ export function startScaleScript(options: { answer: string; question: string; pa
     const chunk = (choices: unknown[], usage?: unknown) => "data: " + JSON.stringify({ ...base, choices, usage }) + "\n\n"
     return new Response(chunk([{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }]) +
       chunk([{ index: 0, delta: {}, finish_reason: "tool" in step ? "tool_calls" : "stop" }]) +
-      chunk([], { prompt_tokens: 300, completion_tokens: 30, total_tokens: 330 }) + "data: [DONE]\n\n",
+      chunk([], { prompt_tokens: promptTokens, completion_tokens: 30, total_tokens: promptTokens + 30 }) + "data: [DONE]\n\n",
     { headers: { "content-type": "text/event-stream" } })
   }
   return { url: server.url.origin + "/v1", requests, failure: () => failure, stop: () => server.stop(true) }

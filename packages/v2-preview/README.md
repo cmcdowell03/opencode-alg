@@ -1006,6 +1006,21 @@ are injected into later worker prompts as field notes, capped by
 person to write the skill. `feedback` rates a task's report
 useful/wrong/unused, and `roster` shows each specialist's track record.
 
+**Measured sizing.** With `"sizing": { "mode": "measured" }` (off by
+default; `target` 0.1 to 0.6, default 0.33) the plugin cuts range fan-outs
+itself. From the host's own token counts it records each slice worker's
+first and fullest request and whether it was compacted, and keeps these per
+specialist and model as a verified fact in `facts.json` beside the lessons;
+no model writes a fact. With a fact, a range is cut so one slice's fullest
+request is predicted to fill `target` of a worker's context. Without one, a
+single slice of the size asked for goes first and the rest is cut from what
+it measured; a probe that overflows is cut again, smaller, and its units are
+not counted twice. A slice that measures more than 1.5 times heavier than
+predicted re-cuts the slices that have not started, and a later run that
+disagrees with a fact replaces its observations. The fan-out row of the
+result says how the range was cut (`sizing`), and the owner is told what
+has been measured. See section 8 of the design.
+
 **Measured against Build.** A counting task over 240, 720 and 1,440 records
 (1.4 to 8.3 times a 32,768-token context), one live run per cell on Luna,
 Terra and Sol, is written up in

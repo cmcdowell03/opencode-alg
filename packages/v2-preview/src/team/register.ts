@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { InvestigationHost } from "../host.ts"
-import { DISPATCH_POLICY, modelKey, TEAM_TOOL_NAME, teamConfigSchema, type ModelRef, type Specialist,
+import { DISPATCH_POLICY, modelKey, specialistModel, TEAM_TOOL_NAME, teamConfigSchema, type ModelRef, type Specialist,
   type TeamConfigInput } from "./config.ts"
 import { renderDigest, renderTask } from "./digest.ts"
-import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type WorkerPort, type WorkerReply } from "./runner.ts"
-import { noTokens, TeamStore, type RunState, type TokenUse } from "./store.ts"
+import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type PromptSizes, type SizingPlan, type WorkerPort,
+  type WorkerReply } from "./runner.ts"
+import { noTokens, sliceSize, TeamStore, type FactEntry, type RunState, type TokenUse } from "./store.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -46,6 +47,21 @@ export function ownerBriefing(contextTokens?: number) {
       "slices finished and any that did not; answer from it.",
     "If the set is smaller than that, read it yourself: a team costs several times more.",
   ].join(" ")
+}
+
+/** Told to the owner when the plugin sizes range fan-outs: what it does, and what it has measured. */
+export function sizingBriefing(facts: readonly FactEntry[], target: number) {
+  const share = Math.round(target * 100) + "%"
+  const known = facts.filter(f => f.per_unit > 0).slice(0, 4).map(f => {
+    const size = sliceSize(f, f.context, target)
+    return f.specialist + " on " + f.model + ": its first request takes about " + f.base.toLocaleString("en-US") +
+      " tokens and each unit of its range about " + Math.round(f.per_unit).toLocaleString("en-US") + " more" +
+      (size ? ", so slices of " + size + " units fill about " + share + " of its context" : "") +
+      " (" + f.runs.length + (f.runs.length === 1 ? " run" : " runs") + ")"
+  })
+  return "ALG team sizing: the plugin cuts range fan-outs itself from measured worker context use, so give the whole range in one task. " +
+    "The size you give is used only for a first probe slice when nothing has been measured; the result says how the range was cut." +
+    (known.length ? " Measured on earlier runs (recorded data): " + known.join("; ") + "." : "")
 }
 
 /** Raised during a turn that has outgrown the owner's context without using the team. */
@@ -162,6 +178,22 @@ function tokensOf(messages: Message[]): TokenUse {
   return total
 }
 
+/** Prompt tokens of the first and the fullest request among these messages. */
+export function promptSizes(messages: Message[]): PromptSizes | undefined {
+  let first: number | undefined
+  let peak = 0
+  for (const message of messages) {
+    if (message.type !== "assistant") continue
+    const tokens = (message as { tokens?: { input?: number; cache?: { read?: number } } }).tokens
+    if (!tokens) continue
+    const size = (tokens.input ?? 0) + (tokens.cache?.read ?? 0)
+    if (size <= 0) continue
+    first ??= size
+    peak = Math.max(peak, size)
+  }
+  return first === undefined ? undefined : { first, peak }
+}
+
 const created = (message: Message) => Number((message as { time?: { created?: unknown } }).time?.created ?? 0)
 
 /** Settle one prompt from a transcript, or undefined while it is still running. */
@@ -176,8 +208,9 @@ export function settleTranscript(history: Message[], promptId: string, since: nu
     after.splice(after.findIndex(m => m.type === "user"))
   }
   const tokens = tokensOf(after)
+  const sizes = promptSizes(after)
   // A compaction inside the turn means the worker was given more than its context holds.
-  const overflowed = after.some(m => m.type === "compaction") ? { overflowed: true } : {}
+  const overflowed = { ...(after.some(m => m.type === "compaction") ? { overflowed: true } : {}), ...(sizes ? { context: sizes } : {}) }
   const idle = [...after].reverse().find(m => m.type === "idle")
   const assistants = after.filter(m => m.type === "assistant")
   const last = [...assistants].reverse().find(m => textOf(m).trim())
@@ -355,6 +388,18 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     }
   }
 
+  /** Context limits of the workers' models and the facts measured for them, when the plugin sizes range fan-outs. */
+  async function sizingPlan(owner: Session): Promise<SizingPlan | undefined> {
+    if (config.sizing.mode !== "measured") return undefined
+    const limits = new Map<string, number>()
+    for (const specialist of config.specialists) {
+      const model = specialistModel(config, specialist, owner.model as ModelRef | undefined)
+      const limit = model ? await contextLimit(model) : undefined
+      if (model && limit) limits.set(modelKey(model), limit)
+    }
+    return { target: config.sizing.target, context: key => limits.get(key), fact: (specialist, model) => store.fact("slice_cost", specialist, model) }
+  }
+
   function runner(owner: Session) {
     return new TeamRunner({ port: hostPort(ctx, owner, reserved, compactedWorkers), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
       ...(owner.model ? { ownerModel: owner.model as ModelRef } : {}) })
@@ -437,7 +482,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
           " inside a task, next to its id and specialist, not beside tasks. Nothing was dispatched.")
         const runId = runIdFor(owner.id, newId())
         const run = planRun({ ...(typeof args.goal === "string" ? { goal: args.goal } : {}), tasks: args.tasks as never },
-          roster, config, owner.id, runId, owner.model as ModelRef | undefined)
+          roster, config, owner.id, runId, owner.model as ModelRef | undefined, await sizingPlan(owner))
         store.writeRun(run)
         await store.registerRun(owner.id, runId)
         return renderDigest(await follow(owner, run, signal))
@@ -578,6 +623,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         request.system.push(part)
       }
       add(ownerBriefing(limit))
+      if (config.sizing.mode === "measured") add(sizingBriefing(store.facts(), config.sizing.target))
       const turn = turnOf(request.sessionID)
       if (turn.dispatched) return
       const share = limit ? estimateTokens(request.messages) / limit : 0

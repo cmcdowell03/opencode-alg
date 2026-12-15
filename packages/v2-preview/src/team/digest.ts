@@ -39,9 +39,12 @@ export function agreement(run: RunState) {
   })
 }
 
+/** Tasks that are part of the result: not slices whose units the plugin cut again into others. */
+export const current = (run: RunState) => run.tasks.filter(task => !task.superseded)
+
 export function progress(run: RunState) {
   const counts: Record<string, number> = {}
-  for (const task of run.tasks) {
+  for (const task of current(run)) {
     const key = TERMINAL.has(task.status) ? task.status : task.status === "waiting" ? "waiting" : "active"
     counts[key] = (counts[key] ?? 0) + 1
   }
@@ -59,7 +62,7 @@ const reducing = (run: RunState, task: TaskState) => !!(task.fan && run.fans?.[t
 export function fanResults(run: RunState) {
   return Object.entries(run.fans ?? {}).flatMap(([id, fan]) => {
     if (!fan.reduce) return []
-    const slices = run.tasks.filter(task => task.fan === id)
+    const slices = current(run).filter(task => task.fan === id)
     const done = slices.filter(task => task.status === "done")
     const stopped = slices.filter(task => TERMINAL.has(task.status) && task.status !== "done")
     const { totals, conflicts, uneven } = sumData(done.flatMap(task => task.report?.data ? [task.report.data] : []))
@@ -79,6 +82,9 @@ export function fanResults(run: RunState) {
       ...(stopped.length ? { not_done: stopped.slice(0, NOT_DONE_SHOWN).map(task => ({ id: task.id, item: clip(task.item ?? "", 40),
         status: task.status, ...(task.error ? { error: clip(task.error, 80) } : {}) })) } : {}),
       ...(stopped.length > NOT_DONE_SHOWN ? { not_done_more: stopped.length - NOT_DONE_SHOWN } : {}),
+      // How the plugin cut the range, so a size that differs from the one asked for is not a surprise.
+      ...(fan.sizing ? { sizing: { basis: fan.sizing.basis, asked: fan.sizing.asked, ...(fan.sizing.used ? { used: fan.sizing.used } : {}),
+        ...((fan.sizing.probes ?? 0) > 1 ? { probes: fan.sizing.probes } : {}), ...(fan.sizing.recut ? { recut: fan.sizing.recut } : {}) } } : {}),
     }]
   })
 }
@@ -93,7 +99,7 @@ const SUM_INSTEAD = "If you need numbers added across the slices, run the task a
 function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof fanResults>, cut = false): string {
   if (run.status === "running") return "Work is still running. Call alg_team with action wait and this run_id."
   // Before anything else: a slice that did not fit its worker makes every figure built on it doubtful, and a retry repeats it.
-  const overflowed = run.tasks.filter(task => task.fan && task.overflowed).length
+  const overflowed = current(run).filter(task => task.fan && task.overflowed).length
   if (overflowed) return overflowed + (overflowed === 1 ? " slice was" : " slices were") + " too large for one worker: its context filled and was " +
     "compacted while it read, so what it reported may not cover its slice. Retrying the same slices will not help. Run the task again " +
     "with a smaller size, at most half this one" + (fans.length ? "." : ", and with reduce \"sum\" if you need numbers added across the slices.")
@@ -101,7 +107,7 @@ function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof 
   if (open) return open + (open === 1 ? " slice" : " slices") + " did not finish, so the totals are incomplete. " +
     "Call alg_team with action retry and this run_id to re-dispatch only those; do not read them yourself."
   if (disagreements) return "Workers disagree; check the cited evidence or dispatch a checker before answering."
-  if (run.tasks.some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
+  if (current(run).some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
   if (fans.length) return "The totals cover every slice. Answer from them. Use action read with task_id (for example " + fans[0]!.id +
     "-1) to inspect one slice."
   if (cut) return "This fan-out was not reduced, so each slice's answer is cut short above. " + SUM_INSTEAD
@@ -127,7 +133,7 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
   const lessons = run.tasks.reduce((sum, t) => sum + (t.report?.lessons.length ?? 0) + (t.checkerReport?.lessons.length ?? 0), 0)
   // Slices the host reduces are reported once, as totals; the other tasks keep a row each.
   const fans = fanResults(run)
-  const listed = run.tasks.filter(task => !reducing(run, task))
+  const listed = current(run).filter(task => !reducing(run, task))
   const render = (level: typeof LEVELS[number], shown = listed.length) => {
     const tasks: DigestTask[] = listed.slice(0, shown).map(task => ({
       id: task.id, specialist: task.specialist, ...(task.item && level.item ? { item: clip(task.item, level.item) } : {}),
