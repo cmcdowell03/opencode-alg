@@ -2,7 +2,7 @@ import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
 import { checkerPrompt, confirmPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseConfirms, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
-import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, trustedRecord, AGREEMENT, TERMINAL, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
+import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, trustedRecord, AGREEMENT, CONFIRM_ASKS, TERMINAL, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
 
 /** Prompt tokens of a worker's first and fullest request, as the host counted them. */
@@ -566,8 +566,10 @@ export class TeamRunner {
     const { config, store, roster } = this.deps
     if (config.learning.promotion !== "verified" || roster.get(task.specialist)?.kind !== "worker") return false
     if (task.overflowed || task.mismatched) return false
+    if (run.tasks.filter(t => t.specialist === task.specialist && t.confirmAsked).length >= CONFIRM_ASKS) return false
     const shown = store.candidates(task.specialist, run.runId, task.id)
     if (!shown.length) return false
+    task.confirmAsked = true
     task.confirming = shown.map(e => ({ lesson: e.id, text: e.text }))
     return this.start(run, task, "confirm", { error: "", sessionId })
   }

@@ -1013,7 +1013,7 @@ leaving out what their task told them. Once a worker's report is accepted,
 it is asked, in its own session, which of up to four inbox lessons other
 workers of its specialist wrote its work showed to hold, naming each by its
 label and saying how; each confirmation counts that worker as one more
-source. A worker lesson proposed or confirmed in
+source. At most four workers of a specialist are asked in one run. A worker lesson proposed or confirmed in
 `minCorroboration` separate runs, or by more than `minCorroboration`
 separate workers, never rated wrong and citing no numbers goes on trial: alternate
 slices of that specialist's fan-outs get it, the rest do not. From

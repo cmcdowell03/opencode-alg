@@ -60,6 +60,8 @@ export type TaskState = {
   workTokens?: number
   /** Lessons other workers wrote that this task's worker is asked to confirm, once its report is in. */
   confirming?: { lesson: string; text: string }[]
+  /** This task's worker was asked to confirm lessons. */
+  confirmAsked?: boolean
 }
 
 /** How the plugin cut a range fan-out. */
@@ -260,6 +262,8 @@ const MAX_SOURCES = 10
 const MAX_SAMPLES = 200
 /** Most lessons one worker is asked to confirm. */
 export const CANDIDATES = 4
+/** Most workers of one specialist asked to confirm lessons in one run: one trial runs at a time, so more wait unused. */
+export const CONFIRM_ASKS = 4
 
 const emptyPlaybook = (): Playbook => ({ revision: "none", entries: [] })
 export const playbookRevision = (entries: PlaybookEntry[]) =>

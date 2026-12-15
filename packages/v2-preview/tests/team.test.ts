@@ -551,6 +551,13 @@ describe("verified notes", () => {
     const plain = harness(plainPort, other, { learning: { promotion: "owner", minCorroboration: 2, trialTasks: 2 } })
     await run(plain.runner, plain.plan(fan(4), undefined, "team-" + "9".repeat(16)))
     expect([...plainPort.sessions.values()].every(s => s.prompts.length === 1)).toBeTrue()
+    // At most four workers of a specialist are asked in one run.
+    const many = new TeamStore(await tempDir(), "p")
+    await many.harvest({ run: "r0", task: "a", specialist: "analyst", model: "m", lessons: [{ kind: "method", text: OTHER }], merge: { taskText: "x" } })
+    const manyPort = new FakePort((_session, prompt) => prompt.text.includes("Other workers of your specialist wrote") ? "nothing to add" : counted(prompt.text))
+    const capped = harness(manyPort, many, verified)
+    await run(capped.runner, capped.plan(fan(6), undefined, "team-" + "a".repeat(16)))
+    expect([...manyPort.sessions.values()].map(s => s.prompts.length).sort()).toEqual([1, 1, 2, 2, 2, 2])
   })
 
   test("a note is tried on half of a fan-out, adopted when those slices cost measurably less, and written to a draft skill", async () => {

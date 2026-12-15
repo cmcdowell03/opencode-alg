@@ -224,9 +224,17 @@ repeating; a lesson's count is the number of distinct runs that reported it.
   source, and one more run when the lesson came from another run. Asking
   after the work keeps unverified lessons out of the work itself and out of
   both sides of a trial; the lesson on trial is never shown. Workers that
-  overflowed or misreported their units are not asked. The turn costs one
-  short follow-up per slice; a confirmation only qualifies a lesson for a
-  trial, and the trial still decides.
+  overflowed or misreported their units are not asked. A confirmation only
+  qualifies a lesson for a trial, and the trial still decides.
+- The turn is a follow-up in the worker's session, so it sends the
+  worker's whole context again: at `f4766c5` about 12,000 to 14,000
+  prompt tokens per slice for 33 records, about 1,400 of them uncached. The
+  same cases cost 0 to 20 percent more uncached input than at `972c750`,
+  though the runs also differed in how many slices their owners had
+  checked. Asking every worker of a
+  720-record run gave Sol's counter 135 confirmations in four runs, but
+  one note is tried at a time and a lesson needs only a few sources to
+  qualify, so at most four workers of a specialist are asked in one run.
 - A trial gives one note at a time per worker specialist to alternate slices
   of its fan-outs (the side starts from the run's ID, so one-slice runs fall
   either way). Each finished task counts once, for the side it was on. A
