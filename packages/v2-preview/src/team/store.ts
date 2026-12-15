@@ -172,6 +172,8 @@ export const TRUSTED_PASSES = 10
 export const TRUSTED_SAMPLE = 2
 export type CheckRecord = { specialist: string; model: string; pass: number; fail: number; inconclusive: number }
 
+/** Measured slices of one run needed before their median can contradict a fact. */
+export const CONTRADICTION_SLICES = 3
 /** Observations from another run agree when the fact predicted these slices within this factor. */
 export const AGREEMENT = 1.5
 const MAX_FACTS = 100
@@ -694,9 +696,14 @@ export class TeamStore {
       const prior = sliceModel(earlier)
       if (prior && earlier.length) {
         const predicted = predictPeak(prior, observation.units)
-        const ratio = observation.peak / predicted
+        // One worker that rereads its records is not a new source. A run contradicts the fact when the median of its
+        // measured slices (once it has CONTRADICTION_SLICES) is outside the agreement band, or when a slice overflowed
+        // that the fact said would fit easily.
+        const mine = [...entry.observations.filter(o => o.run === observation.run), observation].filter(o => !o.overflowed && o.units > 0)
+        const ratios = mine.map(o => o.peak / predictPeak(prior, o.units)).sort((a, b) => a - b)
+        const median = ratios.length ? ratios[Math.floor((ratios.length - 1) / 2)]! : 1
         const disagrees = observation.overflowed ? predicted < 0.8 * input.context
-          : observation.units > 0 && (ratio > AGREEMENT || ratio < 1 / AGREEMENT)
+          : ratios.length >= CONTRADICTION_SLICES && (median > AGREEMENT || median < 1 / AGREEMENT)
         if (disagrees) {
           entry.contradictions++
           entry.observations = entry.observations.filter(o => o.run === observation.run)

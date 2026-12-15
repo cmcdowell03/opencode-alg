@@ -50,7 +50,7 @@ export function ownerBriefing(contextTokens?: number) {
   ].join(" ")
 }
 
-/** Told to the owner when the plugin sizes range fan-outs: what it does, and what it has measured. */
+/** Order of lesson statuses in the lessons action: what is being tried first, then what waits. */
 const STATUS_ORDER = ["trial", "inbox", "promoted", "retired"]
 
 /** One line telling the owner which specialists have verified notes and where their draft skills are. */
@@ -61,6 +61,7 @@ export function notesBriefing(drafts: readonly { specialist: string; path: strin
       .join("; ") + ". The drafts are not installed; mention them to the user, who may review and install them."
 }
 
+/** Told to the owner when the plugin sizes range fan-outs: what it does, and what it has measured. */
 export function sizingBriefing(facts: readonly FactEntry[], target: number, records: readonly CheckRecord[] = []) {
   const share = Math.round(target * 100) + "%"
   const known = facts.filter(f => f.per_unit > 0).slice(0, 4).map(f => {

@@ -187,6 +187,21 @@ test("slices that measure heavier than the fact said re-cut the slices that have
   expect(fact.per_unit).toBe(300)
 })
 
+test("one slice that measures heavy re-cuts what waits but does not overturn a fact the rest of its run agrees with", async () => {
+  const teamStore = await store()
+  await execute(teamStore, new Port(linear(3000, 180)), [count(0, 239, 5)], "team-" + "b".repeat(16))
+  await execute(teamStore, new Port(linear(3000, 180)), [count(0, 239, 5)], "team-" + "c".repeat(16))
+  // One worker of the third run rereads its records and measures twice as heavy; the others match the fact.
+  let n = 0
+  const port = new Port(units => (++n === 2 ? { first: 3000, peak: 2 * (3000 + 180 * units) } : { first: 3000, peak: 3000 + 180 * units }))
+  const { run } = await execute(teamStore, port, [count(0, 959, 5)], "team-" + "d".repeat(16))
+  expect(run.fans!.count!.sizing).toMatchObject({ basis: "fact", recut: 1 })
+  expect(recordsOf(run)).toBe(960)
+  const fact = teamStore.fact("slice_cost", "counter", "openai/terra")!
+  expect(fact).toMatchObject({ contradictions: 0, status: "confirmed" })
+  expect(fact.runs).toHaveLength(3)
+})
+
 test("tasks that wait on a sized fan-out receive every slice, and a sampled check stays at its size", async () => {
   const teamStore = await store()
   const port = new Port(linear(3000, 180))

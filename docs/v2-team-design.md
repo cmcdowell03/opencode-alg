@@ -266,10 +266,14 @@ With `sizing.mode: "measured"` the plugin cuts range fan-outs from facts:
   the range, and the superseded slice is left out of the result.
 - The first slice of a fact-sized range that measures more than 1.5 times
   heavier than predicted re-cuts the slices that have not started.
-- An observation from a later run that the fact mispredicts by more than
-  1.5 times, or an overflow where it predicted room, replaces the earlier
-  runs' observations: the newest source wins, and the contradiction is
-  counted. Agreement across two or more runs marks the fact confirmed.
+- A later run whose measured slices the fact mispredicts by more than 1.5
+  times at the median (judged once it has three), or an overflow where the
+  fact predicted room, replaces the earlier runs' observations: the newest
+  source wins, and the contradiction is counted. One heavy slice is not
+  enough. In a live Terra run one worker reread records and peaked at 60% of
+  its window while 40 others matched the fact; under the first rule that
+  slice alone discarded two runs of agreement. Agreement across two or more
+  runs marks the fact confirmed.
 
 A sized range with `reduce` also checks coverage. Each slice's worker is told
 how many units its slice holds and reports `units_read`; a report whose count

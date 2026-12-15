@@ -1033,8 +1033,8 @@ request is predicted to fill `target` of a worker's context. Without one, a
 single slice of the size asked for goes first and the rest is cut from what
 it measured; a probe that overflows is cut again, smaller, and its units are
 not counted twice. A slice that measures more than 1.5 times heavier than
-predicted re-cuts the slices that have not started, and a later run that
-disagrees with a fact replaces its observations. The fan-out row of the
+predicted re-cuts the slices that have not started, and a later run whose
+slices disagree with a fact at the median replaces its observations. The fan-out row of the
 result says how the range was cut (`sizing`), and the owner is told what
 has been measured. Each slice of a sized range with `reduce` also reports
 `units_read`; the plugin compares it with the slice it assigned and sends a
