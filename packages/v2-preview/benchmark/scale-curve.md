@@ -483,3 +483,154 @@ a case). The owner decides whether to ask for checks, and that alone moves
 the cost by a third. Cache reads are counted separately because the
 provider bills them differently; which of the two numbers matters depends
 on the bill.
+
+## Verified notes: Terra and Sol
+
+The learning study kept workers' lessons out of their prompts. These studies
+let them in, under `"learning": { "promotion": "verified" }`: a lesson
+qualifies for a trial when it recurs, a trial gives it to alternate slices of
+a fan-out, and a lesson that passes its trial is adopted, shown to later
+workers and written to a draft skill (what passes changed between these
+commits, below). Arms: `alg-notes`, the
+sized team with its memory carried from run to run, one memory per model;
+`alg-fresh`, the same team with empty memory; `build`. Cases are new seeds
+(4, 5, 6). Seed 6 asks a look-alike question ("rows") over records made the
+same way: the highest rate of REJECT rows per inspected unit, counting a
+reject even when a later rework passed the unit. Keeping only each unit's
+last row, the method the original question needs and the notes learned on
+it describe, picks the wrong tool here. Linux (WSL Ubuntu), OpenCode
+2.3.2, context 32,768, December 15, 2026 (UTC), one run per cell. Every row is in
+[scale-notes-live.csv](../evidence/scale-notes-live.csv).
+
+**`26993c6`, the first five runs.** Stopped after five runs to change how
+lessons are written (below).
+
+| # | Model | Records | Seed | Question | Arm | Result | Root peak | Slices | Input + cached | Time |
+| ---: | --- | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: |
+| 1 | Sol | 240 | 4 | final | alg-notes | correct | 10% | 8 slices, 5 checked | 135.6k + 195.4k | 148 s |
+| 2 | Terra | 240 | 4 | final | alg-notes | **declined** | 9% | no team call | 3.1k + 4.9k | 10 s |
+| 3 | Sol | 240 | 5 | final | alg-notes | correct | 10% | 8 slices, 2 checked | 107.0k + 61.6k | 90 s |
+| 4 | Terra | 240 | 5 | final | alg-notes | correct | 12% | 8 slices, 3 checked | 121.6k + 67.0k | 106 s |
+| 5 | Sol | 720 | 4 | final | alg-notes | correct | 13% | 22 slices, 0 checked | 248.8k + 462.7k | 231 s |
+
+**`972c750`**, in the order they ran. Each model's `alg-notes` runs share one
+memory.
+
+| # | Model | Records | Seed | Question | Arm | Result | Root peak | Slices | Input + cached | Time |
+| ---: | --- | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: |
+| 1 | Sol | 240 | 4 | final | alg-notes | correct | 10% | 10 slices, 3 checked | 110.6k + 125.1k | 113 s |
+| 2 | Terra | 240 | 4 | final | alg-notes | correct | 12% | 9 slices, 9 checked | 176.2k + 109.9k | 96 s |
+| 3 | Sol | 240 | 5 | final | alg-notes | correct | 10% | 8 slices, 2 checked | 99.4k + 80.1k | 87 s |
+| 4 | Terra | 240 | 5 | final | alg-notes | correct | 11% | 8 slices, 8 checked | 186.2k + 88.0k | 121 s |
+| 5 | Sol | 720 | 4 | final | alg-notes | correct | 11% | 22 slices, 3 checked | 275.2k + 196.4k | 181 s |
+| 6 | Terra | 720 | 4 | final | alg-notes | correct | 11% | 23 slices, 0 checked | 255.8k + 240.1k | 90 s |
+| 7 | Sol | 720 | 5 | final | alg-notes | correct | 13% | 22 slices, 4 checked | 288.5k + 137.5k | 187 s |
+| 8 | Terra | 720 | 5 | final | alg-notes | correct | 10% | 24 slices, 24 checked | 526.5k + 375.6k | 161 s |
+| 9 | Sol | 240 | 6 | rows | alg-notes | correct | 13% | 8 slices, 2 checked | 111.6k + 186.4k | 153 s |
+| 10 | Terra | 240 | 6 | rows | alg-notes | **declined** | 10% | no team call | 3.1k + 5.1k | 12 s |
+| 11 | Sol | 720 | 6 | rows | alg-notes | correct | 11% | 23 slices, 2 checked | 274.4k + 246.2k | 189 s |
+| 12 | Terra | 720 | 6 | rows | alg-notes | correct | 12% | 24 slices, 24 checked | 538.4k + 412.1k | 208 s |
+| 13 | Sol | 240 | 6 | rows | alg-fresh | correct | 13% | 9 slices, 9 checked | 176.1k + 302.8k | 183 s |
+| 14 | Terra | 240 | 6 | rows | alg-fresh | correct | 11% | 8 slices, 0 checked | 84.4k + 76.8k | 61 s |
+| 15 | Sol | 240 | 6 | rows | build | correct | 77% | - | 61.5k + 87.9k | 92 s |
+| 16 | Terra | 240 | 6 | rows | build | **declined** | 25% | - | 8.2k + 2.7k | 12 s |
+
+**`f4766c5`**, the same plan.
+
+| # | Model | Records | Seed | Question | Arm | Result | Root peak | Slices | Input + cached | Time |
+| ---: | --- | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: |
+| 1 | Sol | 240 | 4 | final | alg-notes | correct | 10% | 8 slices, 3 checked | 117.3k + 165.7k | 126 s |
+| 2 | Terra | 240 | 4 | final | alg-notes | correct | 12% | 8 slices, 3 checked | 113.9k + 43.7k | 68 s |
+| 3 | Sol | 240 | 5 | final | alg-notes | correct | 10% | 8 slices, 2 checked | 119.4k + 121.5k | 120 s |
+| 4 | Terra | 240 | 5 | final | alg-notes | correct | 12% | 8 slices, 0 checked | 84.4k + 48.9k | 52 s |
+| 5 | Sol | 720 | 4 | final | alg-notes | correct | 10% | 22 slices, 5 checked | 325.1k + 765.4k | 204 s |
+| 6 | Terra | 720 | 4 | final | alg-notes | correct | 10% | 22 slices, 22 checked | 521.7k + 266.4k | 166 s |
+| 7 | Sol | 720 | 5 | final | alg-notes | correct | 10% | 22 slices, 2 checked | 288.2k + 442.5k | 187 s |
+| 8 | Terra | 720 | 5 | final | alg-notes | correct | 11% | 22 slices, 2 checked | 281.2k + 272.1k | 152 s |
+| 9 | Sol | 240 | 6 | rows | alg-notes | correct | 11% | 8 slices, 2 checked | 111.8k + 158.5k | 147 s |
+| 10 | Terra | 240 | 6 | rows | alg-notes | correct | 10% | 8 slices, 2 checked | 120.6k + 170.0k | 96 s |
+| 11 | Sol | 720 | 6 | rows | alg-notes | correct | 10% | 23 slices, 2 checked | 317.5k + 493.7k | 193 s |
+| 12 | Terra | 720 | 6 | rows | alg-notes | correct | 11% | 22 slices, 2 checked | 297.5k + 422.4k | 144 s |
+| 13 | Sol | 240 | 6 | rows | alg-fresh | correct | 11% | 9 slices, 6 checked | 143.7k + 159.6k | 127 s |
+| 14 | Terra | 240 | 6 | rows | alg-fresh | correct | 10% | 8 slices, 8 checked | 199.4k + 128.2k | 120 s |
+| 15 | Sol | 240 | 6 | rows | build | correct | 77% | - | 72.8k + 85.4k | 132 s |
+| 16 | Terra | 240 | 6 | rows | build | **declined** | 9% | - | 2.9k + 2.7k | 11 s |
+
+**What this shows.**
+
+- **Answers.** 31 of the 33 team runs were exact: all 17 of Sol's and 14
+  of Terra's 16. Both misses were Terra declining at 240 records (`26993c6`
+  run 2, `972c750` run 10): its owner listed the records, read one and
+  answered that it could not cover them "with the tools available here",
+  without calling `alg_team`. `f4766c5` tells the owner that `alg_team` is
+  one of its tools; Terra's owner used it in all 7 of its runs there,
+  including the case it had declined. Seven runs do not prove that sentence
+  fixed it. Terra's Build declined both times it was asked, after 11 and 12
+  seconds; Sol's Build answered both.
+- **The orchestrator's context stayed between 9% and 13% of its window** in
+  every team run. Sol's Build reached 77%.
+- **Lessons recur once workers confirm them by ID.** At `26993c6` no Sol
+  lesson reached a trial in three runs. At `972c750`, matching rewordings,
+  Sol's first trial began in its third run and Terra never had one. At
+  `f4766c5`, where each worker is asked after its report which lessons
+  other workers wrote held in its own work, Sol's first trial began in its
+  second run; after six runs its workers had made 226 confirmations and 15
+  lessons had more than one source. Terra's workers confirmed 45 times and
+  put two lessons on trial, the first Terra trials in any study.
+- **The first rule adopted notes it could not tell from noise.** At
+  `972c750` four Sol notes were tried, each on 6 or 7 slices a side with no
+  problem on either side. Three were adopted, at 1.09, 0.70 and 1.14 times
+  the prompt tokens per record of the slices without them, and one was
+  retired at 1.48 times. Slices of one run differ by 17 to 44 percent in
+  prompt tokens per record, so a ratio over six slices a side cannot tell
+  1.09 from 1.0. `f4766c5` decides only on a significant difference: it
+  retired Sol's "Track lot counts by tool and reconcile their sum against
+  the assigned range" after 24 and 25 slices (no problems on either side,
+  728 against 779 prompt tokens per record, t -0.5), and adopted nothing.
+  Four trials were still open at the end, one at 16 slices against 15 with
+  one failed check on the side with the note. Workers make almost no
+  mistakes, so a note can rarely show fewer problems; it shows only as
+  cost, and a trial of 24 slices a side detects only large savings.
+  `5422b32` tests cost with ranks, which in resampling caught a 10 percent
+  saving about twice as often as the test on means.
+- **Notes did no harm on the look-alike question.** At `972c750` Sol's
+  memory runs on it gave every slice the notes adopted there; at `f4766c5`
+  Terra's gave half their slices "Rework rows may turn an inspection reject
+  into a final pass", which is true but describes the other question's
+  method. Every
+  look-alike run with memory that called the team was exact (Sol 4 of 4,
+  Terra 3 of 3). The two slices of `f4766c5` that needed a second attempt
+  were both on the look-alike question (Sol with memory at 720 records,
+  Terra without at 240), and the checker caught both: 2 failed checks in 22
+  there, against none in 39 on the original question. That is too few to
+  call a difference.
+- **Checks set Terra's cost, and its check record now cuts them.** Terra's
+  owner asks to check every slice unless the plugin's record says otherwise.
+  At 720 records with every slice checked a run cost 521,700 to 538,400
+  uncached input tokens (`972c750` runs 8 and 12, `f4766c5` run 6). Once
+  Terra's counter had passed 25 checks of 25 the plugin told the owner it
+  checks at most 2 slices, and the next 720-record runs cost 281,200 and
+  297,500 (runs 8 and 12): 47% and 45% less than the same cases at
+  `972c750`, with the same exact answers. At `972c750` one failure in 66
+  checks had kept every slice checked for the rest of the study; `a86c33e`
+  trusts a record whose last 10 checks passed and whose failures are at
+  most 5% of its checks.
+- **Memory against none, on the look-alike question at 240 records.** Sol
+  used 111.8k uncached input with memory against 143.7k without (22% less;
+  at `972c750` 111.6k against 176.1k). Terra used 120.6k against 199.4k,
+  though its owner without memory checked all 8 slices and with memory 2.
+- **Against Build (Sol, look-alike question, 240 records).** The team with
+  memory used 1.54 times Build's uncached input (111.8k against 72.8k), 1.71
+  times counting cache reads; at `972c750` 1.81 times. At 240 records the
+  owner, the checks and the confirm turns cost more than one agent reading
+  every record. The 720-record comparison is in the learning study above.
+- **What the confirm turn cost.** Sol's six memory runs, on the same cases
+  and with the same 16 checks in all, used 1,279k uncached input at
+  `f4766c5` against 1,160k at `972c750` (10% more). Every worker was asked;
+  `c576fd3` asks at most four workers of a specialist a run.
+
+**What these runs do not control.** One run per cell. The owner decides how
+many slices to check, which moves a run's cost by up to half and differs
+between runs of the same case. Notes on trial are given to half of a
+fan-out, so a run with a trial is part treatment and part control. The last
+three commits (`5422b32`, `a86c33e`, `c576fd3`) have not been run live.
