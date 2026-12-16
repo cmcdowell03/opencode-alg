@@ -178,6 +178,20 @@ function* observations(history: DeliveryHistory, tools: ReadonlySet<string>): Ge
   }
 }
 
+// A new receipt for identical source bytes is still a repeat for guidance.
+// Never substitute these counts for authorization or for the source ledger.
+export function repeatedSourceReads(history: DeliveryHistory, sources: readonly SourceReceipt[]) {
+  const seen = new Set<string>()
+  let repeats = 0
+  for (const {attempt} of observations(history, new Set(sources.map(s => s.tool)))) {
+    if (!anchored(attempt) || !sources.some(s => sameSource(s, attempt) && s.sha256 === attempt.sha256)) continue
+    const key = JSON.stringify([attempt.tool, attempt.path, attempt.sha256])
+    if (seen.has(key)) repeats++
+    seen.add(key)
+  }
+  return repeats
+}
+
 /** Reconcile one operator-requested read against the ordinary owner-native history. */
 export function snapshotNativeReviewRead(history: DeliveryHistory, tool: string, reference: string, after: number):
 NativeReviewSourceSnapshot | undefined {

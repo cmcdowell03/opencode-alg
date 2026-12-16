@@ -1,0 +1,17 @@
+[
+  {
+    "model": "openai/gpt-6-luna",
+    "directory": "verify42-study",
+    "freeze": "6834aae1f2778b3d4b362171f65b2f9f7960ab097a9b792943570ec7301be524"
+  },
+  {
+    "model": "openai/gpt-6.1-terra",
+    "directory": "verify42-terra-study",
+    "freeze": "8aaa85fe56ade072a47f1577f3d2d9722f5775e6f68f9c7479c1e7c653c3adae"
+  },
+  {
+    "model": "openai/gpt-6.2-sol",
+    "directory": "verify42-sol-study",
+    "freeze": "853d602eb065ec2c2682ae605dd53fdbcc9505cc359e0726c9f51ec75ab89fbb"
+  }
+]

@@ -17,6 +17,7 @@ import { createWorkbench, startWorkbench } from "./workbench.ts"
 import { collectSessionEvidence } from "./session-evidence.ts"
 
 export type BenchmarkOptions = {
+  graphReview?: boolean
   reasoningOnly?: boolean
   binary: string; bundle: string; seed: number; scratch: string; context?: number; variant?: CaseVariant
   native?: { model: string; authPath?: string; authImport?: ReturnType<typeof parseNativeAuthImport>; profile?: "research-long-v1" }
@@ -42,6 +43,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
   const model = options.native ? nativeModel(options.native.model) : { providerID: "paired-benchmark", id: "fixture" }
   const rootAgent = orchestratorPair && arm === "alg" ? "orchestrator" : owner
   const nativeHandoff = orchestratorPair && arm === "alg"
+  if (options.graphReview && !nativeHandoff) throw new Error("Graph review requires the native Orchestrator")
   const handoffDigests: { id: number; digest: string }[] = []
   let handoffVerified = false
   let skill: Awaited<ReturnType<typeof registerSkill>> | undefined
@@ -121,6 +123,7 @@ export async function runArm(arm: ArmName, options: BenchmarkOptions, orchestrat
       if (arm === "alg") await installAlg(project, options.bundle, skill, undefined, undefined,
         nativeHandoff ? { ...researchScreen, nativeChecker: {
           agent: checkerName, tool: "audit_lookup_pages", audit: "clock-audit", monitor: "monitor",
+          ...(options.graphReview && { graphReview: true }),
         } } : researchScreen)
       else await writeFile(project.configPath, JSON.stringify(project.config))
       host = await startHost(options.binary, project.directory, project.settings)

@@ -5,6 +5,23 @@ package at the repository root has its own entry points, SDK and host range.
 Build this preview in a checkout based on V1 candidate `6de71d3` or its
 descendants.
 
+For preview.42, see [live Linux results for Luna, Terra and Sol](evidence/decision-verification.md),
+[independent calculations](evidence/decision-calculation.md),
+[where independent review missed numerical errors](evidence/decision-adjudication.md),
+[request scope and evidence](evidence/decision-claims.md),
+[review coverage after compaction](evidence/decision-scope.md),
+[earlier review and transfer results](evidence/decision-milestones.md),
+[study design](benchmark/decision-milestones.md),
+[checked decisions](evidence/decision-completion.md),
+[decision recovery](evidence/decision-recovery.md),
+the [post-answer study](evidence/post-answer-learning.md),
+[benchmark protocol](benchmark/generalization-protocol.md),
+[learning design](../../docs/v2-learning-design.md) and [phased implementation plan](../../docs/v2-learning-implementation-plan.md).
+The measured [preview.26 results](evidence/context-preview26.md) cover paired
+checks. The [learning trial report](evidence/learning-trials.md) distinguishes
+installed-host coverage, live source capture and unqualified transfer.
+Keep new options off when reproducing the baseline.
+
 ## Build a portable plugin
 
 Use Bun 1.3.14 and npm. From the repository root, install the locked development
@@ -114,7 +131,252 @@ start with `status`. Its receipts describe the version already inspected.
 An observation of changed content invalidates dependent evidence. The
 read-only ledger can run without an external job service.
 
+### Recover a current decision after compaction
+
+Preview.29 adds an optional way to restore previously inspected evidence
+when a new request names it or an active turn was interrupted. For an
+enabled read-only owner, configure these options with your evidence tool.
+
+```json
+{
+  "investigationMode": "read-only",
+  "graphLoop": true,
+  "graphMemory": "references",
+  "readOnlyEvidenceTools": ["sources_discovery_read"],
+  "readOnlyCacheSourceBytes": true,
+  "graphRecovery": true
+}
+```
+
+Enable source caching only where the project may store the source contents
+and send excerpts back to the model. Existing source snapshots live under
+`.opencode/runs/`. Turning recovery off stops projection and leaves the
+cache intact. Turning off caching also disables its existing review features.
+
+After a completed native cut, name an exact Markdown path or JSON row such
+as `spec.md` or `batch.json#reading`. The plugin uses the current owner's
+authorized, unchanged read receipts and the evidence cache. A historical
+snapshot cannot prove that a remote source is still current. Request a
+fresh read for time-sensitive facts. Summary text, tool output and method
+reminders cannot select a source. The new context message is limited to six
+references and 4 KiB, with an omission count when only part fits. An
+oversized source stays out. The server keeps a bounded interrupted request
+in memory for same-turn recovery. After restart, a new user request can
+still select the saved references. Raw prompts are absent from cut receipts.
+
+No extra model call, method approval or source query is required for
+recovery. The [Linux comparison](benchmark/decision-recovery.md) separates
+this mechanism from the optional learned-method reminder.
+
+### Check a proposed decision before answering
+
+Add `"decisionCompletion": true` to the recovery configuration above.
+This option is off by default. It requires `graphRecovery` and is mutually
+exclusive with `readOnlyScreen.nativeChecker`. Enable it only where the
+question, evidence and proposal may be sent again to the session model.
+
+Ask a direct decision question and name the evidence. For example, “Was
+the shipment eligible under the revised requirements in rules.md and
+observations.md?” The owner can still read a missing or changed source.
+Once all named references fit, ALG offers `check_decision` with the exact
+proposed response, including citations, in `proposal`. A bare JSON path
+requires all its rows to fit. Name a specific row for narrower work.
+Repeated identical results prompt the owner to finish or identify a gap.
+
+The checker gets a separate generation on the same model, without owner
+history, tools or saved methods. It checks assumptions, contradictions,
+missing evidence, method fit, alternatives and response format. Its verdict
+must quote 8–256 characters from a supplied source. A scope challenge
+instead quotes the current request (source 0). The owner can investigate
+and submit one revision. Two attempts per native user turn include failed
+checks. By default each check gets one generation with a 1,536-token limit that may
+include reasoning. ALG limits the packet to 12 KiB, the proposal to 6 KiB,
+the verdict text to 4 KiB and the wait to 60 seconds. The provider may
+bill each attempt. A crash with an unresolved reservation prevents replay
+for that turn.
+
+The owner controls its final message. A missing check, invalid quote,
+changed answer or stale evidence earns no verification credit. A supported
+answer can still be wrong. The idle receipt under
+`.opencode/runs/<owner-run>/decision-check/` ties the exact answer hash
+to its proposal, evidence and review. The new receipts contain hashes and
+fixed classifications. Normal host history can contain full tool arguments.
+
+Call `alg_investigation` with `action` set to `"check_decision"` and the
+entire proposed answer, including citations, in a single `proposal` string.
+An invalid call can report a fixed `action_issue` or `proposal_issue`
+without echoing unknown keys. The owner is asked to correct invalid
+arguments once. A refused call never counts as a review.
+The `scope` challenge distinguishes excluded questions from
+questions with insufficient evidence. Retest the disputed claim against
+the current request and sources. Revise only when warranted. Keeping a
+correct answer after a mistaken challenge earns no verification credit.
+After the last objection the owner still has to decide what the evidence
+supports. Disagreement alone does not create an evidence gap.
+
+#### Calculate before seeing a proposed result
+
+For quantitative decisions ending in a JSON object, add
+`"independentCalculation": true` alongside `"decisionCompletion": true`.
+It is off by default. Specify the result fields, units and order in the
+question and keep numeric values as JSON numbers. For example, ask
+“What is the net shipment mass from scale.md? Return a JSON object with
+one numeric field named net in kilograms.”
+
+Each attempt gets up to two separately billed, tool-free generations
+under the same 60-second deadline. The first sees just the original user
+question and current sources. It proposes a bounded arithmetic program.
+ALG resolves verbatim operands in those sources, evaluates the steps as
+exact fractions and records a digest before the second generation sees
+the proposal. The second judges the formula, units, evidence, scope and
+conclusions. A different draft or changed evidence needs a fresh check.
+Do not include a suggested answer in the question if you want a blind
+calculation.
+
+The program allows 32 steps and eight results. It supports basic
+arithmetic, absolute value, min, max, sum and mean. Results must have
+finite decimal representations. ALG compares all JSON number tokens at
+their exact paths. Explicit `unit` or `units` fields on a containing object
+must match the proposed unit literally. Digit-bearing strings prevent
+support except in exact source line citations with `reference` and `quote`.
+Rounding, ambiguous reads, missing operands and conflicting values can
+leave the answer unverified. The checker can still challenge a mistake.
+
+The `calculation.comparison` receipt distinguishes matching arithmetic,
+conflict, unresolved work and decisions without numeric outputs. A match
+does not certify the model's assumptions. The same model can choose the
+same wrong formula twice. See the [comparison protocol](benchmark/decision-milestones.md#independent-calculations-on-preview41).
+
+A failed calculation returns a fixed `calculation_issue` code. The one
+remaining attempt, if available, gets a short hint about that failure
+only when the question and evidence are unchanged. The solver still
+receives no draft or earlier calculation. A successful second attempt
+can verify the delivered answer. A failed attempt disqualifies the turn
+as a source for a new lesson.
+
+#### Tell the checker which conclusions belong in an answer
+
+Presence in a response format alone does not mean the user requested a
+decision. For example, authorization and actual execution require different
+evidence. For ordinary questions the checker assigns each conclusion to
+a numbered clause from the current request. ALG verifies that the clause
+exists and records scope coverage. The model still judges relevance,
+nested claims and completeness in prose. Invalid reviews can report a
+fixed `review_issue` of `json`, `verdict`, `quote` or `scope`.
+
+Preview.40 adds a `review_detail` for scope errors. If the owner uses
+the remaining attempt for the same draft and evidence, the checker gets
+a fixed instruction about the format error. It receives no previous
+vote or free text. A recorded refusal can identify the draft for offline
+diagnosis. It earns no review credit and grants no extra attempt.
+Support records the checker's judgment. The [Linux study](evidence/decision-adjudication.md)
+shows why consequential calculations still need independent verification.
+
+For a stronger check on a JSON object, optionally declare its top-level
+fields on the first line of the user message. Put the question below it.
+
+```text
+ALG-Scope {"eligible":"Was this job authorized?","ran":{"excluded":"omitted"}}
+Was this job authorized? Use omitted for anything else. Consult rule.md. Return a JSON object with fields eligible and ran.
+```
+
+Here `eligible` needs a reference to the clause containing the exact
+question. The value of `ran` must be the literal string `omitted` with
+an exclusion reference. Missing or extra fields, including containers,
+prevent support. A `null` entry leaves scope unresolved and prevents
+support until the user clarifies. Each text anchor must occur within one
+clause. The checker accepts up to 12 fields and 128 request clauses.
+Only the current user's header counts. It grants no permissions, changes
+no defaults and cannot establish the truth of the answer.
+
+Preview.31 recognizes direct English decision questions and explicit
+instructions such as “Inspect only” and “Do not use tools.” It defers
+bookkeeping on those passive turns and carries the restriction across
+compaction. Keep normal OpenCode permissions in force. Ambiguous phrasing,
+other languages and unsupported source formats may miss the review path.
+
+Preview.32 requires a single running review call. Keep it separate from
+reads and other actions. ALG checks the native message ID, call ID, agent
+and proposal throughout the review. A stale call or mismatched input
+prevents review. Reading the same bytes with a new receipt can trigger a
+reminder to finish. It never blocks a fresh observation.
+
+With both decision completion and method retrieval enabled, preview.33
+supplies a complete advisory method or omits it. Each reminder includes
+all input roles, applicability conditions and the counterexample within
+2 KiB. This preserves qualifications when only the checker tool is
+available. The checker receives neither the reminder nor the earlier
+answer. If a method does not fit, the owner can still use current evidence.
+
+Matching uses the question before common output-format and source-list
+headings. Literal exclusions apply to the complete bounded request.
+Questions about how a different effective date could change eligibility
+may also suggest a revision replay procedure. This additional match is
+limited to advisory ideas outside pinned trials. It grants no execution
+rights. Matching remains a heuristic, so validate the assumption and
+counterexample against local evidence.
+
 ### Reuse an investigation method
+
+Preview.28 can propose an advisory method after the owner has answered.
+To opt in, add these settings to an enabled read-only investigation with
+the correct owner agent. Substitute your approved native tool names.
+
+```json
+{
+  "graphLoop": true,
+  "methodLearning": true,
+  "experienceCapture": true,
+  "postAnswerLearning": true,
+  "readOnlyEvidenceTools": ["sources_discovery_read"],
+  "postAnswerNavigationTools": ["sources_discovery_list"]
+}
+```
+
+The optional navigation list is for trusted read-only lookup tools. Their
+outputs cannot support a finding. Leave it empty when unnecessary. Use
+`methodRetrieval: false` to collect ideas without injecting reminders.
+Disable `postAnswerLearning` and remove its navigation list to stop new
+proposals. The explicit `methodTrial` mode is separate.
+
+When `decisionCompletion` and `postAnswerLearning` are both enabled, only
+an exact supported delivery with a complete review history is eligible
+for a new lesson. Preview.36 checks the current decision turn against
+the saved reviews. It accepts first-pass support or a challenge followed
+by support for a changed proposal. The owner may gather new evidence
+between reviews. A refused ALG call, an invalid verdict or a missing
+review record disqualifies the turn from learning even if the owner
+later delivers a supported answer. A new question after compaction can
+qualify using recovered evidence. An interrupted question carried across
+a cut lacks the full native turn and cannot seed a lesson. A separate
+proposal must cite every source. Its private evidence ledger checks the
+original read identities across compaction and links the lesson to the
+delivery receipt. A fresh session may receive a matching idea. Neither
+review grants permission to execute it or trust it as a skill.
+
+The first eligible idle turn may make **one extra request per owner session**
+to the session model. Enable it only where sending the question, final answer
+and current source excerpts again is permitted. The packet is limited to
+12 KiB and eight references. The reviewer has no tools or earlier messages.
+It may abstain. ALG requests at most 1,536 output tokens and discards late
+results after 60 seconds. The provider may still bill a timed-out request.
+The owner can continue immediately. A changed decision, permission loss
+or a new turn before publication invalidates the proposal. A crash after
+reservation leaves the session spent. Keep the host alive for the review.
+
+The project stores hashes and support links in separate post-answer receipts
+and the proposed text in the existing method catalog. Reuse is an untrusted
+reminder subject to normal applicability checks. Exact quotes establish
+provenance only. No skill approval, executable recipe, checker verdict or
+rewrite of the owner's answer is granted. See the
+[comparison protocol](benchmark/learned-transfer.md#post-answer-study-preview28).
+
+Preview.27 adds two optional read-only experiments to the method path.
+With `methodLearning` enabled, `experienceCapture: true` records local
+observations at idle and compaction. A direct answer can leave a lead.
+Only a supported finding with revalidated current evidence can seed a
+method. To test one advisory version against current metadata, see
+[trial inputs and approval](evidence/learning-trials.md#skill-trials).
 
 Preview.14 adds opt-in project-local method learning. A method describes a
 decision, the inputs it needs, where it applies, and a counterexample. An
@@ -336,6 +598,12 @@ Set `graphLoop: true` in the read-only plugin options above to enable the
 active question. The ordinary `status` response then returns a compact view
 for the orchestrator. Use `status` with `finding_id` to inspect one finding,
 or `detail: true` for the full view.
+
+In preview.27 use `graphMemory: "shadow"` to record selection digests,
+counts and gap codes. Use `"references"` to show authorized receipt IDs
+inside the existing bounded brief. These IDs are for the support and
+counterevidence arrays in `record_finding`. Ordinary citations can have a
+different format. Omit `graphMemory` to disable both experiments.
 
 Suppose tool drift and inspection bias both explain the same yield drop.
 Keep both findings linked to their own supporting and contradictory rows.
@@ -650,6 +918,174 @@ operation and request a specific `source`. The read also requires host
 blob and SHA-256. The alias must point to a Git checkout root; the read accepts
 a regular UTF-8 document up to 8 KiB. Uncommitted changes cannot change the
 bytes returned for a citation.
+
+## Specialist team (opt-in)
+
+The `team` option gives the owner agent a roster of specialist sub-agents and
+one tool, `alg_team`, to run them. It works on its own (`enabled: false`) or
+alongside an investigation. The design and its limits are in
+[docs/v2-team-design.md](../../docs/v2-team-design.md).
+
+```json
+{
+  "enabled": false,
+  "ownerAgent": "orchestrator",
+  "team": {
+    "specialists": [
+      { "id": "counter", "agent": "alg-team-counter", "when": "Exact counts over an assigned slice",
+        "instructions": "Read every record in your slice and count exactly." },
+      { "id": "verifier", "agent": "alg-team-verifier", "kind": "checker",
+        "when": "Independent check of counts and arithmetic" }
+    ],
+    "concurrency": 4,
+    "learning": { "promotion": "corroborated", "minCorroboration": 2 }
+  }
+}
+```
+
+Each specialist names an existing subagent (not a primary agent, and not the
+owner or a checker agent ALG already uses). Optional fields: `tier`
+(`fast`/`strong`, resolved through `team.models`) or a fixed `model`, up to
+eight native `skills` loaded into each worker session, and extra `deny`
+actions. A specialist session runs under the subagent's own permissions plus
+denials of every `alg_*` tool and `question`.
+
+The owner calls `alg_team` with `action: "run"` and up to 16 tasks. A task can
+depend on others (`depends_on`), fan out over up to 24 `items` or over a
+numeric `range` (`from`, `to`, `size`; up to 64 slices), and name a checker
+specialist (`check`) that can send it back with failures up to `max_attempts`
+times; `check.sample` checks only that many slices of a fan-out. Every worker
+must end with a JSON report: summary, answer, findings with evidence, open
+questions, and lessons. An unreadable report gets one repair prompt in the
+same session; a worker that still fails is replaced by a fresh one up to
+`retries` times (default 1). The tool returns a digest of at most 6,000
+characters; `read` returns one task's full report.
+
+**Reduced fan-out.** With `reduce: "sum"` on a fan-out, each worker must also
+report `data`, a JSON object of numbers (one level of named groups allowed),
+and the plugin adds the slices together. The owner receives one row instead
+of one row per slice: the totals, how many slices finished, sampled check
+verdicts, any unfinished slices, and any keys only some slices reported. Its
+size does not grow with the number of slices. `action: "retry"` re-dispatches
+only the unfinished tasks of a run. After a compaction a finished run's
+result is restated to the owner when it is at most 1,800 characters.
+
+OpenCode also hands each finished child session's last message to its parent.
+For team workers the plugin removes those messages from the owner's requests,
+supplies a word-for-word record in place of a model-written summary when they
+alone cause a compaction, and otherwise restates the owner's request after
+the compaction. Workers remain native child sessions.
+
+Three checks catch a poor plan. A task option written beside `tasks` is
+refused, not dropped. A fan-out without `reduce` whose answers no longer fit
+in the result is pointed at the reduced form. A slice whose worker was
+compacted is marked `out_of_context`, with advice to run again with a
+smaller size.
+
+```json
+{ "action": "run", "goal": "Final reject rate per tool", "tasks": [
+  { "id": "count", "specialist": "counter",
+    "task": "Your slice is a range of positions in records_list order. For each tool report data {\"T1\": {\"units\": n, \"rejects\": n}, ...}.",
+    "range": { "from": 0, "to": 1439, "size": 60 }, "reduce": "sum",
+    "check": { "specialist": "verifier", "sample": 3 } } ] }
+```
+
+Budgets: `concurrency` (default 4) caps parallel sessions. A run needing more
+than `maxWorkersPerRun` (24) workers is refused before anything starts. Once an
+owner session has used `maxDispatchesPerSession` (64) worker and checker
+sessions, remaining tasks are skipped and the digest says why. `waitMs`
+(15 minutes) bounds each call; `wait` resumes a team that is still running.
+With `promotion: "off"`, playbooks are neither written nor injected.
+
+**Learning.** Lessons from reports go to an inbox keyed by specialist and
+text. `promotion: "owner"` (default) lets the owner `promote` a lesson into
+that specialist's playbook; `"corroborated"` also promotes a lesson reported
+in at least `minCorroboration` separate runs with no `wrong` rating. Playbooks
+are injected into later worker prompts as field notes, capped by
+`playbookChars`. `skill_gap` lessons are never promoted; they wait for a
+person to write the skill. `feedback` rates a task's report
+useful/wrong/unused, and `roster` shows each specialist's track record.
+
+`"verified"` promotion tests a lesson before workers rely on it. A reworded
+lesson counts for the one already held, and a lesson that only restates its
+task is dropped. Workers are asked for one rule per lesson, in one sentence,
+leaving out what their task told them. Once a worker's report is accepted,
+it is asked, in its own session, which of up to four inbox lessons other
+workers of its specialist wrote its work showed to hold, naming each by its
+label and saying how; each confirmation counts that worker as one more
+source. At most four workers of a specialist are asked in one run. A worker lesson proposed or confirmed in
+`minCorroboration` separate runs, or by more than `minCorroboration`
+separate workers, never rated wrong and citing no numbers goes on trial: alternate
+slices of that specialist's fan-outs get it, the rest do not. From
+`trialTasks` (default 6) finished tasks on each side, it is adopted only
+for a significant benefit: fewer problems (a failed check, a miscounted
+slice, a report that needed repair or never became usable, an overflow) by
+a one-sided exact test at 0.05, or fewer prompt tokens per range unit
+(per task, for other tasks) by a rank test at z 1.96 with no more problems.
+Significantly more problems or cost retires it, and so does no measurable
+effect once both sides reach `trialMax` (default 24) tasks. An adopted
+note whose later tasks do clearly worse than the trial's tasks without it is
+retired as well. Adopted notes are collected in a draft skill
+(`skill-drafts/<specialist>/SKILL.md` in the team store) that the plugin
+never installs; `lessons` lists it and the owner is told to mention it to
+the user. A check sample of two or more always covers slices on both sides
+of a trial.
+
+**Measured sizing.** With `"sizing": { "mode": "measured" }` (off by
+default; `target` 0.1 to 0.6, default 0.33) the plugin cuts range fan-outs
+itself. From the host's own token counts it records each slice worker's
+first and fullest request and whether it was compacted, and keeps these per
+specialist and model as a verified fact in `facts.json` beside the lessons;
+no model writes a fact. With a fact, a range is cut so one slice's fullest
+request is predicted to fill `target` of a worker's context. Without one, a
+single slice of the size asked for goes first and the rest is cut from what
+it measured; a probe that overflows is cut again, smaller, and its units are
+not counted twice. A slice that measures more than 1.5 times heavier than
+predicted re-cuts the slices that have not started, and a later run whose
+slices disagree with a fact at the median replaces its observations. The fan-out row of the
+result says how the range was cut (`sizing`), and the owner is told what
+has been measured. Each slice of a sized range with `reduce` also reports
+`units_read`; the plugin compares it with the slice it assigned and sends a
+report that disagrees back for repair, then to a fresh worker, before its
+numbers count. When every slice matches, the row carries `units_checked`
+and the owner is told not to count again to confirm coverage. Checker
+verdicts are a second kind of verified record: once a specialist's last 10
+checked reports on a model have passed in a row, and at most 5% of all its
+checks failed, a sized fan-out of that specialist checks at most 2 slices
+whatever sample was asked (the row says so in `check_sample`). A failed
+check restores the sample asked for until 10 more pass in a row. See
+section 8 of the design.
+
+**Measured against Build.** A counting task over 240, 720 and 1,440 records
+(1.4 to 8.3 times a 32,768-token context), one live run per cell on Luna,
+Terra and Sol, is written up in
+[benchmark/scale-curve.md](benchmark/scale-curve.md) with every row in
+[evidence/scale-loop-live.csv](evidence/scale-loop-live.csv). Where the
+orchestrator used reduced fan-out (every Terra and Sol run) its largest
+request stayed between 9% and 11% of its window at every size and all six
+answers were exact; Build was exact in two of those six cells and answered
+none at 1,440 records. Luna never used `reduce`: it was one reject short at
+240 records and declined at 720 and 1,440, as its Build arm did at every
+size. Where Build could still cope (Sol, 240 records) the team took 1.8
+times as long and 2.3 times the uncached input. Run again after the plan
+checks, Luna's team gave a graded answer at all three sizes, exact only at
+240 records; at 1,440 it asked the workers for the wrong totals, read every
+slice back and reached 73% of its window. Each cell is a single run.
+
+**Learning across runs.** With measured sizing, Terra and Sol ran the same
+task on new records (seeds 2 and 3), with the team's memory carried from
+run to run or emptied each time. Every answer that came back was exact (15
+of 16 team runs; the other lost five slices and its own turn to provider
+timeouts), and the orchestrator stayed between 10% and 14% of its window in
+all but one run. After its first run each model cut every range from the
+fact it had measured, at 30 to 35 records a slice, with no probe. Memory
+saved 4% to 8% of the input and up to 37% of the time on the same case:
+reading the records is most of the cost, and memory does not shorten it.
+Where Build could answer (Sol, 720 records) the team used 1.17 to 1.40 times
+its uncached input but 0.79 to 0.82 times its prompt tokens counting cache
+reads, in 55% to 71% of the time. See "Learning across runs" in
+[benchmark/scale-curve.md](benchmark/scale-curve.md) and
+[evidence/scale-learning-live.csv](evidence/scale-learning-live.csv).
 
 ## Paired Build and ALG benchmark
 
@@ -1020,6 +1456,15 @@ off, add a `nativeChecker` object inside `readOnlyScreen` like this one.
   "monitor": "monitor"
 }
 ```
+
+To test the preview.27 graph composition, keep the same paired-screen
+prerequisites, set `graphLoop: true` and add `"graphReview": true` inside
+`nativeChecker`. Omit `turnRouting` for this configuration. The owner may
+link `review` on `set_next_measurement` using the supplied `proof` and a
+`disposition` of `revise`, `reject` or `unresolved`. A checker can supply
+`challenge` alongside its sources with `rationale` and one or two distinct
+`evidence` references to verified reads. A plain relay supplies rows only.
+Linking a response records the owner's decision. It confers no approval.
 
 Enable this only for two complete sources whose **rows may be shared with
 the owner**. Keep the native lookup tool exclusive to the checker. Its

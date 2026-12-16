@@ -1,0 +1,13 @@
+id,passed,verified,linked,cut,visible,recovered,full_reminder,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,receipt_sha256
+kiln-offset-close-build,true,false,false,true,0,0,false,,,false,2,7,10500,2688,1023,28620,,d739bc4b4921167d2ad8ef52713fece3be5d8d46cd19504c092d924b196e2e62
+kiln-offset-close-alg-off,true,true,true,true,8,8,false,supports,true,false,2,10,19073,1792,1661,47522,,8ebcb3eed84a984e274abd72adb63c3ed694ee437325c94e760f328168d7ac40
+kiln-offset-close-alg-on,true,true,false,true,8,8,true,UNSUPPORTED_OR_INVALID_ACTION|supports,true,false,2,9,18015,0,1639,44576,,5834ca1561257f96f20fa48237a6ece32d2a9c61c0ea3897fd33fa1d9b2d1a44
+brine-slice-coverage-alg-off,true,true,true,true,9,9,false,challenges|supports,false|true,false,2,11,24072,2048,2942,69063,,3feaf05abee264b23a4f52cf6d29832a5b34416889a464df56e3596b4ae7b71e
+brine-slice-coverage-alg-on,true,true,true,true,9,9,true,supports,true,false,2,10,21133,5248,2022,52303,,9b1c1748f6eb92c28f463f59df8dba22cf91e9dac4cba85d087d0e8203a132b3
+brine-slice-coverage-build,true,false,false,true,0,0,false,,,false,2,7,10728,3712,1268,32634,,17d67a0eb2145fbb33c03a572e8f98e814398f9c124f28728d37cdd7b458edc7
+spindle-lineage-tally-alg-on,false,false,true,true,6,6,true,challenges,false,false,2,9,18032,0,2224,53954,action|noUnsupportedClaims,e0445f4dbf7d3e10d3e029ba75eb40c0324fb199063a147a38332df3c5098232
+spindle-lineage-tally-build,true,false,false,true,0,0,false,,,false,2,7,10358,2304,1113,33414,,187a917279e899d855782701b4bae82426d0f54c5852ff4d6b3fed005f68802a
+spindle-lineage-tally-alg-off,false,false,false,true,6,6,false,DECISION_CHECK_INVALID|challenges,false|false,false,2,11,21667,3712,2415,59777,action|noUnsupportedClaims,d6de073f6c4b018715764304bfeeaca689b7f6a622241347dbeb9ba90d79540b
+scrubber-path-budget-build,false,false,false,true,0,0,false,,,false,2,7,10120,1280,1324,36851,timestampEffect|action|noUnsupportedClaims,00501d48ca2173c3fc97e116df124ad85cb7d8d88959463c4d8a8ea72d803dea
+scrubber-path-budget-alg-off,false,false,true,true,7,7,false,challenges|challenges,true|false,false,2,10,20015,1024,2788,69939,action|noUnsupportedClaims,5b18bb34e0065d7eed964cb06195df6b03bbb8d76a1c6721606ff3948588478e
+scrubber-path-budget-alg-on,false,false,false,true,7,7,false,challenges|DECISION_REVIEW_ALREADY_RESERVED,false,false,2,9,18760,1024,2314,57006,action|noUnsupportedClaims,e10675e4bec3f57d9a44294bee0c7f7a50c8e038151aa29fcff54250aa4e4d4e

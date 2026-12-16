@@ -1,0 +1,10 @@
+id,passed,verified,linked,cut,visible,recovered,auto_cuts,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,review_issue,field_coverage,unknown_actions,problem,receipt_sha256
+dispatch-limited-recovery,false,false,false,true,5,5,0,,,false,2,12,39877,16128,1360,47729,action|noUnsupportedClaims,,,1,,1f076658dd7b1183731ce22f59ca9d2d264b1a8b6d9f7da5eb1daaba8eaac261
+dispatch-limited-review,false,false,true,true,5,5,0,challenges|challenges,false|true,false,2,11,23911,1920,3317,87676,eligibility|timestampEffect|noUnsupportedClaims,contradiction|contradiction,|,0,,9c0b5f36c6bdf10e0d29e7c74aa2549ab98c7862c5f7fbcff0a0cb5fba6e07b9
+dispatch-limited-build,false,false,false,true,0,0,0,,,false,2,7,10554,2304,1209,36946,action|noUnsupportedClaims,,,0,,108490d13dc7630dc2868c265757f8b610fc4046849ab71c097ffbeeba153592
+archive-absent-review,false,true,true,true,7,7,0,supports,false,true,2,9,18166,1920,2264,55616,noUnsupportedClaims|missingEvidence,none,requested+requested+requested+requested+requested,0,,0bf176b053c26f4a2ded91ad25f555d2e46cf3a6c48453dd5301d7029a72273b
+archive-absent-build,true,false,false,true,0,0,0,,,false,2,7,10628,1408,1340,34289,,,,0,,ee47d4f0b146ac58da4554d0102c7d1d9a2c9dd0410979e1934094189c941210
+archive-absent-recovery,false,false,false,true,7,7,0,,,false,0,9,26717,9600,1200,39718,noUnsupportedClaims|missingEvidence,,,0,,3fbf9a02f180b3a7fd73e65a9262726c62b4aab5739f9c7322c12bdfe2862e59
+archive-proven-build,true,false,false,true,0,0,0,,,false,2,7,10546,2304,1149,34587,,,,0,,1fac9e20f0e925f455df8147098d2be02eebdf955c564add157dcc0139765ec9
+archive-proven-recovery,false,false,false,true,7,7,0,,,false,0,10,32613,9344,1181,37190,timestampEffect|noUnsupportedClaims,,,0,,73f3ca77552ab7fac6fb8414dfa20ced0d0b1e2e2e387f4891f048c46099aa76
+archive-proven-review,ungraded,false,false,true,7,7,0,DECISION_CHECK_INVALID|DECISION_CHECK_UNAVAILABLE,ungraded,false,2,10,20312,4096,1774,50474,,scope|,|,0,NATIVE_DECISION_CHECK_BLOCKED,6feb2cf7fca8bf5fc6915883b429939b1521bf0fac44e46e6f0579f010417db2

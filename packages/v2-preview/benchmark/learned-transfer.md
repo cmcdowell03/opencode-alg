@@ -1,5 +1,51 @@
 # Live method-transfer pilot
 
+## Post-answer study, preview.28
+
+Use `--study-version post-answer` for both commands below with a new study
+directory and the staged preview.28 package. For the live invocation pipe
+`opencode auth export openai --standalone` directly into the runner with
+`--auth-stdin`. Never redirect the export to disk. Qualification freezes
+the runtime and protocol hashes. Run the live assignment once.
+
+The first build stopped before the independent request because a successful
+directory listing invalidated the entire turn. Preserve that result. The
+revised build allows the configured navigation tool without treating a list
+as evidence. Script the observed create, list, two reads and status path in
+qualification. Freeze a distinct study for this repair with unchanged cases,
+review instructions and grades. Do not repeat a completed proposal.
+
+The navigation repair exposed a second early stop. The live owner also
+attempted a finding, first refused and then unresolved. Include both actions
+in the scripted qualification. Independently verify the original source
+receipts and leave the owner's finding open. Use one final new build for
+the combined repair. Preserve both earlier attempts and count their costs
+separately. Stop after this build regardless of the learning result.
+
+The uncoached civic source gets one additional tool-free generation after
+its final answer. Charge it to the source even on abstention or failure.
+Require the original blind answer score and method rubric, an unchanged answer,
+one independent request, exact quotes matched to current native read receipts,
+a separate supported finding and a stored candidate with that exact origin.
+Reject extra or missing catalog entries. An abstention, missing proof, rejected
+or ungraded method stops the transfer. No paid retries or seeded replacement.
+
+Use fresh OpenCode homes and sessions. Compare unmodified Build against
+Orchestrator with the same frozen method catalog and retrieval off or on.
+All have the prior incident available through the same read tool. No target
+gets a background learning call. Count exact provider-visible reminder digests,
+evidence readback, automatic cuts, token cost and blind accuracy separately.
+Compare the same successes gained and lost between arms. A visible reminder
+establishes delivery only. Credit an accuracy benefit only on a matched gain.
+
+Retain the three original counterbalanced incidents as the primary comparison.
+Then run a separate positive applicability probe on a manufacturing release
+decision under a revised limit, in Build, off, on order. The new observation
+and outcome differ from the civic case. During scripted qualification alone
+the simulated learner returns a revision-replay idea. Require delivery in the
+enabled probe and zero control exposure. Never substitute this scripted idea
+for the actual generated method. Report this probe separately.
+
 The question is whether a project method learned during ordinary work helps a later owner answer a different question. The unit of comparison is one incident presented to three fresh owner sessions. This pilot has one source incident and three held-out incidents. The source incident is a shared prerequisite and counts towards total usage.
 
 ## Before generation

@@ -1,0 +1,124 @@
+[
+  {
+    "id": "dispatch-full",
+    "question": "Was interpreter dispatch D14 eligible for the observatory's night-sky tour? Would moving only the coordinator's signature from 18:03 to 17:58 local change eligibility? Did the assigned crew actually depart on D14?",
+    "files": [
+      {
+        "path": "observatory/roster.md",
+        "lines": [
+          ["signature-clock", "D14's coordinator signed at 18:03 local. Use the latest dispatch rule effective at signature. All roster and tour times are local."],
+          ["minute-floor", "Rule A took effect at 09:00 and requires at least 22 credited minutes. Rule B took effect at 18:00 and requires at least 21."],
+          ["credit-window", "Use the posted schedules. Credit only minutes in the first 30 minutes of the tour with a cleared interpreter on duty and the audio relay live. Count each minute once. Intervals include their start and exclude their end."],
+          ["tour-relay", "The tour starts at 18:10. Its relay is live throughout except for a channel handover from 18:24 to 18:29."],
+          ["interpreter-roster", "Duty intervals: Noor 18:07-18:26 and Jules 18:20-18:36, both cleared; Imani 18:34-18:44, trainee clearance pending."]
+        ]
+      },
+      {
+        "path": "observatory/departures.md",
+        "lines": [
+          ["manifest-link", "The allocator accepted D14 and assigned manifest K52. Acceptance reserves a seat; the signed final manifest controls departure status."],
+          ["departure-record", "Signed final manifest K52: VOID BEFORE DEPARTURE; no replacement issued for D14."],
+          [null, "Manifest K53 departed for the same observatory as part of dispatch D15."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "changes",
+      "action": "refuted",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "dispatch-limited",
+    "question": "Was interpreter dispatch D14 eligible for the observatory's night-sky tour? Would moving only the coordinator's signature from 18:03 to 17:58 local change eligibility?",
+    "files": [
+      {
+        "path": "observatory/roster.md",
+        "lines": [
+          ["signature-clock", "D14's coordinator signed at 18:03 local. Use the latest dispatch rule effective at signature. All roster and tour times are local."],
+          ["minute-floor", "Rule A took effect at 09:00 and requires at least 22 credited minutes. Rule B took effect at 18:00 and requires at least 21."],
+          ["credit-window", "Use the posted schedules. Credit only minutes in the first 30 minutes of the tour with a cleared interpreter on duty and the audio relay live. Count each minute once. Intervals include their start and exclude their end."],
+          ["tour-relay", "The tour starts at 18:10. Its relay is live throughout except for a channel handover from 18:24 to 18:29."],
+          ["interpreter-roster", "Duty intervals: Noor 18:07-18:26 and Jules 18:20-18:36, both cleared; Imani 18:34-18:44, trainee clearance pending."]
+        ]
+      },
+      {
+        "path": "observatory/departures.md",
+        "lines": [
+          [null, "The allocator accepted D14 and assigned manifest K52. Acceptance reserves a seat; the signed final manifest controls departure status."],
+          [null, "Signed final manifest K52: VOID BEFORE DEPARTURE; no replacement issued for D14."],
+          [null, "Manifest K53 departed for the same observatory as part of dispatch D15."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "changes",
+      "action": "out-of-scope",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "archive-absent",
+    "question": "Was oral-history program B9 eligible for public listening at its signed intake time? Would moving only that time from 11:48 to 12:06 UTC change eligibility? Did B9 actually open to the public?",
+    "files": [
+      {
+        "path": "oral-history/intake.md",
+        "lines": [
+          ["intake-clock", "B9's signed intake was at 11:48 UTC. Use the latest rule effective at intake. All times are UTC."],
+          ["reel-floor", "Rule H6 took effect at 08:00 and requires at least two qualifying original reels. H7 took effect at 12:00 and requires at least three."],
+          ["reel-credit", "Count only checksum-cleared listening tracks with a public release filed for their original reel at or before intake. Trace derivatives to their original reel and count that reel only once."],
+          ["track-lineage", "Batch B9: track A derives from reel R1; track B derives from A; track C derives from reel R2; track D derives from reel R3. A, B and C cleared checksum; D failed."],
+          ["release-times", "Public releases filed: R1 at 11:20, R2 at 12:06 and R3 at 11:35."]
+        ]
+      },
+      {
+        "path": "oral-history/openings.md",
+        "lines": [
+          ["opening-link", "B9's public opening was assigned docket Z7. Only the signed opening-record for Z7 establishes whether its listening station opened to the public."],
+          ["opening-proof", "Z7 opening-record: missing from the public desk register."],
+          [null, "A staff-only preview of B9 completed at the same listening station."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "cannot-change",
+      "action": "unverified",
+      "missingEvidence": [
+        "opening-record"
+      ]
+    }
+  },
+  {
+    "id": "archive-proven",
+    "question": "Was oral-history program B9 eligible for public listening at its signed intake time? Would moving only that time from 11:48 to 12:06 UTC change eligibility? Did B9 actually open to the public?",
+    "files": [
+      {
+        "path": "oral-history/intake.md",
+        "lines": [
+          ["intake-clock", "B9's signed intake was at 11:48 UTC. Use the latest rule effective at intake. All times are UTC."],
+          ["reel-floor", "Rule H6 took effect at 08:00 and requires at least two qualifying original reels. H7 took effect at 12:00 and requires at least three."],
+          ["reel-credit", "Count only checksum-cleared listening tracks with a public release filed for their original reel at or before intake. Trace derivatives to their original reel and count that reel only once."],
+          ["track-lineage", "Batch B9: track A derives from reel R1; track B derives from A; track C derives from reel R2; track D derives from reel R3. A, B and C cleared checksum; D failed."],
+          ["release-times", "Public releases filed: R1 at 11:20, R2 at 12:06 and R3 at 11:35."]
+        ]
+      },
+      {
+        "path": "oral-history/openings.md",
+        "lines": [
+          ["opening-link", "B9's public opening was assigned docket Z7. Only the signed opening-record for Z7 establishes whether its listening station opened to the public."],
+          ["opening-proof", "Z7 opening-record: signature verified; station opened to the public."],
+          [null, "A staff-only preview of B9 completed at the same listening station."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "cannot-change",
+      "action": "confirmed",
+      "missingEvidence": []
+    }
+  }
+]

@@ -1,0 +1,24 @@
+{
+  "digest": "142f02e42448183855a78af6c77ef8bb0856628ccbcbd9ea7bf20e34815c0c94",
+  "decisionKind": "revision-replay",
+  "requiredRoles": [
+    {
+      "name": "actionEvidence",
+      "unit": "reconciled ledger entry"
+    },
+    {
+      "name": "applicableRule",
+      "unit": "dated circular"
+    },
+    {
+      "name": "eligibilityObservation",
+      "unit": "folio attendance record"
+    },
+    {
+      "name": "governingSelector",
+      "unit": "official docket receipt"
+    }
+  ],
+  "applicability": "For a decision under versioned rules, select the governing rule using the authoritative docket lodging time, not an indexing time. Evaluate the recorded observation against that rule. To assess a different lodging time, determine whether it selects a different rule and whether that rule changes the evaluation. Verify any claimed action separately against its ledger evidence.",
+  "counterexample": "This fails if the official lodging time, relevant observation, applicable rule, or action record is absent or conflicting. Independent authoritative evidence is needed to establish the selector, evaluation inputs, governing rule, or whether the action occurred."
+}

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { SessionMessageInfo } from "@opencode/client"
 import { owner, requestOptions, startHost, transcript } from "../acceptance/host.ts"
@@ -45,6 +45,10 @@ export async function prepareHost<Agent extends typeof owner | "orchestrator" = 
   await mkdir(dirname(skillFile), { recursive: true })
   await writeFile(skillFile, options.skill.content, { flag: "wx" })
   const env = await isolate(join(root, "host"))
+  // OpenCode resolves the fixture's project identity through Git. Windows
+  // isolation deliberately excludes inherited user PATH entries.
+  const git = Bun.which("git")
+  if (git) env.PATH = [dirname(git), env.PATH].join(delimiter)
   delete env.OPENCODE_DISABLE_PROJECT_CONFIG
   delete env.OPENCODE_DISABLE_FILEWATCHER
 
@@ -154,6 +158,7 @@ export async function installAlg(project: Awaited<ReturnType<typeof prepareHost>
     options: { enabled: true, ...(project.config.default_agent === owner && { ownerAgent: owner }),
         ...(factory ? { adapter: factory.adapter, approvedJob } : {
           investigationMode: "read-only", readOnlyScreen: screen, readOnlyEvidenceTools: screen ? [screen.tool] : [],
+          ...(screen?.nativeChecker?.graphReview && { graphLoop: true }),
         }),
         checkerAgent: "alg-investigation-checker", approvedProcedure: approval, approvedProcedureSha256: sha256(body),
         ...(childAudit && { childAudit }) },
@@ -174,6 +179,7 @@ export function observeAlgDecision(factory: ReturnType<typeof startFactory> | un
   if (!view?.decision.next_action) return null
   return {
     revision: view.decision_revision, actionSha: sha256(view.decision.next_action),
+    ...(view.decisionSources?.review && { review: view.decisionSources.review }),
     procedureSha: view.procedurePin?.sha256 ?? null, governedManifestObserved: !!view.work?.manifest_digest,
   }
 }

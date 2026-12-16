@@ -1,0 +1,3 @@
+id,passed,verified,linked,cut,visible,recovered,auto_cuts,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,review_issue,proposal_issue,same_disputed_answer,unknown_actions,argument_issue,receipt_sha256
+rehearsal-allocation-j39-review,true,true,true,true,8,8,0,supports,true,false,2,9,18457,2048,1890,48678,,none,,false,0,,4895f9bc4d7638478036305668e9033fcd6884a143a9e1c389b009dd710d0014
+orchard-relay-n82-review,false,true,false,true,7,7,0,DECISION_CHECK_INVALID|supports,false|false,true,2,11,22404,1920,2889,71356,action|noUnsupportedClaims,|none,|,false,0,,5375ed4068af5b5dd777cfa64d8e1761a2fcf180edb8d8e05367657d1332cbc8

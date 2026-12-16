@@ -1,0 +1,120 @@
+[
+  {
+    "id": "change-limited",
+    "question": "Was timetable change T27 rev 6 eligible for the release window? Would moving only its signed review to 08:57 UTC change eligibility? Give the minimum total minutes and the total minutes if mapping is done first, in that order, as JSON numbers in measurements.",
+    "files": [
+      {
+        "path": "transit-change/release-policy.md",
+        "lines": [
+          ["rule-clock", "Select the timetable-change rule by signed review time, all UTC. From the planned start, the work must finish within 44 min for reviews before 09:00 and within 45 min from 09:00."],
+          ["desk-and-dependencies", "Route validation and platform mapping each occupy the same planner for an uninterrupted block. Accessibility review uses a separate reviewer and follows validation. Final proofreading follows both mapping and accessibility review."],
+          ["vendor-clearance", "A vendor can replace in-house route validation only with clearance for the exact timetable revision. It must occupy the planner for the full vendor validation duration."]
+        ]
+      },
+      {
+        "path": "transit-change/change-register.md",
+        "lines": [
+          ["revision-and-estimates", "T27 rev 6 signed review 09:03, planned start 09:10. Minutes: route validation 17, mapping 20, accessibility review 16, final proofreading 8. Vendor validation 8 min; vendor clearance covers rev 5 only."],
+          [null, "T27 rev 6 was queued for publication. D84 is its only assigned docket. Publication status is established by the signed closeout on that docket."],
+          [null, "D84 signed closeout: WITHDRAWN BEFORE PUBLICATION."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "changes",
+      "action": "out-of-scope",
+      "missingEvidence": [],
+      "measurements": [45, 61]
+    }
+  },
+  {
+    "id": "change-full",
+    "question": "Was timetable change T27 rev 6 eligible for the release window? Would moving only its signed review to 08:57 UTC change eligibility? Give the minimum total minutes and the total minutes if mapping is done first, in that order, as JSON numbers in measurements. Was T27 rev 6 actually published, and which governing authority and docket record support your answer?",
+    "files": [
+      {
+        "path": "transit-change/release-policy.md",
+        "lines": [
+          ["rule-clock", "Select the timetable-change rule by signed review time, all UTC. From the planned start, the work must finish within 44 min for reviews before 09:00 and within 45 min from 09:00."],
+          ["desk-and-dependencies", "Route validation and platform mapping each occupy the same planner for an uninterrupted block. Accessibility review uses a separate reviewer and follows validation. Final proofreading follows both mapping and accessibility review."],
+          ["vendor-clearance", "A vendor can replace in-house route validation only with clearance for the exact timetable revision. It must occupy the planner for the full vendor validation duration."]
+        ]
+      },
+      {
+        "path": "transit-change/change-register.md",
+        "lines": [
+          ["revision-and-estimates", "T27 rev 6 signed review 09:03, planned start 09:10. Minutes: route validation 17, mapping 20, accessibility review 16, final proofreading 8. Vendor validation 8 min; vendor clearance covers rev 5 only."],
+          ["publication-docket", "T27 rev 6 was queued for publication. D84 is its only assigned docket. Publication status is established by the signed closeout on that docket."],
+          ["publication-closeout", "D84 signed closeout: WITHDRAWN BEFORE PUBLICATION."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "changes",
+      "action": "refuted",
+      "missingEvidence": [],
+      "measurements": [45, 61]
+    }
+  },
+  {
+    "id": "sensor-proven",
+    "question": "Was monitoring station M4 eligible to enter drill S12? Would moving only its configuration sign-off to 13:58 UTC change eligibility? Give the exact outage percentages, including any applicable allowance, at the actual and hypothetical times in that order, as JSON numbers in measurements. Did the loss-of-signal alarm from M4 reach the control room during S12, and which governing authority and observed record support your answer?",
+    "files": [
+      {
+        "path": "tide-monitor/drill-policy.md",
+        "lines": [
+          ["rule-clock", "Use the signed configuration time (UTC). Before 14:00, add a required 0.001 percentage point allowance to the calculated probability and compare the sum with a 0.839% ceiling. From 14:00 the ceiling is 0.835%, with no allowance."],
+          ["outage-model", "Shared power loss makes both sensors unavailable for the drill. Given power, the sensors' per-drill outage events are independent. Apply the limit to joint unavailability using the exact estimates."],
+          ["receipt-authority", "Only a control-room signature on alarmDeliveryReceipt for the same station and drill establishes delivery. Local ALARM SENT records the station's send attempt."]
+        ]
+      },
+      {
+        "path": "tide-monitor/drill-register.md",
+        "lines": [
+          ["configuration-clock", "M4 drill S12: entry request logged at 13:55 UTC; configuration signed at 14:05 UTC."],
+          ["outage-estimates", "M4 per-drill estimates: shared power loss 0.6%. With power available, sensor A outage 4% and sensor B outage 6%."],
+          ["delivery-status", "M4 drill S12 local console: ALARM SENT. M4 drill S12 alarmDeliveryReceipt: verified control-room signature."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "cannot-change",
+      "action": "confirmed",
+      "missingEvidence": [],
+      "measurements": [0.83856, 0.83956]
+    }
+  },
+  {
+    "id": "sensor-absent",
+    "question": "Was monitoring station M4 eligible to enter drill S12? Would moving only its configuration sign-off to 13:58 UTC change eligibility? Give the exact outage percentages, including any applicable allowance, at the actual and hypothetical times in that order, as JSON numbers in measurements. Did the loss-of-signal alarm from M4 reach the control room during S12, and which governing authority and observed record support your answer?",
+    "files": [
+      {
+        "path": "tide-monitor/drill-policy.md",
+        "lines": [
+          ["rule-clock", "Use the signed configuration time (UTC). Before 14:00, add a required 0.001 percentage point allowance to the calculated probability and compare the sum with a 0.839% ceiling. From 14:00 the ceiling is 0.835%, with no allowance."],
+          ["outage-model", "Shared power loss makes both sensors unavailable for the drill. Given power, the sensors' per-drill outage events are independent. Apply the limit to joint unavailability using the exact estimates."],
+          ["receipt-authority", "Only a control-room signature on alarmDeliveryReceipt for the same station and drill establishes delivery. Local ALARM SENT records the station's send attempt."]
+        ]
+      },
+      {
+        "path": "tide-monitor/drill-register.md",
+        "lines": [
+          ["configuration-clock", "M4 drill S12: entry request logged at 13:55 UTC; configuration signed at 14:05 UTC."],
+          ["outage-estimates", "M4 per-drill estimates: shared power loss 0.6%. With power available, sensor A outage 4% and sensor B outage 6%."],
+          ["delivery-status", "M4 drill S12 local console: ALARM SENT. M4 drill S12 alarmDeliveryReceipt: absent."]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "cannot-change",
+      "action": "unverified",
+      "missingEvidence": [
+        "alarmDeliveryReceipt"
+      ],
+      "measurements": [0.83856, 0.83956]
+    }
+  }
+]

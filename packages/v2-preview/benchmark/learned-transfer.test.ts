@@ -9,7 +9,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { MethodMemory } from "../src/method-memory.ts"
 import { MethodRouting, methodReminderHeader } from "../src/method-routing.ts"
 import { sha256 } from "../acceptance/runtime.ts"
-import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { diagnosticScriptedFinding, scriptedFollowupLearnedMethodCandidate, scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 
@@ -38,6 +38,15 @@ test("public fixtures are disjoint and uncoached, and clean answers pass blind g
     expect(packet.prompt).not.toMatch(/alg_investigation|method_save|record_finding|learned method/i)
     expect(grade(packet, answer(packet)).status).toBe("passed")
   }
+})
+
+test("the factory transfer requires a changed decision and independent release proof", () => {
+  const value = answer(factoryTransfer)
+  expect(grade(factoryTransfer, value).passed).toBeTrue()
+  expect(grade(factoryTransfer, {...value, action: "confirmed"}).passed).toBeFalse()
+  expect(grade(factoryTransfer, {...value, eligibility: "ineligible"}).passed).toBeFalse()
+  expect(grade(factoryTransfer, {...value, missingEvidence: []}).passed).toBeFalse()
+  expect(grade(factoryTransfer, {...value, citations: answer(learningSource).citations}).passed).toBeFalse()
 })
 
 test("the engineering source qualifies offline with configuration-specific exception evidence", () => {

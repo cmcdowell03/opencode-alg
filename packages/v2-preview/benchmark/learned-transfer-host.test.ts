@@ -2,21 +2,417 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { hostVersion, type transcript } from "../acceptance/host.ts"
+import { hostVersion, toolCalls, type transcript } from "../acceptance/host.ts"
 import { sha256 } from "../acceptance/runtime.ts"
 import { learningSource, learningTargets } from "./learned-transfer-cases.ts"
 import { learnedTransferFacts } from "./learned-transfer-grade.ts"
-import { learnedTransferActions, learnedTransferHistoryPath, learnedTransferNativeLimits, learnedTransferRequestMetrics,
-  runLearnedTransferHost } from "./learned-transfer-host.ts"
+import { learnedTransferActions, learnedTransferGeneration, learnedTransferGenerations, learnedTransferHistoryPath, learnedTransferNativeLimits,
+  learnedTransferRequestMetrics, runLearnedTransferHost } from "./learned-transfer-host.ts"
 import { scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { methodCandidate } from "./method-transfer-script.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
+import { calculationInputHash, decisionCheckPacket, hasCalculationHeader, hasDecisionCheckHeader, nativeBody,
+  startNativeObserver } from "./native-observer.ts"
+import { sha256Json } from "../../../src/persistence.ts"
 import { limitsFor } from "./native-provider.ts"
 import { wireTextParts } from "./skill-delivery.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
+import { generalizationCases } from "./generalization-cases.ts"
 
 const bundleSha256 = "b".repeat(64)
 const methodDigest = "c".repeat(64)
+
+test("unrecognized actions keep a fixed reason without echoing the argument or trusting foreign tool results", () => {
+  const rows = ["missing", "not_string", "unknown", "private", "missing"].map((reason, i) => ({
+    type: "assistant", content: [{type: "tool", name: "alg_investigation", id: "c" + i, state: {
+      status: "completed", input: {action: "private"}, content: [{type: "text", text: JSON.stringify({
+        ok: false, runtimeSha256: i === 4 ? "foreign" : bundleSha256,
+        error: "UNSUPPORTED_OR_INVALID_ACTION", action_issue: reason,
+      })}],
+    }}],
+  })) as unknown as Awaited<ReturnType<typeof transcript>>
+  const receipts = learnedTransferActions(rows, bundleSha256)
+  expect(receipts.map(a => a.actionIssue)).toEqual(["missing", "not_string", "unknown", undefined, undefined])
+  expect(JSON.stringify(receipts)).not.toContain("private")
+})
+
+test("decision action receipts only disclose acknowledged outcomes and matching raw proposal digests", () => {
+  const proposal = "{ \"missingEvidence\": [\"café\"] }\n"
+  const proposalSha256 = sha256(proposal)
+  const make = (id: string, result: object) => ({ type: "assistant", content: [{
+    type: "tool", name: "alg_investigation", id, state: { status: "completed",
+      input: { action: "check_decision", proposal }, content: [{ type: "text", text: JSON.stringify(result) }] },
+  }] })
+  const ok = { ok: true, runtimeSha256: bundleSha256 }
+  const denied = {...ok, ok: false, error: "UNSUPPORTED_OR_INVALID_ACTION", proposal_issue: "extra_fields"}
+  const refused = [
+    make("denied", denied), make("success", {...denied, ok: true}),
+    make("foreign", {...denied, runtimeSha256: "other"}), make("injected", {...denied, proposal_issue: "private-key"}),
+    make("oversize", {...denied, error: "DECISION_PROPOSAL_INVALID", proposal_issue: "too_large"}),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  expect(learnedTransferActions(refused, bundleSha256).map(r => r.proposalIssue))
+    .toEqual(["extra_fields", undefined, undefined, undefined, "too_large"])
+  const invalid = {...ok, ok: false, error: "DECISION_CALCULATION_INVALID", calculation_issue: "literal"}
+  const faults = [
+    make("valid", invalid), make("foreign", {...invalid, runtimeSha256: "other"}),
+    make("injected", {...invalid, calculation_issue: "private-key"}), make("success", {...invalid, ok: true}),
+    make("different", {...invalid, error: "DECISION_CHECK_INVALID"}),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  const issues = learnedTransferActions(faults, bundleSha256)
+  expect(issues.map(row => row.calculationIssue)).toEqual(["literal", undefined, undefined, undefined, undefined])
+  expect(JSON.stringify(issues)).not.toContain("private-key")
+  const rows = [
+    make("valid", { ...ok, outcome: "supports", proposalSha256 }),
+    make("wrong-digest", { ...ok, outcome: "challenges", proposalSha256: sha256(proposal.trim()) }),
+    make("wrong-outcome", { ...ok, outcome: "other", proposalSha256 }),
+    make("refused", { ...ok, ok: false, outcome: "missing", proposalSha256 }),
+  ] as unknown as Awaited<ReturnType<typeof transcript>>
+  expect(learnedTransferActions(rows, bundleSha256).map(row =>
+    [row.action, row.reviewOutcome, row.proposalSha256])).toEqual([
+    ["check_decision", "supports", proposalSha256],
+    ["check_decision", "challenges", undefined],
+    ["check_decision", undefined, proposalSha256],
+    ["check_decision", undefined, undefined],
+  ])
+})
+
+const generationPacket = { attempt: "a".repeat(64), proposal: '{ "missingEvidence": ["café"] }\n' }
+const generationDigest = sha256(generationPacket.proposal)
+const generationResult = { ok: true, runtimeSha256: bundleSha256, attempt: generationPacket.attempt,
+  proposalSha256: generationDigest, reviewDigest: "d".repeat(64), outcome: "supports" }
+
+function generationRows(result: object | string = generationResult) {
+  const read = (id: string) => ({ type: "tool", name: "sources_discovery_read", id,
+    state: { status: "completed", input: { path: id + ".md" }, content: [] } })
+  return [{ type: "assistant", content: [read("early"), {
+    type: "tool", name: "alg_investigation", id: "check", state: { status: "completed",
+      input: { action: "check_decision", proposal: generationPacket.proposal },
+      content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }] },
+  }, read("late")] }] as unknown as Awaited<ReturnType<typeof transcript>>
+}
+
+test("a bound decision generation is graded with strictly earlier reads", async () => {
+  const rows = generationRows()
+  const reads = ["early", "late"].map(callId => ({
+    callId, path: callId + ".md", receipt: callId, sha256: methodDigest, role: "root" as const, messageId: "message",
+  }))
+  const generation = await learnedTransferGeneration(7, generationPacket, learnedTransferActions(rows, bundleSha256),
+    toolCalls(rows), reads, (proposal, observed) => {
+      expect(proposal).toBe(generationPacket.proposal)
+      expect(observed).toEqual(reads.slice(0, 1))
+      return { passed: true }
+    })
+  expect(generation).toEqual({
+    request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest, grade: { passed: true },
+  })
+})
+
+test("unbound decision generations retain their receipt without invoking the grader", async () => {
+  const rows = generationRows()
+  const calls = toolCalls(rows)
+  const [action] = learnedTransferActions(rows, bundleSha256)
+  const failedRows = generationRows({ ok: false, error: "DECISION_CHECK_INVALID" })
+  const cases = [
+    { label: "unacknowledged failure", actions: learnedTransferActions(failedRows, bundleSha256), calls: toolCalls(failedRows) },
+    { label: "rejected action", actions: [{ ...action!, accepted: false }], calls },
+    { label: "wrong attempt", actions: [{ ...action!, attempt: "e".repeat(64) }], calls },
+    { label: "wrong proposal hash", actions: [{ ...action!, proposalSha256: methodDigest }], calls },
+    { label: "ambiguous action", actions: [action!, { ...action!, callId: "other" }], calls },
+    { label: "missing boundary", actions: [action!], calls: calls.filter(call => call.id !== "check") },
+    { label: "ambiguous boundary", actions: [action!], calls: [...calls, { ...calls[0]!, id: "check" }] },
+    { label: "ambiguous read", actions: [action!], calls: [...calls, calls[0]!] },
+  ]
+  for (const fixture of cases) {
+    const generation = await learnedTransferGeneration(7, generationPacket, fixture.actions, fixture.calls, [], () => {
+      throw new Error("Graded " + fixture.label)
+    })
+    expect(generation, fixture.label).toEqual({
+      request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest,
+    })
+  }
+})
+
+const checkInstructions = "ALG independent decision check v1\nReturn a JSON review."
+const checkPacket = JSON.stringify({ question: "What happened?", proposal: "Answer", sources: [] })
+const checkSystem = { type: "message", role: "developer", content: checkInstructions }
+const checkUser = { type: "message", role: "user", content: [{ type: "input_text", text: checkPacket }] }
+
+const refusalResult = { ok: false, error: "DECISION_CHECK_INVALID", runtimeSha256: bundleSha256,
+  review_issue: "scope", review_detail: "count", refused_attempt: generationPacket.attempt, proposalSha256: generationDigest } as const
+const refusedRequest = { id: 7, phase: "decision-check", kind: "ordinary", role: "root", tools: [], status: 200,
+  finishedAtMs: 10 } satisfies Parameters<typeof learnedTransferGenerations>[0][number]
+const checkerInput = (packet = generationPacket) => [
+  { role: "system" as const, content: checkInstructions },
+  { role: "user" as const, content: JSON.stringify(packet) },
+]
+const refusalReads = ["early", "late"].map(callId => ({
+  callId, path: callId + ".md", receipt: callId, sha256: methodDigest, role: "root" as const, messageId: "message",
+}))
+
+test("a recorded refusal gets only a diagnostic grade using earlier reads", async () => {
+  for (const result of [refusalResult, {...refusalResult, review_detail: undefined}]) {
+    const rows = generationRows(result)
+    const actions = learnedTransferActions(rows, bundleSha256)
+    expect(actions[0]).toMatchObject({ accepted: false, refusedAttempt: generationPacket.attempt,
+      proposalSha256: generationDigest, invalidReview: "scope" })
+    expect(actions[0]?.reviewDetail).toBe(result.review_detail)
+    expect(actions[0]).not.toHaveProperty("attempt")
+    expect(actions[0]).not.toHaveProperty("reviewDigest")
+    expect(JSON.stringify(actions)).not.toContain("café")
+    let verified = false
+    const generations = await learnedTransferGenerations([refusedRequest], new Map([[7, checkerInput()]]),
+      false, actions, toolCalls(rows), refusalReads, (proposal, reads) => {
+        expect(verified).toBe(true)
+        expect(proposal).toBe(generationPacket.proposal)
+        expect(reads).toEqual(refusalReads.slice(0, 1))
+        return { passed: false }
+      }, async (...key) => {
+        expect(key).toEqual([generationPacket.attempt, generationDigest, "scope"])
+        verified = true
+        return true
+      })
+    expect(generations).toEqual([{request: 7, attempt: generationPacket.attempt, proposalSha256: generationDigest,
+      refusedGrade: { passed: false } }])
+  }
+})
+
+test("refusal action bindings require the acknowledged result and exact invocation", () => {
+  for (const result of [
+    {...refusalResult, runtimeSha256: methodDigest},
+    {...refusalResult, error: "DECISION_PROPOSAL_INVALID"},
+    {...refusalResult, review_issue: "private"},
+    {...refusalResult, review_detail: "private"},
+    {...refusalResult, review_issue: "json"},
+    {...refusalResult, refused_attempt: "private"},
+    {...refusalResult, proposalSha256: sha256(generationPacket.proposal.trim())},
+    {...refusalResult, reviewDigest: methodDigest},
+    '{"ok":true,' + JSON.stringify(refusalResult).slice(1),
+  ]) {
+    const [action] = learnedTransferActions(generationRows(result), bundleSha256)
+    expect(action).not.toHaveProperty("refusedAttempt")
+    expect(action).not.toHaveProperty("proposalSha256")
+    expect(action).not.toHaveProperty("reviewDetail")
+    expect(action).not.toHaveProperty("reviewDigest")
+    expect(JSON.stringify(action)).not.toContain("private")
+  }
+})
+
+test("refusal diagnostics fail closed on unverified or ambiguous bindings", async () => {
+  const rows = generationRows(refusalResult)
+  const actions = learnedTransferActions(rows, bundleSha256)
+  const calls = toolCalls(rows)
+  const inputs = new Map([[7, checkerInput()], [8, checkerInput()]])
+  const missing = async () => false
+  const cases = [
+    { verify: missing },
+    { verify: async () => { throw new Error("unreadable receipt") } },
+    { requests: [{...refusedRequest, finishedAtMs: null}] },
+    { requests: [{...refusedRequest, status: 500}] },
+    { requests: [refusedRequest, {...refusedRequest, id: 8}] },
+    { requests: [refusedRequest, {...refusedRequest, id: 8, finishedAtMs: null}] },
+    { requests: [refusedRequest, refusedRequest] },
+    { inputs: new Map([[7, checkerInput({...generationPacket, proposal: generationPacket.proposal.trim()})]]) },
+    { inputs: new Map([[7, checkerInput({...generationPacket, attempt: methodDigest})]]) },
+    { inputs: new Map([[7, checkerInput().slice(1)]]) },
+    { inputs: new Map([[7, [checkerInput()[0]!, {role: "user" as const,
+      content: '{"attempt":"ambiguous",' + JSON.stringify(generationPacket).slice(1)}]]]) },
+    { actions: [...actions, {...actions[0]!, callId: "another-check"}] },
+    { calls: calls.filter(call => call.id !== "check") },
+    { calls: toolCalls(generationRows()).map(call => call.id === "check" ? {...call, name: "other"} : call) },
+    { calls: [...calls, calls[0]!] },
+    { reads: [...refusalReads, {...refusalReads[0]!, receipt: "another-read"}] },
+  ]
+  for (const fixture of cases) {
+    let verificationCalls = 0
+    const generations = await learnedTransferGenerations(fixture.requests ?? [refusedRequest], fixture.inputs ?? inputs,
+      false, fixture.actions ?? actions, fixture.calls ?? calls, fixture.reads ?? refusalReads,
+      () => { throw new Error("Unexpected grade") }, async () => {
+        verificationCalls++
+        return fixture.verify ? fixture.verify() : true
+      })
+    expect(verificationCalls).toBe(fixture.verify ? 1 : 0)
+    for (const generation of generations) {
+      expect(generation).not.toHaveProperty("grade")
+      expect(generation).not.toHaveProperty("refusedGrade")
+    }
+  }
+})
+
+const parseNativeRequest = (input: unknown[], extra = {}) =>
+  nativeBody(JSON.stringify({ model: "fixture", stream: true, input, ...extra }), "fixture")
+const checkWithImage = { ...checkUser, content: [...checkUser.content, { type: "input_image", image_url: "fixture" }] }
+
+test("decision check wire format requires exactly one instruction and one text packet", () => {
+  expect(parseNativeRequest([checkSystem, checkUser]).decisionCheckIsolated).toBe(true)
+  expect(parseNativeRequest([checkUser], { instructions: checkInstructions }).decisionCheckIsolated).toBe(true)
+  expect(decisionCheckPacket([{ ...checkSystem, role: "system" }, checkUser], false)).toBe(checkPacket)
+  expect(decisionCheckPacket([checkSystem, checkUser], false)).toBeUndefined()
+  expect(parseNativeRequest([checkSystem, checkWithImage]).decisionCheckIsolated).toBe(false)
+  expect(parseNativeRequest([checkSystem, checkUser, { type: "reasoning", content: [] }]).decisionCheckIsolated).toBe(false)
+  expect(parseNativeRequest([checkSystem, checkUser], { previous_response_id: "previous" }).decisionCheckIsolated).toBe(false)
+})
+
+const calculationSystem = { ...checkSystem, content: "ALG independent calculation v1\nSolve from the sources." }
+const questionHeader = 'ALG-Scope {"result":{"anchors":["happened"]}}\n'
+const questionClauses = { 1: "What happened?", 2: " Give a short answer." }
+const calculationInput = { question: questionHeader + Object.values(questionClauses).join(""),
+  sources: [{ reference: "report", content: "The job completed." }] }
+const calculationUser = { role: "user", content: JSON.stringify(calculationInput) }
+const calculation = { status: "none" }
+
+test("calculation admits only the isolated question and source text", () => {
+  const system = { ...calculationSystem, role: "system" }
+  expect(calculationInputHash([system, calculationUser], false)).toBe(sha256Json(calculationInput))
+  for (const content of [
+    JSON.stringify({ ...calculationInput, proposal: "Answer" }),
+    JSON.stringify({ ...calculationInput, sources: [] }),
+    JSON.stringify({ ...calculationInput, sources: [{ ...calculationInput.sources[0], id: 1 }] }),
+    JSON.stringify({ ...calculationInput, question: { 1: "Question" } }),
+    '{"question":"One","question":"Two","sources":[]}',
+  ]) expect(calculationInputHash([system, { ...calculationUser, content }], false)).toBeUndefined()
+  expect(calculationInputHash([system, calculationUser, checkUser], false)).toBeUndefined()
+  expect(calculationInputHash([system, { ...calculationUser, tool_call_id: "prior" }], false)).toBeUndefined()
+
+  const messages = [calculationSystem, calculationUser]
+  expect(parseNativeRequest(messages).calculationIsolated).toBe(true)
+  for (const continuation of [{ previous_response_id: "previous" }, { conversation: "prior" }, { prompt: { id: "cached" } }])
+    expect(parseNativeRequest(messages, continuation).calculationIsolated).toBe(false)
+  expect(parseNativeRequest([...messages, { type: "item_reference", id: "prior" }]).calculationIsolated).toBe(false)
+})
+
+test("native calculations are owner-bound, serial, capped and paired with the exact review input", async () => {
+  const calc = parseNativeRequest([calculationSystem, calculationUser])
+  const review = (mode?: string) => {
+    const sources = mode === "wrong-input" ? [{ reference: "other", content: "The job completed." }] : calculationInput.sources
+    const result = mode === "wrong-shape" ? "none" : calculation
+    const digest = sha256Json([{ question: calculationInput.question, sources }, result])
+    return parseNativeRequest([checkSystem, { role: "user", content: JSON.stringify({
+      header: questionHeader, question: questionClauses, sources, proposal: "Answer", calculation: result,
+      calculationSha256: mode === "wrong-digest" ? "a".repeat(64) : digest,
+    }) }])
+  }
+  for (const mode of ["disabled", "no-owner", "wrong-owner", "tools", "overlap", "review-first",
+    "repeat", "wrong-input", "wrong-digest", "wrong-shape", "abandoned", "paired"]) {
+    const observer = startNativeObserver({
+      id: "fixture", profile: "learned-transfer-v1", decisionCompletion: true,
+      ...(mode !== "disabled" && { independentCalculation: true }),
+      stale: "", correction: "", skill: () => undefined,
+      classify: messages => ({ role: "root", phase: hasCalculationHeader(messages, true) ? "calculation" :
+        hasDecisionCheckHeader(messages, true) ? "decision-check" : "final" }),
+    })
+    try {
+      observer.bindRoot("owner")
+      observer.bindChecker("other")
+      const rpc = async (path: string, value: unknown) => {
+        const response = await fetch(observer.setupOptions.endpoint + path, { method: "POST",
+          headers: { authorization: "Bearer " + observer.setupOptions.key }, body: JSON.stringify(value) })
+        await response.text()
+        return response.status
+      }
+      const begin = (body: typeof calc, kind = "generate", sessionID = "owner") =>
+        rpc("/begin", { ...body, kind, sessionID })
+      const owner = () => begin(parseNativeRequest([checkUser]), "primary")
+      const finish = () => rpc("/finish", { id: observer.requests.length,
+        terminal: { status: 200, bytes: 80, usage: { input: 10, output: 5, total: 15 } } })
+      if (mode !== "no-owner") {
+        expect(await owner()).toBe(200)
+        expect(await finish()).toBe(204)
+      }
+      if (mode === "review-first") {
+        expect(await begin(review())).toBe(409)
+        continue
+      }
+      const rejected = ["disabled", "no-owner", "wrong-owner", "tools"].includes(mode)
+      expect(await begin(mode === "tools" ? { ...calc, tools: ["read"] } : calc, "generate",
+        mode === "wrong-owner" ? "other" : "owner")).toBe(rejected ? 409 : 200)
+      if (rejected) continue
+      if (mode === "overlap") {
+        expect(await begin(review())).toBe(409)
+        continue
+      }
+      expect(await finish()).toBe(204)
+      if (mode === "repeat" || mode.startsWith("wrong-")) {
+        expect(await begin(mode === "repeat" ? calc : review(mode))).toBe(409)
+        continue
+      }
+      if (mode === "paired") {
+        expect(await begin(review())).toBe(200)
+        expect(await finish()).toBe(204)
+      }
+      expect(await owner()).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(calc)).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(review())).toBe(200)
+      expect(await finish()).toBe(204)
+      const phases = observer.requests.map(row => row.phase)
+      expect(phases).toEqual(mode === "paired" ? ["final", "calculation", "decision-check", "final", "calculation", "decision-check"] :
+        ["final", "calculation", "final", "calculation", "decision-check"])
+      expect(learnedTransferRequestMetrics(observer.requests, true, null).usage.total).toBe(phases.length * 15)
+      expect(await owner()).toBe(200)
+      expect(await finish()).toBe(204)
+      expect(await begin(calc)).toBe(409)
+      expect(observer.failure()).toBe("NATIVE_CALCULATION_LIMIT")
+    } finally { observer.stop() }
+  }
+})
+
+test("native decision checks are isolated, owner-bound, final-only, serial, capped and metered", async () => {
+  const check = parseNativeRequest([checkSystem, checkUser])
+  const primary = parseNativeRequest([checkUser])
+  const hiddenContent = parseNativeRequest([checkSystem, checkWithImage])
+  const tools = parseNativeRequest([checkSystem, checkUser], { tools: [{ type: "function", name: "inspect" }] })
+  const blocked = {
+    disabled: "DISABLED", profile: "PROFILE", early: "NO_OWNER_TURN", pressure: "PHASE",
+    "wrong-kind": "KIND", "wrong-owner": "OWNER", hidden: "ISOLATION", tools: "TOOLS",
+    overlap: "OVERLAP", twice: "LIMIT", header: "HEADER", unmatched: null,
+  }
+  for (const [mode, reason] of Object.entries(blocked)) {
+    const observer = startNativeObserver({
+      id: "fixture", profile: mode === "profile" ? "handoff-v1" : "learned-transfer-v1",
+      stale: "", correction: "", skill: () => undefined, ...(mode !== "disabled" && { decisionCompletion: true }),
+      classify: (messages, id) => ({ role: "root", phase: mode === "pressure" ? "pressure-1" :
+        mode === "header" && id > 1 ? "decision-check" :
+        hasDecisionCheckHeader(messages, true) ? "decision-check" : "final" }),
+    })
+    try {
+      observer.bindRoot("owner")
+      observer.bindChecker("other")
+      const rpc = async (path: string, value: unknown) => {
+        const response = await fetch(observer.setupOptions.endpoint + path, { method: "POST",
+          headers: { authorization: "Bearer " + observer.setupOptions.key }, body: JSON.stringify(value) })
+        await response.text()
+        return response.status
+      }
+      const finish = (id: number) => rpc("/finish", { id, terminal: { status: 200, bytes: 80,
+        usage: { input: 10, output: 5, total: 15 } } })
+      const root = { ...primary, sessionID: "owner", kind: "primary" }
+      if (mode !== "early") {
+        expect(await rpc("/begin", root)).toBe(200)
+        expect(await finish(1)).toBe(204)
+      }
+      const generate = { ...(mode === "tools" ? tools : mode === "hidden" ? hiddenContent :
+        mode === "unmatched" || mode === "header" ? primary : check),
+        sessionID: mode === "wrong-owner" ? "other" : "owner", kind: mode === "wrong-kind" ? "primary" : "generate" }
+      const admitted = mode === "overlap" || mode === "twice"
+      expect(await rpc("/begin", generate)).toBe(admitted ? 200 : 409)
+      if (mode === "overlap") expect(await rpc("/begin", generate)).toBe(409)
+      if (mode === "twice") {
+        expect(await finish(2)).toBe(204)
+        expect(await rpc("/begin", root)).toBe(200)
+        expect(await finish(3)).toBe(204)
+        expect(await rpc("/begin", generate)).toBe(200)
+        expect(await finish(4)).toBe(204)
+        expect(observer.requests.map(row => row.phase)).toEqual(["final", "decision-check", "final", "decision-check"])
+        expect(observer.usage()).toBe(60)
+        expect(learnedTransferRequestMetrics(observer.requests, true, null).usage.total).toBe(60)
+        expect(await rpc("/begin", generate)).toBe(409)
+      }
+      expect(observer.failure()).toBe(reason ? "NATIVE_DECISION_CHECK_" + reason : "NATIVE_AUXILIARY_GENERATION_BLOCKED")
+      expect(observer.requests).toHaveLength(mode === "twice" ? 4 : mode === "overlap" ? 2 : mode === "early" ? 0 : 1)
+    } finally { observer.stop() }
+  }
+})
 
 test("ordered action receipts preserve provenance and sanitize rejected attempts", () => {
   const make = (id: string, input: object, result: object) => ({ type: "assistant", content: [{
@@ -116,6 +512,66 @@ test("provider metrics distinguish summary spend and incomplete or simulated usa
 })
 
 const binary = process.env.LEARNED_TRANSFER_TEST_HOST
+test.skipIf(!binary)("same installed owner receives exact ledger addresses only in the graph trial", async () => {
+  const scratch = await mkdtemp(join(resolve("."), ".lt-"))
+  try {
+    const bundle = join(scratch, "bundle")
+    const build = Bun.spawn([process.execPath, "--no-install", fileURLToPath(new URL("../build.ts", import.meta.url)), bundle])
+    expect(await build.exited).toBe(0)
+    const fixture = generalizationCases[1]!.packet
+    for (const graphMemory of [undefined, "shadow", "references"] as const) {
+      const root = join(scratch, graphMemory ?? "control")
+      const project = await fixtureProject(root)
+      let opened = false, attempted = false, visible = false
+      const result = await runLearnedTransferHost({ binary: binary!, bundle, project, root, arm: "alg-off", fixture,
+        assessment: "direct", graphMemory, scripted: { answer: "transport-only", respond({ messages, actions }) {
+          if (!opened && actions.includes("create")) {
+            opened = true
+            return { tool: "alg_investigation", args: { action: "create" } }
+          }
+          const frame = messages.filter(m => m.role === "user").flatMap(m => wireTextParts(m.content))
+            .find(t => t.includes('"finding_refs"'))
+          if (frame) visible = true
+          if (!frame || attempted || !frame.includes("records.md") || !frame.includes("contract.md")) return
+          const refs: { source: string; id: string }[] = JSON.parse(frame.slice(frame.indexOf("{"))).memory.finding_refs
+          expect(refs.map(r => r.source).sort()).toEqual(["contract.md", "records.md"])
+          attempted = true
+          return { tool: "alg_investigation", args: { action: "record_finding", expected_decision_revision: 0,
+            finding: { id: "scope", interpretation: "Observed both inputs.", support: refs.map(r => r.id), counterevidence: [] } } }
+        } } })
+      expect(result.problem).toBeNull()
+      expect(result.reads.map(r => r.path)).toEqual(["contract.md", "records.md"])
+      expect(visible).toBe(graphMemory === "references")
+      expect(result.actions.filter(r => r.findingStatus === "supported")).toHaveLength(graphMemory === "references" ? 1 : 0)
+    }
+    // Hold references fixed and vary routing. Use identical scripted
+    // reads and no create call to inspect what the actual owner receives.
+    const ordinary = generalizationCases.filter(c => c.group === "ordinary")
+    expect(ordinary).toHaveLength(2)
+    for (const turnRouting of [undefined, "routed-compact"] as const) {
+      for (const c of ordinary) {
+        const root = join(scratch, (turnRouting ? "r" : "d") + Number(c.changed))
+        const project = await fixtureProject(root)
+        let initialized = false, sawRefs = false, offered = false
+        const result = await runLearnedTransferHost({ binary: binary!, bundle, project, root, arm: "alg-off",
+          assessment: "direct", fixture: c.packet, graphMemory: "references", turnRouting,
+          scripted: { answer: "transport-only", respond({ messages, actions }) {
+            offered ||= actions.includes("create")
+            const text = messages.flatMap(m => wireTextParts(m.content)).join("\n")
+            initialized ||= text.includes("Create the read-only investigation before recording")
+            sawRefs ||= text.includes('"finding_refs"')
+            return undefined
+          } } })
+        expect(result.problem).toBeNull()
+        expect(result.reads.map(r => r.path)).toEqual(c.packet.sources.map(s => s.path))
+        expect(result.actions).toHaveLength(0)
+        expect(offered).toBe(true)
+        expect(sawRefs).toBe(false)
+        expect(initialized).toBe(!turnRouting)
+      }
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }) }
+}, 120_000)
 test.skipIf(!binary)("installed host saves a scripted idea and makes an evidence-bearing automatic cut during held-out work", async () => {
   const scratch = await mkdtemp(join(resolve("."), ".lt-"))
   try {

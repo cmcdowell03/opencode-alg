@@ -25,9 +25,11 @@ Reconciled [OpenCode V2](docs/opencode-v2-design.md) and
 contracts. Delivery increments and local acceptance gates are proposals, not
 implemented capabilities.
 
-The delivery target for this design is OpenCode V1. V2 remains unfinished design
-work: shared interfaces may anticipate it, but its runtime implementation and
-probes are deferred and do not gate V1 delivery.
+The root package targets OpenCode V1. The isolated [V2 investigation preview](packages/v2-preview/README.md)
+has its own runtime and local tests. Its proposed [learning design](docs/v2-learning-design.md)
+and [implementation plan](docs/v2-learning-implementation-plan.md) start with
+[broader benchmarks](packages/v2-preview/benchmark/generalization-protocol.md).
+V2 does not gate V1 delivery.
 
 The proposed [first V1 phase](docs/skill-knowledge-graph-design.md#first-v1-implementation-phase)
 focuses on restoring already-approved, exact-revision skills and prerequisites

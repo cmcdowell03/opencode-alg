@@ -1,0 +1,4 @@
+id,passed,verified,linked,cut,visible,recovered,auto_cuts,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,review_issue,field_coverage,unknown_actions,problem,receipt_sha256
+dispatch-full-build,true,false,false,true,0,0,0,,,false,2,7,10839,1408,1284,37905,,,,0,,d37dab9af421b09abb807edd4e4c970a5b42c231dd9afe8dba54e909cc75c7e8
+dispatch-full-recovery,false,false,false,true,7,7,0,,,false,0,8,25543,4736,1234,37250,timestampEffect|citations|noUnsupportedClaims,,,0,,8b3226c228dc4fa28ebcdf2f01a40993a02e79b6e21f7a5c3bcbf0234e7c9297
+dispatch-full-review,ungraded,false,false,true,7,7,0,DECISION_CHECK_INVALID|HOST_TOOL_RUNNING,ungraded,false,2,10,19722,5376,2976,69305,,scope|,|,0,NATIVE_PROVIDER_OUTPUT_EXHAUSTED,d1c4790c1f7ab5991abb6be589017419f44a922886fcb227de8b3f941606f537

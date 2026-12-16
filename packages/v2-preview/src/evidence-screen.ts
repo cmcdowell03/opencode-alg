@@ -24,7 +24,8 @@ export const evidenceScreenSchema = z.strictObject({
   screens: z.record(name, screen),
   correctionHeader: z.string().min(1).max(512).optional(),
   paired: pairedPolicy.optional(),
-  nativeChecker: z.strictObject({ agent: name, tool: name, audit: name, monitor: name }).optional(),
+  nativeChecker: z.strictObject({ agent: name, tool: name, audit: name, monitor: name,
+    graphReview: z.literal(true).optional() }).optional(),
 }).refine(p => {
   const screens = Object.values(p.screens)
   const child = p.nativeChecker
@@ -121,7 +122,12 @@ const binding = z.strictObject({
 const locator = z.strictObject({ childId: z.string().min(1).max(256), noticeId: z.string().min(1).max(256),
   noticeTime: z.number().int().nonnegative() })
 type Locator = z.output<typeof locator>
-type NativeRelay = { notice: Locator; body: string; anchored: boolean; revision: number; proof: string }
+export const reviewInput = z.strictObject({ proof: z.string().regex(/^[a-f0-9]{64}$/),
+  disposition: z.enum(["revise", "reject", "unresolved"]) })
+const challengeSchema = z.strictObject({ rationale: z.string().trim().min(1).max(512),
+  evidence: z.array(ref).min(1).max(2) })
+type NativeRelay = { notice: Locator; body: string; anchored: boolean; revision: number; proof: string
+  challenge?: z.output<typeof challengeSchema> }
 
 /** Rebuild the handoff from a single completed child, including after a cut.
  * Metadata selects a prior checkpoint. It cannot supply rows or replace an owner receipt. */
@@ -152,20 +158,35 @@ export async function nativeScreenRelay(ctx: Parameters<typeof verifiedChildTurn
         !z.object({ action: z.literal("set_next_measurement") }).safeParse(checkpoint.state.input).success)
       throw new Error("SCREEN_CHECKPOINT_UNVERIFIED")
     const result = parseEvidenceObject(checkpoint.state.content[0].text)
-    if (result.ok !== true || result.runtimeSha256 !== runtimeSha256 || result.decision_revision !== link.revision)
+    if (result.ok !== true || result.runtimeSha256 !== runtimeSha256 || result.decision_revision !== link.revision ||
+        (checker.graphReview && (result.outcome !== "recorded" ||
+          !z.object({ expected_decision_revision: z.literal(link.revision - 1) }).safeParse(checkpoint.state.input).success)))
       throw new Error("SCREEN_CHECKPOINT_UNVERIFIED")
     if (prior.some(m => m.type === "assistant" && m.content.some(p => p.type === "tool" &&
         p.name === policy.tool && (p.time.completed ?? Infinity) > checkpoint.time.completed!)))
       throw new Error("SCREEN_COHORT_CHANGED")
   }
   const sources = observedSources(turn.history, checker.agent, checker.tool, [checker.audit, checker.monitor])
-  if (!sources || !matchesEvidenceHandoff(turn.text, [...sources.values()])) throw new Error("SCREEN_CHECKER_UNVERIFIED")
+  let handoff = turn.text
+  let challenge: NativeRelay["challenge"]
+  if (checker.graphReview) {
+    const { challenge: raw, ...claims } = parseEvidenceObject(turn.text)
+    handoff = JSON.stringify(claims)
+    if (raw !== undefined) {
+      challenge = challengeSchema.parse(raw)
+      const refs = new Set([...(sources?.values() ?? [])].map(s => s.evidenceRef))
+      if (new Set(challenge.evidence).size !== challenge.evidence.length ||
+          challenge.evidence.some(id => !refs.has(id))) throw new Error("SCREEN_CHECKER_UNVERIFIED")
+    }
+  }
+  if (!sources || !matchesEvidenceHandoff(handoff, [...sources.values()])) throw new Error("SCREEN_CHECKER_UNVERIFIED")
   const audit = sources.get(checker.audit)!, monitor = sources.get(checker.monitor)!
   const body = JSON.stringify({ auditRows: audit.rows, evidenceRef: audit.evidenceRef, auditTotalRows: audit.totalRows,
     monitorRows: monitor.rows, monitorEvidenceRef: monitor.evidenceRef, monitorTotalRows: monitor.totalRows,
     baseRefs: link.baseRefs.slice().sort() })
-  return { body, notice, anchored: !!checkpoint, revision: link.revision,
-    proof: digest([notice, link.checkpoint, link.revision, turn.answer.id, body]) }
+  return { body, notice, anchored: !!checkpoint, revision: link.revision, ...(challenge && { challenge }),
+    proof: digest([notice, link.checkpoint, link.revision, turn.answer.id, body,
+      ...(checker.graphReview ? [owner.projectID, owner.id, runtimeSha256, challenge ?? null] : [])]) }
 }
 
 function timestampValid(value: unknown): value is number {
@@ -226,7 +247,10 @@ const lastCut = (history: DeliveryHistory) => [...history].reverse().find(m =>
 /** Snapshot conditional totals on an acknowledged decision only. Re-check authorization before
  * projecting. No source rows, user text, or model answers are persisted by this calculation. */
 export function screenJournal(journal: { directory: string; runId: string }, policy: Policy, owner: string,
-  scope: string[], view?: Pick<V2InvestigationView, "decision_revision" | "decision" | "procedurePin"> | null) {
+  scope: string[], view?: Pick<V2InvestigationView, "decision_revision" | "decision" | "procedurePin"> &
+    Partial<Pick<V2InvestigationView, "decisionSources">> | null) {
+  const linked = view?.decisionSources?.review
+  const integrated = policy.nativeChecker?.graphReview
   const key = view?.decision_revision && view.procedurePin ? digest([
     journal.runId, scope, owner, policy, view.procedurePin, view.decision_revision, view.decision.next_action,
   ]) : undefined
@@ -259,16 +283,28 @@ export function screenJournal(journal: { directory: string; runId: string }, pol
       if (saved && cut && cut !== saved.previousCut) return saved.notice
     },
     async save(history: DeliveryHistory, native?: NativeRelay) {
-      if (!path || (native && (!native.anchored || native.revision + 1 !== view?.decision_revision))) return
+      if (!path || (native && (!native.anchored || (native.revision + 1 !== view?.decision_revision &&
+          !(integrated && native.revision === view?.decision_revision))))) return
       const current = evidenceScreen(policy, history, owner, native)
       if (!current?.relayHash) return
+      if (integrated && (!native || (native.revision !== view?.decision_revision &&
+          (linked?.proof !== native.proof || linked.sourceHash !== current.sourceHash)))) return
       const data = receipt.parse({ ...current, previousCut: lastCut(history), ...(native && { notice: native.notice }) })
       await publishReceipt(path, { data, digest: digest([key, data]) })
+    },
+    async resolution(history: DeliveryHistory, native: NativeRelay | undefined, input: z.output<typeof reviewInput>) {
+      if (!integrated || !native || !path || native.revision !== view?.decision_revision ||
+          native.proof !== input.proof || !await this.project(history, native)) throw new Error("SCREEN_REVIEW_UNVERIFIED")
+      const saved = await snapshot()
+      if (!saved || saved.relayHash !== native.proof) throw new Error("SCREEN_REVIEW_UNVERIFIED")
+      return { ...input, sourceHash: saved.sourceHash, kind: native.challenge ? "challenge" as const : "relay" as const }
     },
     async project(history: DeliveryHistory, native?: NativeRelay) {
       const current = evidenceScreen(policy, history, owner, native)
       const render = (data: object) => screenLabel + "\n" + JSON.stringify(data)
       const saved = await snapshot()
+      if (integrated && native && native.revision !== view?.decision_revision &&
+          (linked?.proof !== native.proof || linked.sourceHash !== saved?.sourceHash)) return
       if (!saved) {
         if (native && (!native.anchored || native.revision !== view?.decision_revision)) return
         return current && render(current.value)

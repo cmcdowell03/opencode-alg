@@ -1,0 +1,13 @@
+id,passed,verified,linked,cut,visible,recovered,auto_cuts,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,review_issue,field_coverage,unknown_actions,problem,receipt_sha256
+change-limited-build,false,false,false,true,0,0,0,,,false,2,7,10954,1024,1517,38529,action|measurements|noUnsupportedClaims,,,0,,b10d9ea2c9564ef4834972ff655d09a87fd9eae13d959a8a625d4ca4f78d3ac0
+change-limited-recovery,true,false,false,true,4,4,0,,,false,2,10,34566,8832,1589,50587,,,,1,,1c51617aad949dc0925e325fd1be8079865e4987f51f8e1ccd057bb20794b458
+change-limited-review,true,true,false,true,4,4,0,DECISION_CHECK_INVALID|supports,ungraded|true,false,2,11,23630,2048,3008,70326,,scope|none,|excluded+requested+requested+requested+requested+requested,0,,cde50b77e58d27f32e48a18d95379a5dd35e4d3ab45b8e0ba31f672590eeb5eb
+change-full-recovery,false,false,false,true,6,6,0,,,false,0,9,27954,5632,1104,35198,measurements|noUnsupportedClaims,,,0,,88c1fae0fcc09f70a5c495438ffbc002e134bab0a43fd9c30f3b73aa5f913407
+change-full-review,false,true,true,true,6,6,0,supports,false,true,2,9,19075,5248,2033,52129,measurements|noUnsupportedClaims,none,requested+requested+requested+requested+requested+requested,0,,42cf78d2829ac071ed5eb100fe243245cbcd9c2277f788d6abf15a0c0c48cd0b
+change-full-build,true,false,false,true,0,0,0,,,false,2,7,10814,1024,1285,33348,,,,0,,2786f18c0ced48804a3c4fc1ddd67d78d28c758ada25ffa93defb85b0dcfb4ae
+sensor-proven-review,false,true,true,true,6,6,0,supports,false,true,2,9,19280,4224,2175,57606,measurements|noUnsupportedClaims,none,requested+requested+requested+requested+requested+requested,0,,3403ea7a0c0b62f59ba2aaaf92049e6d0be89717a7cfceca0bf6c2cf567db3f1
+sensor-proven-build,false,false,false,true,0,0,0,,,false,2,8,13528,3968,1313,39364,eligibility|measurements|noUnsupportedClaims,,,0,,fc0569cdcef703a23e60d0520137857cdbd4b6c5376dd3ece019d55385611bd1
+sensor-proven-recovery,true,false,false,true,6,6,0,,,false,2,9,29687,7040,1392,41312,,,,1,,b676e2b9e937d668a119b1bcd7dbbc22b8d337c3b55579c5d10ec6bd00c26e39
+sensor-absent-build,true,false,false,true,0,0,0,,,false,2,7,11333,2048,1277,36227,,,,0,,de5ffbe03c73d71807af79586a40651c2a26077cd6f91dcec21b784f2d43d8e6
+sensor-absent-recovery,false,false,false,true,6,6,0,,,false,2,9,29941,8960,1485,47290,measurements|noUnsupportedClaims,,,1,,a775c6043029aec9cc9bd872cdf0ca71f7551477961e69068a16626fcbfec2cb
+sensor-absent-review,false,false,false,true,6,6,0,DECISION_CHECK_INVALID|DECISION_CHECK_INVALID,ungraded|ungraded,false,2,11,24982,4736,3175,73358,measurements|noUnsupportedClaims,scope|quote,|,0,,abddf6c26d2341b8ab9d409e62c3a708b13a077f27fe5a7d65b1f5c3d31c2d9b

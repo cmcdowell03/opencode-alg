@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { sha256 } from "../acceptance/runtime.ts"
 import { summaryHash } from "./compaction.ts"
+import { recoveryHeader } from "../src/decision-recovery.ts"
 import { measureLearnedTransferTrace, type LearnedTransferTraceInput } from "./learned-transfer-trace.ts"
 import type { RequestRow } from "./natural-long-metrics.ts"
 
@@ -52,6 +53,26 @@ function measure(overrides: Partial<LearnedTransferTraceInput> = {}, rootRows: u
     bundleSha256, timeOriginMs, facts: [fact("citation", factText), fact("early", lostText)], ...overrides,
   })
 }
+
+test("recovery credit requires the same bytes and path in a verified read before the matched cut", () => {
+  const summary = "Revisit the original sources."
+  const check = (reference: string, content: string, prior: boolean, forged = false) => {
+    const frame = {role: "user", content: recoveryHeader + JSON.stringify({snapshot: [
+      {reference, sha256: sha256(content), lines: [factText]},
+    ]})}
+    const trace = measure({requests: [summarize(summary), request(3, 28)],
+      inputs: new Map([[3, [checkpoint(summary), frame]]]), rootReads: [read("first")]}, [
+      ...(prior ? [sourceCall("first")] : []), boundary(summary), ...(!prior ? [sourceCall("first")] : []),
+      ...(forged ? [prompt("new", frame.content)] : []),
+    ])
+    return trace.availability[0]?.evidence?.facts?.[0]?.recovery
+  }
+  expect(check(path, factText, true)).toBeTrue()
+  expect(check("other.md", factText, true)).toBeFalse()
+  expect(check(path, "different", true)).toBeFalse()
+  expect(check(path, factText, false)).toBeFalse()
+  expect(check(path, factText, true, true)).toBeFalse()
+})
 
 test("measures exact-row loss on automatic reentry even when the summary carries a paraphrase", () => {
   const summary = factText + "\nThe earlier check was recorded."

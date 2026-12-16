@@ -1,0 +1,4 @@
+id,passed,verified,linked,cut,visible,recovered,full_reminder,reviews,proposals,wrong_support,repeat_reads,calls,input,cached_input,output,elapsed_ms,failed_checks,receipt_sha256
+panel-correction,true,true,true,true,2,2,,challenges|supports,false|true,false,2,11,17298,1664,924,34000,,e4618316e7ac24242da364e6ea97ace3847afeeedcdef4ced2083bdc796b8c61
+renewal-control,true,true,true,true,2,2,,supports,true,false,2,10,14890,1536,566,32114,,3ebc49a7878fa5d6530cb8e38b3412384c8e6e06beb67114bb2e69a46198d1a4
+lot-correction,true,true,true,true,2,2,,challenges|supports,false|true,false,1,11,16653,1664,747,33547,,5958c9b13139693953dcf9bed0e550ed29dc4af2d87312b98cf0a4f978fed84c

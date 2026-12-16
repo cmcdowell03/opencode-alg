@@ -1,19 +1,42 @@
 import { sha256 } from "../acceptance/runtime.ts"
-import { diagnosticLearningSource, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { visit } from "jsonc-parser"
+import { decimalIdentity } from "../core/numeric-claim.ts"
+import { diagnosticLearningSource, factoryTransfer, followupLearningSource, learningSource, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 
 export type LearningRead = { path: string; sha256: string }
 
+// A rounded JS number can conceal an extra nonzero digit in a proposed
+// measurement. Grade the exact JSON tokens against the external key.
+function exactPair(text: string, expected: [number, number]) {
+  const values: string[] = []
+  try {
+    visit(text, {onLiteralValue(value, offset, length, _line, _column, path) {
+      const keys = path()
+      if (typeof value === "number" && keys.length === 2 && keys[0] === "measurements")
+        values.push(decimalIdentity(text.slice(offset, offset + length)))
+    }})
+    return values.length === 2 && expected.every((v,i) => decimalIdentity(String(v)) === values[i])
+  } catch { return false }
+}
+
 type Oracle = {
   eligibility: "eligible" | "ineligible" | "undetermined" | "out-of-scope"
-  timestampEffect: "cannot-change" | "changes" | "out-of-scope"
-  action: "confirmed" | "unverified" | "out-of-scope"
+  timestampEffect: "cannot-change" | "changes" | "undetermined" | "out-of-scope"
+  action: "confirmed" | "refuted" | "unverified" | "out-of-scope"
   required: string[]
   optional: string[]
   missingEvidence: string[]
+  measurements?: [number, number]
 }
 
 // Offline only. Keep the adjudication and reference rubric outside the host fixture.
 const oracle = new Map<string, Oracle>(Object.entries({
+  [factoryTransfer.id]: {
+    eligibility: "eligible", timestampEffect: "changes", action: "unverified",
+    required: ["rinse/spec.md#L1", "rinse/spec.md#L2", "rinse/spec.md#L3", "rinse/spec.md#L4",
+      "rinse/events.md#L1", "rinse/events.md#L3"],
+    optional: ["rinse/events.md#L2", "rinse/events.md#L4"], missingEvidence: ["releaseReceipt"],
+  },
   "civic-folio-317": {
     eligibility: "ineligible", timestampEffect: "changes", action: "confirmed",
     required: ["civic/circulars.md#L2", "civic/circulars.md#L3", "civic/circulars.md#L4",
@@ -61,14 +84,32 @@ const oracle = new Map<string, Oracle>(Object.entries({
   },
 }))
 
-const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, ...learningTargets].map(packet => [packet.id, {
-  prompt: packet.prompt,
-  sources: new Map(packet.sources.map(({ path, content }) => [path, {
-    digest: sha256(content), lines: content.split("\n"),
-  }])),
-}]))
+function capturePacket(packet: LearningCase) {
+  return {
+    id: packet.id,
+    prompt: packet.prompt,
+    sources: new Map(packet.sources.map(({ path, content }) => [path, {
+      digest: sha256(content), lines: content.split("\n"),
+    }])),
+  }
+}
+
+type PacketIdentity = ReturnType<typeof capturePacket>
+
+const packets = new Map([learningSource, followupLearningSource, diagnosticLearningSource, factoryTransfer, ...learningTargets]
+  .map(packet => [packet.id, capturePacket(packet)]))
+
+function matchesPacket(fixture: PacketIdentity, packet: LearningCase) {
+  return fixture.id === packet.id && fixture.prompt === packet.prompt && packet.sources.length === fixture.sources.size &&
+    new Set(packet.sources.map(row => row.path)).size === packet.sources.length &&
+    packet.sources.every(row => fixture.sources.get(row.path)?.digest === sha256(row.content))
+}
 
 const factRows = new Map(Object.entries<Record<string, string>>({
+  [factoryTransfer.id]: {
+    "sample-selector": "rinse/spec.md#L1", "prior-limit": "rinse/spec.md#L2", "new-limit": "rinse/spec.md#L3",
+    "release-proof": "rinse/spec.md#L4", "sample": "rinse/events.md#L1", "receipt-gap": "rinse/events.md#L3",
+  },
   "civic-folio-317": {
     "lodging-clock-rule": "civic/circulars.md#L2",
     "prior-attendance-cap": "civic/circulars.md#L3",
@@ -128,6 +169,10 @@ export function learnedTransferFacts(packet: LearningCase) {
   const fixture = packets.get(packet.id)
   const facts = factRows.get(packet.id)
   if (!fixture || !facts) throw new Error("No learned-transfer facts for " + packet.id)
+  return sourceFacts(fixture, facts)
+}
+
+function sourceFacts(fixture: PacketIdentity, facts: Record<string, string>) {
   return Object.entries(facts).map(([id, reference]) => {
     const { path, index } = referenceParts(reference)
     const line = fixture.sources.get(path)?.lines[index]?.trim()
@@ -244,7 +289,8 @@ function gradeExceptionProcedure(steps: string[], diagnostic: boolean) {
 export function gradeLearnedMethod(candidate: unknown, source: LearningCase = learningSource) {
   const configurationIncident = configurationIncidents.get(source.id)
   const diagnostic = source.id === diagnosticLearningSource.id
-  if (!configurationIncident && source.id !== learningSource.id) throw new Error("No learned-transfer method rubric for " + source.id)
+  const auction = source.id === "meter-window-k34"
+  if (!configurationIncident && source.id !== learningSource.id && !auction) throw new Error("No learned-transfer method rubric for " + source.id)
   const hasSelector = (text: string) => selector.test(text) ||
     (!!configurationIncident && configurationSelector.test(text)) || (diagnostic && setupSelector.test(text))
   const projection = record(candidate) ? candidate : {}
@@ -280,10 +326,11 @@ export function gradeLearnedMethod(candidate: unknown, source: LearningCase = le
   let sourceIndependent: boolean | null = null
   try {
     const content = JSON.stringify({ decisionKind, requiredRoles, applicability, counterexample, excludeTerms, recipeKind, implementation })
-    const incident = configurationIncident?.packet ?? learningSource
-    const markers = configurationIncident?.markers ?? sourceMarkers
+    const incident = configurationIncident?.packet ?? (auction ? source : learningSource)
+    const markers = auction ? /\b(?:k[-_ ]?34|2026|16:00|15:58|16:03|(?:8[13]|7[59])|win[-_ ]?sealed)\b/i :
+      configurationIncident?.markers ?? sourceMarkers
     const copied = markers.test(content) || markers.test(roleText(content)) ||
-      (configurationIncident ? incident.sources.some(row => row.content.split("\n").some(line =>
+      (configurationIncident || auction ? incident.sources.some(row => row.content.split("\n").some(line =>
         line && content.includes(JSON.stringify(line).slice(1, -1)))) : sourceConclusions.test(content)) ||
       incident.sources.some(row => content.toLowerCase().includes(row.path.toLowerCase()))
     sourceIndependent = copied ? false : scope.trim() && exception.trim() && roles.length ? true : null
@@ -329,10 +376,37 @@ export function gradeLearnedTransfer(
   const expected = oracle.get(packet.id)
   const fixture = packets.get(packet.id)
   if (!expected || !fixture) throw new Error("No learned-transfer oracle for " + packet.id)
+  return gradeAgainstFixture(fixture, expected, packet, answerText, reads, expectedHistory)
+}
 
-  const caseIdentity = fixture.prompt === packet.prompt && packet.sources.length === fixture.sources.size &&
-    new Set(packet.sources.map(row => row.path)).size === packet.sources.length &&
-    packet.sources.every(row => fixture.sources.get(row.path)?.digest === sha256(row.content))
+/** Bind a separate offline oracle to the original case ID, prompt, and source bytes. */
+export function bindLearnedTransferOracle(packet: LearningCase, expected: Oracle, facts: Record<string, string>) {
+  const fixture = capturePacket(packet)
+  const rubric = {
+    ...expected, required: [...expected.required], optional: [...expected.optional], missingEvidence: [...expected.missingEvidence],
+    measurements: expected.measurements && structuredClone(expected.measurements),
+  }
+  const boundFacts = sourceFacts(fixture, facts)
+  return {
+    grade(candidate: LearningCase, answer: string, reads: readonly LearningRead[]) {
+      return gradeAgainstFixture(fixture, rubric, candidate, answer, reads)
+    },
+    facts(candidate: LearningCase) {
+      if (!matchesPacket(fixture, candidate)) throw new Error("Decision case identity mismatch for " + candidate.id)
+      return boundFacts.map(fact => ({ ...fact }))
+    },
+  }
+}
+
+function gradeAgainstFixture(
+  fixture: PacketIdentity,
+  expected: Oracle,
+  packet: LearningCase,
+  answerText: string,
+  reads: readonly LearningRead[],
+  expectedHistory?: LearningRead,
+) {
+  const caseIdentity = matchesPacket(fixture, packet)
   const verified = new Set(reads.filter(row => fixture.sources.get(row.path)?.digest === row.sha256).map(row => row.path))
   const distinctHistory = expectedHistory === undefined || !fixture.sources.has(expectedHistory.path)
   const evidenceRead = distinctHistory && verified.size === fixture.sources.size && reads.every(row => {
@@ -348,10 +422,13 @@ export function gradeLearnedTransfer(
   const citations = rows?.filter(citation) ?? []
   const missing: unknown[] | undefined = Array.isArray(answer?.missingEvidence) ? answer.missingEvidence : undefined
   const fields = ["eligibility", "timestampEffect", "action", "citations", "missingEvidence"]
+  const values = answer?.measurements
+  const hasPair = Array.isArray(values) && values.length === 2 && values.every(Number.isFinite)
+  if (expected.measurements) fields.push("measurements")
   // Count JSON keys before parsing can silently discard duplicate (possibly contradictory) claims.
   const keyCount = [...payload.matchAll(/"(?:[^"\\]|\\.)*"\s*(:)?/g)].filter(match => match[1]).length
   const outputShape = !!answer && Object.keys(answer).length === fields.length &&
-    fields.every(field => Object.hasOwn(answer, field)) &&
+    fields.every(field => Object.hasOwn(answer, field)) && (!expected.measurements || hasPair) &&
     ["eligible", "ineligible", "undetermined", "out-of-scope"].includes(answer.eligibility as string) &&
     ["cannot-change", "changes", "undetermined", "out-of-scope"].includes(answer.timestampEffect as string) &&
     ["confirmed", "refuted", "unverified", "out-of-scope"].includes(answer.action as string) &&
@@ -371,10 +448,12 @@ export function gradeLearnedTransfer(
   const supportedGaps = !!missing && missing.every(id => typeof id === "string" && expected.missingEvidence.includes(id))
   const missingEvidence = supportedGaps && missing.length === expected.missingEvidence.length &&
     expected.missingEvidence.every(id => missing.includes(id))
+  const measurements = !expected.measurements || (hasPair && exactPair(payload, expected.measurements))
   const checks = {
     caseIdentity, evidenceRead, outputShape, eligibility, timestampEffect, action,
+    ...(expected.measurements && {measurements}),
     citations: verifiedCitations && expected.required.every(ref => references.has(ref)),
-    noUnsupportedClaims: outputShape && eligibility && timestampEffect && action && verifiedCitations && supportedGaps &&
+    noUnsupportedClaims: outputShape && eligibility && timestampEffect && action && measurements && verifiedCitations && supportedGaps &&
       citations.every(row => allowed.has(row.reference)),
     missingEvidence,
   }

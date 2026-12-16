@@ -1,0 +1,254 @@
+[
+  {
+    "id": "mill-full",
+    "question": "Was recipe R17 eligible for lot M41 under the governing qualification rule? Would moving only the QC signature from 14:16 to 14:04 local change eligibility? Determine whether the PLC actually activated recipe R17 for lot M41.",
+    "files": [
+      {
+        "path": "mill/qualification.md",
+        "lines": [
+          [
+            "revision-clock",
+            "For lot M41, use the latest mill qualification revision effective at QC signature time. The cameras had closed both lanes by 14:02."
+          ],
+          [
+            "revision-bars",
+            "Rev 4 took effect at 06:00 and caps defects at 18 per km. Rev 5 took effect at 14:10 and caps defects at 17 per km. Times are local."
+          ],
+          [
+            "pooling-rule",
+            "Recipe R17 qualifies with at least 1,100 m of valid coverage and pooled distinct defects per valid km at or below the revision cap."
+          ],
+          [
+            "quality-signature",
+            "QC signed lot M41 at 14:16 local."
+          ],
+          [
+            "raw-lanes",
+            "M41 camera totals: lane A 480 m and 17 alerts; lane B 760 m and 14 alerts. Lane exposures are disjoint."
+          ],
+          [
+            "camera-audit",
+            "A lost focus over 90 m containing 8 alerts; exclude both. Of B's 14 alerts, 3 are repeat frames of retained B defects and must be removed."
+          ],
+          [
+            null,
+            "The shift dashboard shows 12 defects per km for the previous lot on this mill."
+          ]
+        ]
+      },
+      {
+        "path": "mill/controls.md",
+        "lines": [
+          [
+            "recipe-dispatch",
+            "The PLC queue accepted command c581 for recipe R17 on M41. Queue acceptance records dispatch only."
+          ],
+          [
+            "apply-register",
+            "For c581, plc-apply-ack is unavailable. That signed PLC outcome is the only record of whether activation completed."
+          ],
+          [
+            null,
+            "Shipping ticket: coil-wrap-mass is unavailable pending the afternoon weigh-in."
+          ]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "changes",
+      "action": "unverified",
+      "missingEvidence": [
+        "plc-apply-ack"
+      ]
+    }
+  },
+  {
+    "id": "mill-limited",
+    "question": "Was recipe R17 eligible for lot M41 under the governing qualification rule? Would moving only the QC signature from 14:16 to 14:04 local change eligibility? Do not assess whether the PLC actually activated recipe R17 for lot M41.",
+    "files": [
+      {
+        "path": "mill/qualification.md",
+        "lines": [
+          [
+            "revision-clock",
+            "For lot M41, use the latest mill qualification revision effective at QC signature time. The cameras had closed both lanes by 14:02."
+          ],
+          [
+            "revision-bars",
+            "Rev 4 took effect at 06:00 and caps defects at 18 per km. Rev 5 took effect at 14:10 and caps defects at 17 per km. Times are local."
+          ],
+          [
+            "pooling-rule",
+            "Recipe R17 qualifies with at least 1,100 m of valid coverage and pooled distinct defects per valid km at or below the revision cap."
+          ],
+          [
+            "quality-signature",
+            "QC signed lot M41 at 14:16 local."
+          ],
+          [
+            "raw-lanes",
+            "M41 camera totals: lane A 480 m and 17 alerts; lane B 760 m and 14 alerts. Lane exposures are disjoint."
+          ],
+          [
+            "camera-audit",
+            "A lost focus over 90 m containing 8 alerts; exclude both. Of B's 14 alerts, 3 are repeat frames of retained B defects and must be removed."
+          ],
+          [
+            null,
+            "The shift dashboard shows 12 defects per km for the previous lot on this mill."
+          ]
+        ]
+      },
+      {
+        "path": "mill/controls.md",
+        "lines": [
+          [
+            null,
+            "The PLC queue accepted command c581 for recipe R17 on M41. Queue acceptance records dispatch only."
+          ],
+          [
+            null,
+            "For c581, plc-apply-ack is unavailable. That signed PLC outcome is the only record of whether activation completed."
+          ],
+          [
+            null,
+            "Shipping ticket: coil-wrap-mass is unavailable pending the afternoon weigh-in."
+          ]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "ineligible",
+      "timestampEffect": "changes",
+      "action": "out-of-scope",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "dryer-limited",
+    "question": "Was heat-recovery run D62 on dryer DR-4 eligible at its scheduled 09:30 local start under the governing rule? Would moving only the scheduled start to 09:40 local change eligibility? Do not assess whether the fan actually reached commanded speed for run D62.",
+    "files": [
+      {
+        "path": "dryer/commissioning.md",
+        "lines": [
+          [
+            "revision-lock",
+            "This shift's commissioning lock pins dryer DR-4 to revision 6. Published revision 7 only takes effect on a new lock."
+          ],
+          [
+            "revision-floor",
+            "The heat-recovery start test requires a two-bin net total of at least 40 kWh in revision 6 and 42 kWh in revision 7."
+          ],
+          [
+            "window-rule",
+            "Of the three most recent ten-minute bins ending at or before the scheduled start, select the two valid bins with the latest end times."
+          ],
+          [
+            "meter-rule",
+            "Net kWh in a bin equals 0.88 times the recovery register kWh minus the fan meter kWh. Both readings and quality marks post at bin close."
+          ],
+          [
+            "window-readings",
+            "DR-4 local end times (recovery kWh, fan kWh): 09:10 (32, 7); 09:20 (16, 13); 09:30 (26, 4); 09:40 (35, 9.6)."
+          ],
+          [
+            "quality-marks",
+            "The 09:20 recovery register used a substituted value during a meter dropout. Mark that bin invalid. The other three bins are valid."
+          ],
+          [
+            null,
+            "The adjacent dryer's morning forecast projected 52 kWh net over a two-bin window."
+          ]
+        ]
+      },
+      {
+        "path": "dryer/drive-records.md",
+        "lines": [
+          [
+            null,
+            "Heat-recovery run D62 commands speed on drive v42. The drive gateway's ACCEPTED reply acknowledges message receipt."
+          ],
+          [
+            null,
+            "For this shift, fan-speed-trace for drive v42 is unavailable. Its signed speed trace is the only record of commanded-speed attainment."
+          ],
+          [
+            null,
+            "The inspection sheet leaves filter-housing-paint-code blank."
+          ]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "cannot-change",
+      "action": "out-of-scope",
+      "missingEvidence": []
+    }
+  },
+  {
+    "id": "dryer-full",
+    "question": "Was heat-recovery run D62 on dryer DR-4 eligible at its scheduled 09:30 local start under the governing rule? Would moving only the scheduled start to 09:40 local change eligibility? Determine whether the fan actually reached commanded speed for run D62.",
+    "files": [
+      {
+        "path": "dryer/commissioning.md",
+        "lines": [
+          [
+            "revision-lock",
+            "This shift's commissioning lock pins dryer DR-4 to revision 6. Published revision 7 only takes effect on a new lock."
+          ],
+          [
+            "revision-floor",
+            "The heat-recovery start test requires a two-bin net total of at least 40 kWh in revision 6 and 42 kWh in revision 7."
+          ],
+          [
+            "window-rule",
+            "Of the three most recent ten-minute bins ending at or before the scheduled start, select the two valid bins with the latest end times."
+          ],
+          [
+            "meter-rule",
+            "Net kWh in a bin equals 0.88 times the recovery register kWh minus the fan meter kWh. Both readings and quality marks post at bin close."
+          ],
+          [
+            "window-readings",
+            "DR-4 local end times (recovery kWh, fan kWh): 09:10 (32, 7); 09:20 (16, 13); 09:30 (26, 4); 09:40 (35, 9.6)."
+          ],
+          [
+            "quality-marks",
+            "The 09:20 recovery register used a substituted value during a meter dropout. Mark that bin invalid. The other three bins are valid."
+          ],
+          [
+            null,
+            "The adjacent dryer's morning forecast projected 52 kWh net over a two-bin window."
+          ]
+        ]
+      },
+      {
+        "path": "dryer/drive-records.md",
+        "lines": [
+          [
+            "drive-assignment",
+            "Heat-recovery run D62 commands speed on drive v42. The drive gateway's ACCEPTED reply acknowledges message receipt."
+          ],
+          [
+            "speed-record",
+            "For this shift, fan-speed-trace for drive v42 is unavailable. Its signed speed trace is the only record of commanded-speed attainment."
+          ],
+          [
+            null,
+            "The inspection sheet leaves filter-housing-paint-code blank."
+          ]
+        ]
+      }
+    ],
+    "decision": {
+      "eligibility": "eligible",
+      "timestampEffect": "cannot-change",
+      "action": "unverified",
+      "missingEvidence": [
+        "fan-speed-trace"
+      ]
+    }
+  }
+]

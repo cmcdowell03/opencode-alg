@@ -7,6 +7,12 @@ through the real host. Extract shared interfaces as this workflow needs them.
 The [preview guide](../packages/v2-preview/README.md) records the current
 installation boundary, measured behavior and remaining gaps.
 
+**December 2026 proposal.** The [learning design](v2-learning-design.md)
+and [phased plan](v2-learning-implementation-plan.md) build on preview.26.
+The first step is a [broader comparison](../packages/v2-preview/benchmark/generalization-protocol.md)
+before combining graph memory, method learning and verified native checks.
+The current preview still keeps the paired native checker and graph loop separate.
+
 **Decision handoff increment.** The 2.3.2 preview uses one native keyed owner
 brief to recover the current investigation after compaction. Free-text facts
 enter as user-role data. Fresh authority controls procedure use and admission

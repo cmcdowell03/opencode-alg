@@ -6,14 +6,21 @@ import { parseArgs } from "node:util"
 import { algTool, asObject, hostVersion } from "../acceptance/host.ts"
 import { fileDigest, sha256 } from "../acceptance/runtime.ts"
 import { MethodMemory } from "../src/method-memory.ts"
-import { learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
+import { sha256Json } from "../../../src/persistence.ts"
+import { lessonPaths, lessonProof } from "../src/post-answer.ts"
+import { readReceipt } from "../src/journal.ts"
+import { EvidenceReadStore } from "../src/evidence-reads.ts"
+import { scopedTools } from "./discovery-tools.ts"
+import { parseNativeAuthImport } from "./native-provider.ts"
+import { factoryTransfer, learningTargets, type LearningCase } from "./learned-transfer-cases.ts"
 import { gradeLearnedMethod, gradeLearnedTransfer, learnedTransferFacts } from "./learned-transfer-grade.ts"
 import { runLearnedTransferHost, learnedTransferHistoryPath, learnedTransferNativeLimits, type LearnedTransferHostOptions } from "./learned-transfer-host.ts"
-import { diagnosticScriptedFinding, postReadResponder, scriptedFollowupLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
+import { diagnosticScriptedFinding, postReadResponder, scriptedFollowupLearnedMethodCandidate, scriptedLearnedMethodCandidate, scriptedLearnedTransferAnswer } from "./learned-transfer-script.ts"
 import { wireToolObjects } from "./method-transfer-script.ts"
 import { parseStudyVersion, requireFrozen, sourceForStudy, transferProtocol, usesDiagnosticSource, writeOnce, type StudyVersion } from "./learned-transfer-protocol.ts"
 import { projectCheckpoint } from "./learned-transfer-state.ts"
 import { fixtureProject } from "./turn-routing-host.ts"
+import { delivered } from "./decision-recovery-run.ts"
 
 const load = async (path: string) => JSON.parse(await readFile(path, "utf8"))
 type Plan = Awaited<ReturnType<typeof transferProtocol>>
@@ -27,6 +34,38 @@ function qualifyResponder(packet: LearningCase, source: boolean, studyVersion: S
   const followup = studyVersion !== "original"
   const sent = new Set<string>()
   return {answer: scriptedLearnedTransferAnswer(packet), respond(input) {
+    if (studyVersion === "post-answer") {
+      if (source && input.phase === "post-answer") return {text: JSON.stringify({
+        candidate: {...scriptedLearnedMethodCandidate, decisionKind: "revision-replay"},
+        support: packet.sources.map((r, i) => ({source: i + 1, quote: r.content.split("\n")[1]})),
+      })}
+      if (!source || input.summary || input.phase !== "final") return
+      if (!sent.has("create")) {
+        sent.add("create")
+        return {tool: algTool, args: {action: "create"}}
+      }
+      if (!sent.has("list")) {
+        sent.add("list")
+        return {tool: scopedTools("root").list, args: {}}
+      }
+      const results = wireToolObjects(input.messages)
+      if (!sent.has("status") && packet.sources.every(s => results.some(r => r.path === s.path))) {
+        sent.add("status")
+        return {tool: algTool, args: {action: "status"}}
+      }
+      if (sent.has("status") && !sent.has("refused")) {
+        sent.add("refused")
+        return {tool: algTool, args: {action: "record_finding", expected_decision_revision: 0}}
+      }
+      if (sent.has("refused") && !sent.has("unresolved")) {
+        sent.add("unresolved")
+        return {tool: algTool, args: {action: "record_finding", expected_decision_revision: 0, finding: {
+          id: "incomplete", interpretation: "Owner finding remains open.", missingEvidence: "Additional independent review",
+          support: packet.sources.map(s => s.path), counterevidence: [],
+        }}}
+      }
+      return
+    }
     if (!source || input.summary || input.phase !== "final") return
     const call = (action: string, args: Record<string, unknown> = {}) => {
       sent.add(action)
@@ -111,14 +150,20 @@ export function followupSourceOutcome(input: {
   learningDelivery?: LearningDelivery | null; findingSupported: boolean; saveOfferedInSession: boolean;
   saveAccepted: boolean; saveStored: boolean; generalMethod: boolean; answerPassed: boolean;
   problem: string | null; checkpoint: boolean; checkpointCatalog?: "matched" | "mismatch" | "unverified"; live: boolean;
-  studyVersion?: StudyVersion;
+  studyVersion?: StudyVersion; proposal?: Receipt["proposal"]
 }) {
   const {learningDelivery} = input
   const postRead = input.studyVersion === "post-read"
   const postReadRequestDelivered = postRead && verifiedPostReadRequest(learningDelivery)
   const receiptDelivered = postRead && learningDelivery?.wireObserved === true &&
     learningDelivery.deliveries?.some(row => row.matched && row.actionable) === true
-  const stages = {
+  const stages = input.studyVersion === "post-answer" ? {
+    "independent-answer": input.answerPassed,
+    "proposal-saved": input.proposal?.status === "saved",
+    "source-provenance": input.saveStored,
+    "general-method": input.generalMethod,
+    "checkpoint-catalog-verified": input.checkpointCatalog === "matched",
+  } : {
     "hint-delivered": verifiedLearningDelivery(learningDelivery) || postReadRequestDelivered || receiptDelivered,
     ...(postRead && !input.live && {"post-read-qualification": verifiedPostReadDelivery(learningDelivery)}),
     "finding-supported": input.findingSupported,
@@ -155,11 +200,23 @@ export function qualifyFollowupSource(report: {
   format: string; studyVersion?: string; source: {
     learningDelivery?: (LearningDelivery & {boundaries?: readonly {action: string; variant: string; reason: string}[]}) | null
     confirmed: readonly string[]
+    proposal?: Receipt["proposal"]
+    proposalCalls?: number
     checkpointCatalog?: {status: string; digests: readonly string[] | null} | null
   }
 }, expected: Exclude<StudyVersion, "original"> = "followup") {
   assert.equal(report.format, `learned-transfer-${expected}-result-v1`, "Unexpected qualification report format")
   assert.equal(report.studyVersion, expected)
+  const {confirmed, checkpointCatalog} = report.source
+  assert.ok(confirmed.length > 0 && checkpointCatalog?.status === "matched" && checkpointCatalog.digests,
+    "No verified qualified checkpoint catalog")
+  assert.deepEqual([...checkpointCatalog.digests].sort(), [...confirmed].sort(), "Checkpoint catalog diverged from qualified methods")
+  if (expected === "post-answer") {
+    assert.equal(report.source.proposalCalls, 1)
+    assert.equal(report.source.proposal?.status, "saved")
+    assert.deepEqual(confirmed, [report.source.proposal?.method])
+    return
+  }
   // This scripted source has one learning decision before it records its finding.
   assert.ok((report.source.learningDelivery?.requestOffers?.length ?? 0) <= 1, "Repeated request-level hint in scripted source")
   if (expected === "post-read") {
@@ -173,10 +230,6 @@ export function qualifyFollowupSource(report: {
     assert.ok(boundaries && boundaries.some(row => row.reason === "offered"), "Missing host learning diagnostic for the scripted offer")
     assert.ok(boundaries.every(row => row.variant !== "unknown" && row.reason !== "unknown"), "Unmeasured scripted learning boundary")
   }
-  const {confirmed, checkpointCatalog} = report.source
-  assert.ok(confirmed.length > 0 && checkpointCatalog?.status === "matched" && checkpointCatalog.digests,
-    "No verified qualified checkpoint catalog")
-  assert.deepEqual([...checkpointCatalog.digests].sort(), [...confirmed].sort(), "Checkpoint catalog diverged from qualified methods")
 }
 
 type TrialEvidence = {
@@ -209,9 +262,43 @@ export function qualifyComparison(roster: Plan["roster"], targets: readonly Tria
   assert.ok([...matchedCuts.values()].some(count => count === 3), "No matched incident had an evidence-bearing automatic cut in all three arms")
 }
 
+// Verify from persisted state after the source host has stopped. An acknowledged
+// generation or a catalog entry on its own is insufficient evidence of learning.
+export async function verifiedProposal(source: Receipt, project: {directory: string; id: string},
+  memory: MethodMemory, fixture: LearningCase) {
+  const {proposal, sessionId} = source
+  if (source.problem || !sessionId || proposal?.status !== "saved" || !proposal.method || !proposal.finding ||
+      proposal.answer !== sha256Json([source.answerId, source.answer])) return
+  const paths = lessonPaths(project.directory, project.id, sessionId)
+  const proof = await readReceipt(paths.support, lessonProof)
+  if (!proof || sha256Json(proof) !== proposal.finding || proof.answer !== proposal.answer ||
+      proof.evidence !== proposal.evidence || !await memory.hasOrigin(proposal.method, {
+        sessionId, findingId: "post-answer", provenanceSha256: proposal.finding })) return
+  const journal = new EvidenceReadStore(project.directory, paths.run, {
+    projectId: project.id, sessionId, tools: [scopedTools("root").read],
+  })
+  const finding = (await journal.view()).findings.find(f => f.id === "post-answer")
+  const candidate = await memory.getCandidate(proposal.method)
+  if (!candidate || finding?.status !== "supported" || finding.interpretation !== candidate.applicability ||
+      sha256Json(finding) !== proof.finding || finding.support.length !== proof.links.length ||
+      proof.links.length !== (proof.delivery ? fixture.sources.length : source.reads.length) ||
+      new Set(proof.links.map(r => r.id)).size !== proof.links.length) return
+  if (proof.delivery && (!fixture.sources.every(s => finding.support.some(ref => ref.path === s.path)) ||
+      !await delivered(project, source, proof.delivery))) return
+  if (source.checks && !proof.delivery) return
+  for (const ref of finding.support) {
+    const content = fixture.sources.find(s => s.path === ref.path)?.content
+    const link = proof.links.find(r => r.id === ref.id)
+    if (!content || !link || ref.sha256 !== sha256(content) || !source.reads.some(read =>
+      read.path === ref.path && read.callId === ref.callId && read.receipt === ref.receipt && read.sha256 === ref.sha256) ||
+      link.offset + link.length > content.length || sha256Json(content.slice(link.offset, link.offset + link.length)) !== link.quote) return
+  }
+  return candidate
+}
+
 async function measure(options: {
   binary: string; bundle: string; plan: Plan; destination: string; scratch: string
-  live: boolean; freezeSha256: string; studyVersion: StudyVersion; authPath?: string
+  live: boolean; freezeSha256: string; studyVersion: StudyVersion; authPath?: string; authImport?: LearnedTransferHostOptions["authImport"]
 }) {
   const {binary, bundle, plan, destination, scratch, live, freezeSha256, studyVersion} = options
   const followup = studyVersion !== "original"
@@ -223,9 +310,10 @@ async function measure(options: {
   function run(packet: LearningCase, arm: "source" | "build" | "alg-off" | "alg-on",
     history?: string, learnedMethodDigests?: readonly string[]) {
     return runLearnedTransferHost({binary, bundle, project, root: join(scratch, arm + "-" + packet.id),
-      fixture: packet, arm, history, trace: {facts: learnedTransferFacts(packet), learnedMethodDigests,
+      fixture: packet, arm, history, ...(studyVersion === "post-answer" && {postAnswerStudy: true}),
+      trace: {facts: learnedTransferFacts(packet), learnedMethodDigests,
         gradeDecision: (text, reads) => gradeLearnedTransfer(packet, text, reads, historyRead(history))},
-      ...(live ? {model: plan.model, credential: options.authPath, onNativeReceipt: row =>
+      ...(live ? {model: plan.model, credential: options.authPath, authImport: options.authImport, onNativeReceipt: row =>
         appendFile(join(receipts, "provider-usage.jsonl"), JSON.stringify({arm, incident: packet.id, ...row}) + "\n",
           {mode: 0o600, flush: true})} : {scripted: studyVersion === "post-read" && arm === "source"
           ? postReadResponder(packet, plan.runtime.bundleSha256) : qualifyResponder(packet, arm === "source", studyVersion)})})
@@ -233,10 +321,21 @@ async function measure(options: {
   const source = await run(learningSource, "source")
   const sourceReceipt = join(receipts, "source.json")
   await writeOnce(sourceReceipt, source)
+  if (!live && studyVersion === "post-answer") {
+    assert.deepEqual(source.assessment?.sources.map(s => s.outcome), ["listed", "read", "read"])
+    assert.deepEqual(source.actions.map(a => [a.action, a.accepted, a.findingStatus]), [
+      ["create", true, null], ["status", true, null], ["record_finding", false, null], ["record_finding", true, "unresolved"],
+    ])
+  }
   const grade = blindDecision(learningSource, source)
   const store = new MethodMemory({directory: project.directory, project: project.id, enabled: true})
   const candidates = []
-  for (const digest of new Set(source.savedMethodDigests)) {
+  const independent = studyVersion === "post-answer"
+  if (independent && !source.problem) {
+    const candidate = await verifiedProposal(source, project, store, learningSource)
+    if (candidate) candidates.push({candidate, assessment: gradeLearnedMethod(candidate, learningSource)})
+  }
+  for (const digest of new Set(independent ? [] : source.savedMethodDigests)) {
     const save = source.actions.findIndex(row => row.saveDigest === digest && row.accepted)
     if (save < 0 || !source.actions.slice(0, save).some(row => row.accepted && row.action === "record_finding" &&
       row.findingStatus === "supported" && row.findingId === source.actions[save]!.findingId)) continue
@@ -252,10 +351,10 @@ async function measure(options: {
     ? await state.freezeQualified({project: project.id, qualified: confirmed,
       scope: source.sessionId && incidentId ? {sessionId: source.sessionId, incidentId} : undefined})
     : {checkpoint: await state.freeze(), catalog: null}
-  if (!followup || checkpoint) await state.archiveState("source")
+  if (!followup || checkpoint || independent) await state.archiveState("source")
   const history = JSON.stringify({ prompt: learningSource.prompt, answer: source.answer ?? "", sources: learningSource.sources })
   const outcome = followupSourceOutcome({
-    learningDelivery, findingSupported: source.actions.some(row => row.action === "record_finding" && row.accepted &&
+    learningDelivery, proposal: source.proposal, findingSupported: source.actions.some(row => row.action === "record_finding" && row.accepted &&
       row.findingStatus === "supported"),
     saveOfferedInSession: source.methodSave.advertised.length > 0, saveAccepted: source.methodSave.accepted.length > 0,
     saveStored: candidates.length > 0, generalMethod: confirmed.length > 0, answerPassed: grade.passed,
@@ -266,12 +365,16 @@ async function measure(options: {
     !grade.passed ? "source-answer-failed" : !checkpoint?.files ? "no-source-checkpoint" : null
   let stop = sourceStop
   const targets = []
+  const sessions = new Set([source.sessionId])
   for (const trial of plan.roster) {
     if (stop) { targets.push({...trial, status: "unissued", reason: stop}); continue }
-    const packet = learningTargets.find(row => row.id === trial.id)!
+    const packet = [...learningTargets, factoryTransfer].find(row => row.id === trial.id)!
     const restored = await state.restore(trial.arm)
     await writeOnce(join(receipts, trial.id + "-" + trial.arm + ".issued.json"), {trial, restored, freezeSha256})
     const receipt = await run(packet, trial.arm, history, confirmed)
+    if (independent && !receipt.problem && (!receipt.sessionId || sessions.has(receipt.sessionId)))
+      receipt.problem = "TARGET_SESSION_REUSED"
+    sessions.add(receipt.sessionId)
     const label = trial.id + "-" + trial.arm
     const receiptFile = join(receipts, label + ".json")
     await writeOnce(receiptFile, receipt)
@@ -286,6 +389,8 @@ async function measure(options: {
   const report = {format: followup ? `learned-transfer-${studyVersion}-result-v1` : "learned-transfer-result-v1", ...(followup && {studyVersion}),
     transport: live ? "native" : "scripted", freezeSha256,
     model: live ? plan.model : null, source: {grade, problem: source.problem, confirmed, checkpoint, learningDelivery, observations: observations(source),
+      ...(independent && {proposal: source.proposal, proposalCalls: source.requests.filter(row => row.phase === "post-answer").length,
+        proposalUsage: source.proposalUsage}),
       ...(followup && {id: learningSource.id, checkpointCatalog,
         saveSchemaRequestsInSession: source.methodSave.advertised.length, ...outcome}),
       receiptSha256: await fileDigest(sourceReceipt)}, historySha256: sha256(history), stop, targets}
@@ -297,6 +402,7 @@ export async function runLearnedTransfer(args: string[]) {
   const {values} = parseArgs({args, options: {
     mode: {type: "string"}, study: {type: "string"}, host: {type: "string"}, package: {type: "string"}, "study-version": {type: "string"},
     model: {type: "string", default: "openai/gpt-6-luna"}, "allow-model-calls": {type: "boolean"}, "auth-file": {type: "string"},
+    "auth-stdin": {type: "boolean"},
   }})
   const {mode} = values
   const studyVersion = parseStudyVersion(values["study-version"])
@@ -304,6 +410,8 @@ export async function runLearnedTransfer(args: string[]) {
   assert.ok(values.study && values.host && values.package && values.model)
   assert.ok(mode === "live" ? values["allow-model-calls"] : !values["allow-model-calls"] && !values["auth-file"])
   const live = mode === "live"
+  assert.ok(!values["auth-stdin"] || (live && !values["auth-file"]))
+  const authImport = values["auth-stdin"] ? parseNativeAuthImport(await Bun.stdin.text()) : undefined
   const study = resolve(values.study), frozen = join(study, "freeze.json")
   const [binary, bundle] = await Promise.all([realpath(values.host), realpath(values.package)])
   const scratch = await mkdtemp(join(tmpdir(), "alg-learned-transfer-"))
@@ -323,7 +431,7 @@ export async function runLearnedTransfer(args: string[]) {
     await mkdir(destination, { mode: 0o700 })
     const freezeSha256 = live ? await fileDigest(frozen) : sha256(JSON.stringify(plan))
     await writeOnce(join(destination, "started.json"), {freezeSha256, assigned: 1 + plan.roster.length})
-    const report = await measure({binary,bundle,plan,destination,scratch,live,freezeSha256,studyVersion,authPath:values["auth-file"]}).catch(async error => {
+    const report = await measure({binary,bundle,plan,destination,scratch,live,freezeSha256,studyVersion,authImport,authPath:values["auth-file"]}).catch(async error => {
       // Preserve which receipt boundary was reached. Never persist exception text from providers.
       await writeOnce(join(destination, "interrupted.json"), {freezeSha256, stop: "study-interrupted", resumePermitted: false})
       throw error
@@ -335,6 +443,11 @@ export async function runLearnedTransfer(args: string[]) {
       if (studyVersion !== "original") qualifyFollowupSource(report, studyVersion)
       assert.ok(report.source.checkpoint)
       qualifyComparison(plan.roster, report.targets, report.source.checkpoint.sha256)
+      if (studyVersion === "post-answer") {
+        const probe = report.targets.find(row => row.id === factoryTransfer.id && row.arm === "alg-on")
+        assert.ok(probe && "observations" in probe && (probe.observations?.requestsWithVerifiedReminder ?? 0) > 0,
+          "Missing fresh-session method delivery on the factory probe")
+      }
       await writeOnce(frozen, {plan, qualificationSha256: await fileDigest(join(destination, "report.json"))})
     }
     console.log(JSON.stringify({mode,studyVersion,stop:report.stop,firstFailedStage:report.source.firstFailedStage,
