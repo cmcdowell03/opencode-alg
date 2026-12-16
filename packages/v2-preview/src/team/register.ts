@@ -4,7 +4,8 @@ import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { InvestigationHost } from "../host.ts"
 import { DISPATCH_POLICY, modelKey, specialistModel, TEAM_TOOL_NAME, teamConfigSchema, type ModelRef, type Specialist,
   type TeamConfigInput } from "./config.ts"
-import { renderDigest, renderTask } from "./digest.ts"
+import { renderDigest, renderTask, teamActivity } from "./digest.ts"
+import { activity } from "../progress.ts"
 import { message, PlanError, planRun, reopen, runIdFor, TeamRunner, type PromptSizes, type SizingPlan, type WorkerPort,
   type WorkerReply } from "./runner.ts"
 import { fewFailures, noTokens, sliceSize, TeamStore, trustedRecord, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
@@ -375,7 +376,8 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   const roster = new Map(config.specialists.map(s => [s.id, s]))
   const store = new TeamStore(host.directory, ctx.location.project.id)
   const lifecycle = new AbortController()
-  type Active = { promise: Promise<RunState>; controller: AbortController; runner: TeamRunner; run: RunState }
+  type Listener = (run: RunState) => void
+  type Active = { promise: Promise<RunState>; controller: AbortController; runner: TeamRunner; run: RunState; listeners: Set<Listener> }
   const active = new Map<string, Active>()
   const registrations: Registration[] = []
   const projected = new WeakSet<object>()
@@ -426,8 +428,9 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       record: (specialist, model) => records.find(r => r.specialist === specialist && r.model === model) }
   }
 
-  function runner(owner: Session) {
+  function runner(owner: Session, listeners?: Set<Listener>) {
     return new TeamRunner({ port: hostPort(ctx, owner, reserved, compactedWorkers), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
+      onProgress(run) { listeners?.forEach(notify => notify(run)) },
       ...(owner.model ? { ownerModel: owner.model as ModelRef } : {}) })
   }
 
@@ -436,30 +439,41 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     const existing = active.get(run.runId)
     if (existing) return existing
     const controller = new AbortController()
-    lifecycle.signal.addEventListener("abort", () => controller.abort(), { once: true })
-    const team = runner(owner)
+    const abort = () => controller.abort()
+    lifecycle.signal.addEventListener("abort", abort, { once: true })
+    const listeners = new Set<Listener>()
+    const team = runner(owner, listeners)
     const promise = team.execute(run, run.created + HARD_LIMIT_MS, controller.signal)
-      .finally(() => { if (active.get(run.runId)?.promise === promise) active.delete(run.runId) })
-    const entry = { promise, controller, runner: team, run }
+      .finally(() => {
+        lifecycle.signal.removeEventListener("abort", abort)
+        if (active.get(run.runId)?.promise === promise) active.delete(run.runId)
+      })
+    const entry = { promise, controller, runner: team, run, listeners }
     active.set(run.runId, entry)
     return entry
   }
 
-  async function follow(owner: Session, run: RunState, signal: AbortSignal): Promise<RunState> {
+  async function follow(owner: Session, run: RunState, signal: AbortSignal, notify: Listener): Promise<RunState> {
+    notify(run)
     if (run.status !== "running") return run
     const entry = ensure(owner, run)
-    let stopped = false
-    const stop = new Promise<undefined>(resolve => {
-      if (signal.aborted) { stopped = true; resolve(undefined) }
-      signal.addEventListener("abort", () => { stopped = true; resolve(undefined) }, { once: true })
-    })
-    const outcome = await Promise.race([entry.promise, sleep(config.waitMs).then(() => undefined), stop])
-    if (stopped && entry.run.status === "running") {
-      // The user stopped the call: stop the team too.
-      entry.controller.abort()
-      await entry.runner.cancel(entry.run)
+    entry.listeners.add(notify)
+    let wake!: () => void
+    const wait = new Promise<void>(resolve => { wake = resolve })
+    const timer = setTimeout(wake, config.waitMs)
+    signal.addEventListener("abort", wake, { once: true })
+    try {
+      if (!signal.aborted) await Promise.race([entry.promise, wait])
+      if (signal.aborted && entry.run.status === "running") {
+        entry.controller.abort()
+        await entry.runner.cancel(entry.run)
+      }
+      return entry.run
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", wake)
+      entry.listeners.delete(notify)
     }
-    return outcome ?? entry.run
   }
 
   /** The executor's live object when one is running, else the journal. */
@@ -496,7 +510,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     }
   }
 
-  async function execute(action: Action, args: Record<string, unknown>, owner: Session, signal: AbortSignal): Promise<string> {
+  async function execute(action: Action, args: Record<string, unknown>, owner: Session, signal: AbortSignal, notify: Listener): Promise<string> {
     switch (action) {
       case "roster": {
         return JSON.stringify({ ...roster_(), dispatches: { used: store.dispatches(owner.id), limit: config.maxDispatchesPerSession } })
@@ -512,22 +526,23 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
           roster, config, owner.id, runId, owner.model as ModelRef | undefined, await sizingPlan(owner))
         store.writeRun(run)
         await store.registerRun(owner.id, runId)
-        return renderDigest(await follow(owner, run, signal))
+        return renderDigest(await follow(owner, run, signal, notify))
       }
       case "wait": case "status": {
         const run = liveRun(owner, args.run_id as string | undefined)
         if (action === "status") {
           if (run.status === "running") ensure(owner, run)
+          notify(run)
           return renderDigest(run)
         }
-        return renderDigest(await follow(owner, run, signal))
+        return renderDigest(await follow(owner, run, signal, notify))
       }
       case "retry": {
         const run = liveRun(owner, args.run_id as string | undefined)
-        if (run.status === "running") return renderDigest(await follow(owner, run, signal))
-        if (!reopen(run)) return renderDigest(run)
+        if (run.status === "running") return renderDigest(await follow(owner, run, signal, notify))
+        if (!reopen(run)) { notify(run); return renderDigest(run) }
         store.writeRun(run)
-        return renderDigest(await follow(owner, run, signal))
+        return renderDigest(await follow(owner, run, signal, notify))
       }
       case "read": {
         const run = liveRun(owner, args.run_id as string | undefined)
@@ -577,6 +592,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         const entry = active.get(run.runId)
         entry?.controller.abort()
         await (entry?.runner ?? runner(owner)).cancel(run)
+        notify(run)
         return renderDigest(run)
       }
     }
@@ -678,7 +694,17 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       }
       const runId = store.runsFor(request.sessionID).at(-1)
       const run = runId ? (active.get(runId)?.run ?? store.readRun(runId)) : undefined
-      if (run && !seen.includes(run.runId)) {
+      // A prior tool result may already name the run, yet describe an earlier
+      // stage. Refresh only the small live pointer, never the workers' prose.
+      for (const { run: live } of active.values()) {
+        if (live.owner !== request.sessionID || live.status !== "running") continue
+        lines.push("ALG team (live): " + live.runId + " " + teamActivity(live) + ". Use alg_team wait for the result.")
+        if (lines.length >= 4) break
+      }
+      const digestVisible = (status: RunState["status"]) =>
+        seen.includes(`\\"run_id\\":\\"${run?.runId}\\",\\"status\\":\\"${status}\\"`)
+      if (run && !active.has(run.runId) && (!seen.includes(run.runId) ||
+          (digestVisible("running") && !digestVisible(run.status)))) {
         const done = run.tasks.filter(t => t.status === "done").length
         // A short result is restated whole, so the owner need not ask for it again; a long one is pointed to.
         const result = run.status === "running" ? "" : renderDigest(run)
@@ -705,16 +731,19 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         input: toolInput,
         options: { permission: TEAM_TOOL_NAME, codemode: false },
         async execute(raw, call) {
+          const stream = activity(call)
           try {
             if (disposed || call.signal.aborted) throw new PlanError("Team unavailable")
             const args = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
             const action = args.action as Action
             if (!actions.includes(action)) throw new PlanError("Unknown action")
             const owner = await host.liveOwner(call)
-            const content = await execute(action, args, owner, call.signal)
+            const content = await execute(action, args, owner, call.signal, run => stream.update(teamActivity(run)))
             if (action === "run") turnOf(owner.id).dispatched = true // Reached only when the plan was accepted.
-            return { content }
+            const metadata = stream.finish()
+            return { content, ...(metadata && { metadata }) }
           } catch (error) {
+            stream.finish()
             const reason = error instanceof PlanError ? error.message
               : error instanceof Error && error.message === "OWNER_REQUIRED" ? "Only the investigation owner can use the team"
               : "Team operation refused: " + message(error)

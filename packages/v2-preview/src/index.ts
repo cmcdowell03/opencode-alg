@@ -30,10 +30,11 @@ import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
 import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
 import { TEAM_TOOL_NAME, teamConfigSchema } from "./team/config.ts"
 import { registerTeam } from "./team/register.ts"
+import { activity } from "./progress.ts"
 import { InvestigationWorkInputSchema } from "../../../src/investigation/index.ts"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
 import { InvestigationAdapterSchema } from "../../../src/operational-options.ts"
-import { canonicalDirectory, HOST_VERSION, InvestigationHost, TOOL } from "./host.ts"
+import { canonicalDirectory, InvestigationHost, supportsHostVersion, TOOL } from "./host.ts"
 import { type Binding, citationKeys, citationSchema, sameCitation, verdictSchema, WorkerJournal, publishReceipt, readReceipt } from "./journal.ts"
 import { approvalFileSchema, pinOfProcedure, ResearchProcedure } from "./procedure.ts"
 import { compactProcedureReads } from "./procedure-history.ts"
@@ -337,7 +338,8 @@ function investigation(view: V2InvestigationView | null, omitDuplicateGuidance =
 }
 
 async function setup(ctx: Context): Promise<() => Promise<void>> {
-  if (ctx.app.version !== HOST_VERSION) throw new Error("V2_PREVIEW_HOST_VERSION_UNSUPPORTED")
+  const hostVersion = ctx.app.version
+  if (!supportsHostVersion(hostVersion)) throw new Error("V2_PREVIEW_HOST_VERSION_UNSUPPORTED")
   if (ctx.location.workspaceID !== undefined) throw new Error("V2_PREVIEW_MANAGED_WORKSPACE_UNSUPPORTED")
   const parsed = configSchema.safeParse(ctx.options)
   if (!parsed.success) throw new Error("V2_PREVIEW_OPTIONS_UNSUPPORTED")
@@ -968,9 +970,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
     if (action === "diagnostics" && readOnly) {
       const status = trial && methods && await methods.trialStatus(
         methodCall(owner, bridge?.primary(scope(owner)), undefined, call.signal)).catch(() => "unknown")
-      return { hostVersion: HOST_VERSION, enabled: !!bridge, investigationMode: "read-only", ...(status && { methodTrial: status }) }
+      return { hostVersion, enabled: !!bridge, investigationMode: "read-only", ...(status && { methodTrial: status }) }
     }
-    if (action === "diagnostics") return { hostVersion: HOST_VERSION, enabled: !!bridge, capabilities }
+    if (action === "diagnostics") return { hostVersion, enabled: !!bridge, capabilities }
     const store = journal(owner.id)
     if (input.runId && input.runId !== store.runId) throw new Error("OWNER_RUN_REQUIRED")
     if (action === "procedure") {
@@ -1889,6 +1891,12 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
               ...(invalidCreate && { retry_arguments: createArguments }) }),
               ...(invalidCreate && { metadata: { algCreateRejection: createRejectionDiagnostic(input, Object.keys(investigationInput.properties)) } }) }
           }
+          const stream = activity(call)
+          const label = parsed.data.action === "start" ? "investigation checker"
+            : parsed.data.action === "dispatch" ? "submit external job"
+            : parsed.data.action === "reconcile" ? "check external job"
+            : parsed.data.action.replaceAll("_", " ")
+          stream.update("ALG investigation · " + label)
           try {
             // Host transcript metadata stays out of the model's tool result and its size budget.
             let metadata: { algLearning: LearningDiagnostic } | undefined
@@ -1896,10 +1904,11 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             if (brief && !graphLoop && call.agent === config.ownerAgent && ["create", "admit", "dispatch", "reconcile", "set_next_measurement"].includes(parsed.data.action)) {
               // A failed host-entry write must not turn a committed external action into a retry.
               try { await brief.reconcile(call) }
-              catch { return { content: JSON.stringify({ ok: true, runtimeSha256, ...value, brief: "refresh_pending" }), ...(metadata && { metadata }) } }
+              catch { return { content: JSON.stringify({ ok: true, runtimeSha256, ...value, brief: "refresh_pending" }), metadata: { ...stream.finish(), ...metadata } } }
             }
-            return { content: JSON.stringify({ ok: true, runtimeSha256, ...value }), ...(metadata && { metadata }) }
+            return { content: JSON.stringify({ ok: true, runtimeSha256, ...value }), metadata: { ...stream.finish(), ...metadata } }
           } catch (error) {
+            stream.finish()
             const reason = error instanceof Error && /^[A-Z][A-Z_]+$/.test(error.message)
               ? error.message : "INVESTIGATION_OPERATION_REFUSED"
             return { content: JSON.stringify({ ok: false, runtimeSha256, error: reason,

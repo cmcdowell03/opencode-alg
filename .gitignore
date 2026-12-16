@@ -29,6 +29,7 @@ output/
 **/output/
 dist/
 **/dist/
+!packages/v2-preview/offline/dist/
 build/
 **/build/
 coverage/

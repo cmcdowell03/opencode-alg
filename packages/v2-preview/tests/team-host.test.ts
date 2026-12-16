@@ -10,7 +10,8 @@ import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, prompt
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
 type Message = Awaited<ReturnType<Context["session"]["context"]>>[number]
-type Execute = (input: object, call: { sessionID: string; agent: string; signal: AbortSignal }) => Promise<{ content: string }>
+type Execute = (input: object, call: { sessionID: string; agent: string; signal: AbortSignal;
+  progress?: (data: Record<string, unknown>) => Promise<void> }) => Promise<{ content: string; metadata?: Record<string, unknown> }>
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
@@ -102,8 +103,50 @@ async function fixture(behaviour: (session: Session, text: string) => string | "
   cleanup.push(() => registration.dispose())
   const call = (input: object, agent = "orchestrator", sessionID = "owner") =>
     execute!(input, { sessionID, agent, signal: new AbortController().signal }).then(r => JSON.parse(r.content))
-  return { ctx, call, created, prompts, hooks, sessions, interrupted }
+  return { ctx, call, created, prompts, hooks, sessions, interrupted, execute: execute! }
 }
+
+test("live updates and the owner context follow an admitted task through an independent check", async () => {
+  const { execute, hooks } = await fixture(session => session.agent === "alg-verifier"
+    ? reportText("private verdict", { verdict: { result: "pass", failures: [] } }) : reportText("private report"))
+  const updates: string[] = []
+  const requests: any[] = []
+  const result = await execute({ action: "run", tasks: [{ id: "lots", specialist: "scout",
+    task: "private question", check: { specialist: "verifier" } }] }, {
+    sessionID: "owner", agent: "orchestrator", signal: new AbortController().signal,
+    async progress(update) {
+      const text = String(update.algProgress)
+      updates.push(text)
+      if (!text.includes("active")) return
+      const request = { sessionID: "owner", agent: "orchestrator", tools: {}, model: { providerID: "openai", id: "terra" },
+        system: [], messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }] }
+      requests.push(request)
+      for (const cb of hooks.get("context")!) await cb(request)
+    },
+  })
+  expect(updates[0]).toContain("queued")
+  expect(updates.some(text => text.includes("scout/lots"))).toBeTrue()
+  expect(updates.some(text => text.includes("verifier/lots"))).toBeTrue()
+  expect(updates.join(" ")).not.toContain("private")
+  expect(result.metadata?.algProgress).toBe("ALG 1/1 done")
+  expect(requests[0].messages[0].content[0].text).toContain("ALG team (live)")
+  expect(requests[1].messages[0].content[0].text).toContain("verifier/lots")
+  const run_id = JSON.parse(result.content).run_id
+  const request = requests[1]
+  request.messages = [{ role: "user", content: [{ type: "text", text: JSON.stringify({ run_id, status: "running" }) }] }]
+  for (const cb of hooks.get("context")!) await cb(request)
+  expect(request.messages[0].content[0].text).toContain('"status":"done"')
+})
+
+test("a broken progress consumer does not repeat a dispatch or lose the result", async () => {
+  const { execute, created } = await fixture()
+  const result = await execute({ action: "run", tasks: [{ id: "one", specialist: "scout", task: "x" }] }, {
+    sessionID: "owner", agent: "orchestrator", signal: new AbortController().signal,
+    async progress() { throw new Error("disconnected") },
+  })
+  expect(created).toHaveLength(1)
+  expect(JSON.parse(result.content).tasks[0].status).toBe("done")
+})
 
 test("the owner dispatches a checked task through native child sessions", async () => {
   const { call, created, prompts } = await fixture((session, text) => session.agent === "alg-verifier"

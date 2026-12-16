@@ -1,0 +1,104 @@
+/** Exercise the shipped installer and real terminal against a loopback-only scripted model.
+ * Run manually on Linux with tmux, Bash, Git, Python 3 and the OpenCode binary being qualified. */
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { join, resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { isolate, waitFor } from "./runtime.ts"
+
+const binary = await realpath(process.argv[2] ?? Bun.which("opencode") ?? "opencode")
+const root = await mkdtemp(join(tmpdir(), "alg-terminal-"))
+const env: NodeJS.ProcessEnv = { ...await isolate(root), LANG: "C.UTF-8", TERM: "xterm-256color" }
+const project = join(root, "project")
+const key = "alg-check-" + crypto.randomUUID()
+const command = (...cmd: string[]) => Bun.spawnSync(cmd, { env, cwd: project })
+const tmux = (...args: string[]) => command("tmux", "-L", key, "-f", "/dev/null", ...args)
+let requests = 0, ownerTurns = 0, workers = 0, checkers = 0
+let created = false, delivered = false
+const provider = Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  async fetch(request) {
+    if (request.method === "GET") return Response.json({ object: "list", data: [{ id: "fixture", object: "model" }] })
+    const body = await request.json() as { tools?: { function?: { name?: string } }[]; messages: unknown[] }
+    const text = JSON.stringify(body.messages)
+    const tools = body.tools?.map(t => t.function?.name) ?? []
+    const id = "mock-" + (++requests)
+    const call = (name: string, args: object) => ({ tool_calls: [{ index: 0, id, type: "function",
+      function: { name, arguments: JSON.stringify(args) } }] })
+    let delta: { content: string } | ReturnType<typeof call> = { content: "Terminal check" }
+    if (tools.includes("alg_team")) {
+      ownerTurns++
+      if (ownerTurns === 1 && tools.includes("alg_investigation")) delta = call("alg_investigation", { action: "create" })
+      if (ownerTurns === 2) {
+        created = text.includes("decision_revision")
+        delta = call("alg_team", { action: "run", tasks: [{ id: "counts", items: ["lot-A", "lot-B"],
+          specialist: "worker", task: "Inspect a synthetic lot.", check: { specialist: "checker" } }] })
+      }
+      if (ownerTurns === 3) {
+        delivered = ["counts-1", "counts-2"].every(task => text.includes(task)) &&
+          (text.replaceAll("\\", "").match(/"check":"pass"/g) ?? []).length === 2
+        delta = { content: "Synthetic checks complete" }
+      }
+    } else if (tools.length && /(?:checker|specialist) on an ALG team/.test(text)) {
+      const checking = text.includes("checker on an ALG team")
+      if (checking) checkers++
+      else workers++
+      await Bun.sleep(1500) // Hold each stage long enough to observe separate frames.
+      delta = { content: JSON.stringify({ summary: checking ? "Checked" : "Read", findings: [], open_questions: [],
+        lessons: [], skills_used: [], ...(checking ? { verdict: { result: "pass", failures: [] } } : { answer: "1" }) }) }
+    }
+    const chunk = (choices: unknown[], usage?: object) => "data: " + JSON.stringify({ id, created: 1, model: "fixture",
+      object: "chat.completion.chunk", choices, usage }) + "\n\n"
+    return new Response(chunk([{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }]) +
+      chunk([{ index: 0, delta: {}, finish_reason: "tool_calls" in delta ? "tool_calls" : "stop" }]) +
+      chunk([], { prompt_tokens: 400, completion_tokens: 35, total_tokens: 435 }) + "data: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } })
+  },
+})
+
+try {
+  await mkdir(project)
+  assert.equal(command("git", "init", "--quiet").exitCode, 0)
+  const config = join(env.XDG_CONFIG_HOME!, "opencode")
+  await mkdir(config)
+  const path = join(config, "opencode.json")
+  await writeFile(path, JSON.stringify({ model: "alg-ui/fixture", update: "disable", share: "disabled", snapshots: false,
+    warming: false, providers: { "alg-ui": { package: "@opencode/ai/providers/openai-compatible", name: "Synthetic",
+      settings: { baseURL: provider.url.origin + "/v1" },
+      models: { fixture: { type: "chat", limit: { context: 64000, output: 2048 }, capabilities: { tools: true } } } } } }))
+  const install = () => {
+    const result = command("bash", resolve(import.meta.dir, "../../../scripts/install-v2.sh"), "--opencode", binary, "--orchestrator")
+    assert.equal(result.exitCode, 0, result.stderr.toString())
+  }
+  install()
+  const installed = await readFile(path, "utf8")
+  install()
+  assert.equal(await readFile(path, "utf8"), installed)
+  assert.equal(tmux("new-session", "-d", "-s", "test", "-x", "142", "-y", "44", binary, "--standalone").exitCode, 0)
+  const screen = () => tmux("capture-pane", "-p", "-t", "test").stdout.toString()
+  await waitFor(async () => screen().includes("Orchestrator · fixture") || undefined, 25_000, "Orchestrator did not load")
+  tmux("send-keys", "-t", "test", "-l", "Investigate two synthetic lots and check both independently.")
+  await Bun.sleep(200)
+  tmux("send-keys", "-t", "test", "Enter")
+  const ticks = new Set<string>()
+  let working = false, checking = false, bottom = false
+  const final = await waitFor(async () => {
+    const frame = screen()
+    const tick = frame.split("\n")[0]?.match(/[\u2801-\u28ff]/)?.[0]
+    if (tick) ticks.add(tick)
+    working ||= frame.includes("work worker/counts-")
+    checking ||= frame.includes("check checker/counts-")
+    bottom ||= /esc interrupt.*2 subagents/.test(frame)
+    if (frame.includes("Synthetic checks complete") && !frame.includes("esc interrupt")) return frame
+  }, 35_000, "Terminal did not settle")
+  const completions = final.match(/finished · ALG team:/g)?.length ?? 0
+  assert.deepEqual({ created, workers, checkers, delivered, completions, working, checking, bottom },
+    { created: true, workers: 2, checkers: 2, delivered: true, completions: 4, working: true, checking: true, bottom: true })
+  assert.ok(ticks.size > 1 && !/ALG \d+\/\d+ done/.test(final))
+  console.log(JSON.stringify({ host: command(binary, "--version").stdout.toString().trim(), created, workers, checkers,
+    delivered, completions, working, checking, bottom, tabFrames: ticks.size, idle: true }))
+} finally {
+  tmux("kill-server")
+  provider.stop(true)
+  await rm(root, { recursive: true, force: true })
+}

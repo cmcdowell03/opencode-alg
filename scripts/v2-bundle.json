@@ -1,0 +1,10 @@
+{
+  "files": {
+    "dist/activity.ts": "2fd4a504d0876ba8c0039e7eb85c068e16cbbf7a164f46d6093e5d1941a9a899",
+    "dist/index.js": "f00743f20aad0526fa82626fcc63aab868c7e092c29dd1ead7cf85e82d30c247",
+    "dist/tui.tsx": "b15f9fd7c49222f86c4858051d7635365975af05b44dc34ee99a7ce32904f8c6",
+    "package.json": "3b20f61a16bea34eb24d2a0b0fd6e6e4f547e871c693b785cf96c93ef7403936"
+  },
+  "source_sha256": "ec8c87a87937c886ed9ffc42d80ef7fb4c64a3dbfb94d1b851e4b604ca794418",
+  "version": "0.1.0-preview.43"
+}

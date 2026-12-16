@@ -1,6 +1,6 @@
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { V2InvestigationView } from "../core/investigation.ts"
-import { HOST_VERSION, TOOL, type InvestigationHost } from "./host.ts"
+import { supportsHostVersion, TOOL, type InvestigationHost } from "./host.ts"
 
 // OpenCode 2.3.2 uses a slash-free client key and adds its own api/ namespace.
 // The native 256 KiB value ceiling is much larger than this brief needs.
@@ -158,7 +158,7 @@ export class OwnerBrief {
   private readonly projected = new WeakSet<Request["messages"][number]>()
 
   constructor(private readonly host: Host, private readonly readSnapshot: ReadSnapshot) {
-    if (host.context.app.version !== HOST_VERSION) throw new Error("BRIEF_HOST_UNSUPPORTED")
+    if (!supportsHostVersion(host.context.app.version)) throw new Error("BRIEF_HOST_UNSUPPORTED")
     const entry = host.context.session.instructions?.entry
     if (!entry?.list || !entry.put || !entry.remove) throw new Error("BRIEF_API_UNAVAILABLE")
     this.entry = entry

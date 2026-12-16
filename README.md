@@ -1,5 +1,21 @@
 # opencode-alg
 
+## OpenCode 2 on Linux
+
+From an extracted or checked-out repository, install or update ALG and
+select Orchestrator as the primary agent in one command.
+
+```bash
+bash "/path/to/opencode-alg/scripts/install-v2.sh" --orchestrator
+```
+
+The package ships with the repository. Stable OpenCode 2.x from 2.3.0,
+Bash and Python 3 are sufficient. Restart OpenCode and open a fresh
+Orchestrator session. See [offline deployment, agent instructions and live
+worker progress](packages/v2-preview/README.md#linux-install-and-update).
+
+## V1
+
 V1 implementation roadmap: [workspace readiness, durable investigations and portable deployment](docs/alg-v1-design-index.md). Linux/Bash and Windows/PowerShell acceptance run locally; no GitHub runners.
 
 New opt-in [environment-aware session memory](docs/session-memory.md) restores exact
