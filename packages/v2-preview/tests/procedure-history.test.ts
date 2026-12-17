@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
-import { HOST_VERSION, TOOL } from "../src/host.ts"
+import { TOOL } from "../src/host.ts"
 import runtime from "../src/index.ts"
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
@@ -56,7 +56,7 @@ async function fixture() {
   const hooks = new Map<string, (request: SessionContext) => Promise<void>>()
   const permission = { allowed: true }
   const dispose = await runtime.setup({
-    app: { version: HOST_VERSION },
+    app: { version: "2.3.2" },
     location: { directory, project: { id: session.projectID } },
     options: { ownerAgent: owner, approvedProcedure: approvalPath, approvedProcedureSha256: sha256(approval) },
     skill: { async list() {

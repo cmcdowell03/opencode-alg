@@ -1,0 +1,14 @@
+{
+  "name": "opencode-alg-v2-preview",
+  "version": "0.1.0-preview.44",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.tsx"
+  },
+  "engines": {
+    "opencode": ">=2.3.0 <3.0.0"
+  }
+}

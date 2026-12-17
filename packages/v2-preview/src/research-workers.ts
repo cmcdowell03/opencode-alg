@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { publishReceipt, readReceipt } from "./journal.ts"
 
 import type { Plugin } from "@opencode/plugin"
+import { activity } from "./progress.ts"
 import { z } from "zod"
 import { runContainedPath } from "../../../src/store.ts"
 import type { createV2InvestigationBridge } from "../core/investigation.ts"
@@ -314,13 +315,15 @@ export async function registerResearchWorkers(
         },
         options: { permission: RESEARCH_TOOL, codemode: false },
         async execute(raw, call) {
+          const stream = activity(call)
           try {
             if (disposed || call.signal.aborted) throw new Error("RESEARCH_OPERATION_STOPPED")
             const input = inputSchema.parse(raw)
             const owner = await host.owner(call)
             const existing = await readBatch(owner.id)
             if (existing || input.action === "status") {
-              return { content: JSON.stringify(existing ? await status(owner, existing) : { status: "not_started" }) }
+              stream.update("ALG research · check reports")
+              return { content: JSON.stringify(existing ? await status(owner, existing) : { status: "not_started" }), metadata: stream.finish() }
             }
             if (!owner.model) throw new Error("RESEARCH_OWNER_MODEL_UNAVAILABLE")
             await Promise.all(roles.map(checkAgent))
@@ -332,12 +335,14 @@ export async function registerResearchWorkers(
               assignments: roles.map(role => ({ ...role, sessionId: prefix + newId(), promptId: "msg_" + newId() })),
             })
             if (await publishReceipt(path(owner.id, "batch"), batch)) {
+              stream.update("ALG research · dispatch " + batch.assignments.length)
               await Promise.allSettled(batch.assignments.map(a => launch(owner, batch, a, call.signal)))
             }
             const reserved = await readBatch(owner.id)
             if (!reserved) throw new Error("RESEARCH_JOURNAL_INVALID")
-            return { content: JSON.stringify(await status(owner, reserved)) }
+            return { content: JSON.stringify(await status(owner, reserved)), metadata: stream.finish() }
           } catch (error) {
+            stream.finish()
             const reason = error instanceof Error && /^RESEARCH_[A-Z_]+$/.test(error.message)
               ? error.message : "RESEARCH_OPERATION_REFUSED"
             return { content: JSON.stringify({ error: reason }) }

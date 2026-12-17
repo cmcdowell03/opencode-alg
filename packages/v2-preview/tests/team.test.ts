@@ -422,6 +422,47 @@ describe("execution", () => {
     expect(port.sessions.size).toBe(1)
   })
 
+  test.each(["open", "send"] as const)("cancel during %s never resurrects a worker or launches a sibling", async point => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(() => report({ summary: "late" }))
+    const { runner, plan } = harness(port, store)
+    const state = plan(["a", "b"].map(id => ({ id, specialist: "scout", task: "x" })))
+    const open = port.open.bind(port)
+    const send = port.send.bind(port)
+    if (point === "open") port.open = async input => { await open(input); await runner.cancel(state) }
+    else port.send = async input => { await send(input); await runner.cancel(state) }
+    await run(runner, state)
+    expect(port.sessions.size).toBe(1)
+    expect(port.order.length).toBe(point === "open" ? 0 : 1)
+    expect(port.stopped).toEqual([...port.sessions.keys()])
+    const saved = store.readRun(state.runId)!
+    expect(saved.status).toBe("cancelled")
+    expect(saved.tasks.map(t => t.status)).toEqual(["skipped", "skipped"])
+    expect(saved.tasks.some(t => t.stage)).toBeFalse()
+  })
+
+  test("the absolute team limit closes pending work on resume without launching more children", async () => {
+    const store = new TeamStore(await tempDir(), "p")
+    const port = new FakePort(() => "pending")
+    const { runner, plan } = harness(port, store, { concurrency: 1 })
+    const state = await run(runner, plan(["a", "b"].map(id => ({ id, specialist: "scout", task: "x" }))), 50)
+    expect(port.order.length).toBe(1)
+    state.created = Date.now() - 4 * 3_600_000 - 1
+    await run(runner, state)
+    expect(port.stopped).toEqual([...port.sessions.keys()])
+    expect(port.order.length).toBe(1)
+    const saved = store.readRun(state.runId)!
+    expect(saved.expired).toBeTrue()
+    expect(saved.status).toBe("cancelled")
+    expect(reopen(saved)).toBe(0)
+    expect(JSON.parse(renderDigest(saved)).next).toContain("time limit")
+    const neverOpened = plan([{ id: "c", specialist: "scout", task: "x" }], undefined, "team-" + "b".repeat(16))
+    neverOpened.created = state.created
+    await run(runner, neverOpened)
+    expect(port.sessions.size).toBe(1)
+    expect(neverOpened.status).toBe("cancelled")
+  })
+
   test("cancel interrupts active workers and skips the rest", async () => {
     const store = new TeamStore(await tempDir(), "p")
     const port = new FakePort(() => "pending")

@@ -4,8 +4,14 @@ import type { Plugin } from "@opencode/plugin"
 import type { ProcedurePin } from "./procedure.ts"
 
 export const TOOL = "alg_investigation"
-export const HOST_VERSION = "2.3.2"
+export const HOST_VERSION_RANGE = ">=2.3.0 <3.0.0"
 const BINDING = "algInvestigationBinding"
+
+export function supportsHostVersion(version: unknown): version is string {
+  return typeof version === "string" &&
+    /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version) &&
+    Bun.semver.satisfies(version, HOST_VERSION_RANGE)
+}
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>

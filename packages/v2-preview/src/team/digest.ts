@@ -52,6 +52,39 @@ export function progress(run: RunState) {
   return counts
 }
 
+/** Use identifiers and stage counts only. Prompts, source names, reports and
+ * error text have no place on the terminal status line. */
+export function teamActivity(run: RunState): string {
+  const tasks = current(run)
+  const counts = progress(run)
+  const active = tasks.filter(t => t.stage && !TERMINAL.has(t.status))
+  const failed = (counts.failed ?? 0) + (counts.invalid ?? 0)
+  const parts = ["ALG " + (counts.done ?? 0) + "/" + tasks.length + " done"]
+  if (run.status === "cancelled") parts.push(run.expired ? "time limit reached" : "cancelled")
+  if (failed) parts.push(failed + " failed")
+  if (counts.blocked) parts.push(counts.blocked + " blocked")
+  if (counts.skipped) parts.push(counts.skipped + " skipped")
+  if (counts.waiting) parts.push(counts.waiting + " queued")
+  if (active.length) {
+    parts.push(active.length + " active")
+    const groups = new Map<string, string[]>()
+    for (const task of active) {
+      const kind = task.stage!.kind
+      const role = (kind === "check" || kind === "recheck" ? task.check?.specialist : undefined) ?? task.specialist
+      const label = kind === "work" && (task.attempt > 1 || task.retried) ? "retry" : kind
+      const key = label + " " + role.slice(0, 22)
+      groups.set(key, [...(groups.get(key) ?? []), task.id.slice(0, 28)])
+    }
+    for (const [key, ids] of groups) {
+      const row = key + "/" + ids.join(",")
+      const remaining = 145 - parts.join(" · ").length
+      if (remaining <= key.length + 3) break
+      parts.push(clip(row, remaining))
+    }
+  }
+  return parts.join(" · ")
+}
+
 const NOT_DONE_SHOWN = 6
 const UNEVEN_SHOWN = 12
 const reducing = (run: RunState, task: TaskState) => !!(task.fan && run.fans?.[task.fan]?.reduce)
@@ -104,6 +137,8 @@ const SUM_INSTEAD = "If you need numbers added across the slices, run the task a
   "every worker must report: the result is then one row of totals. Otherwise use action read with task_id for the slices you need."
 
 function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof fanResults>, cut = false): string {
+  if (run.expired) return "The team reached its time limit. Keep completed results and start a new run for outstanding work."
+  if (run.status === "cancelled") return "The team was cancelled. Report partial results and wait for instructions."
   if (run.status === "running") return "Work is still running. Call alg_team with action wait and this run_id."
   // Before anything else: a slice that did not fit its worker makes every figure built on it doubtful, and a retry repeats it.
   const overflowed = current(run).filter(task => task.fan && task.overflowed).length

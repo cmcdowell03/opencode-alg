@@ -649,6 +649,24 @@ test("an invalid dispatch returns its exact argument contract before any service
   await host.detach()
 })
 
+test("setup and owner briefs support a newer host and diagnostics identify the running version", async () => {
+  const f = await fixture()
+  const app = { version: "2.10.1+local" }
+  const host = await f.attach({ app })
+  expect(await host.call("diagnostics")).toMatchObject({ ok: true, enabled: true, hostVersion: app.version })
+  await host.detach()
+
+  const readOnly = await f.attach({ app, options: await screened(f) })
+  expect(await readOnly.call("diagnostics")).toMatchObject({
+    ok: true, enabled: true, investigationMode: "read-only", hostVersion: app.version,
+  })
+  await readOnly.detach()
+
+  for (const version of ["2.2.99", "2.10.1-rc.1", "3.0.0"]) {
+    await expect(f.attach({ app: { version } })).rejects.toThrow("V2_PREVIEW_HOST_VERSION_UNSUPPORTED")
+  }
+})
+
 test("pinned hook integration reattaches one worker, reprojects the decision, and fences checker certification", async () => {
   const f = await fixture()
   const host = await ready(f)

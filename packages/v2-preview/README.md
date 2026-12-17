@@ -1,9 +1,92 @@
 # OpenCode 2 investigation preview
 
-This package exercises ALG investigation recovery on **OpenCode 2.3.2**. The V1
-package at the repository root has its own entry points, SDK and host range.
-Build this preview in a checkout based on V1 candidate `6de71d3` or its
-descendants.
+Preview.44 targets **stable OpenCode 2.x from 2.3.0 onward**. The build SDK
+and historical benchmark harness stay pinned to 2.3.2. The V1 package at
+the repository root has independent entry points and requirements.
+
+## Linux install and update
+
+Unzip a trusted release, merge the complete tree into the internal Git
+repository, and pull that revision on the target machine. Keep the
+`offline/dist` files tracked when importing with a custom ignore policy.
+OpenCode, Bash and Python 3.8+ are the only target-side dependencies. The
+installer uses the local files without a registry, GitHub, Bun or npm.
+
+Give OpenCode the absolute folder path and this instruction.
+
+> Install or update ALG for Orchestrator from /srv/git/opencode-alg.
+> Follow the installation instructions in that folder's AGENTS.md.
+
+The equivalent command from any directory is
+
+```bash
+bash "/srv/git/opencode-alg/scripts/install-v2.sh" --orchestrator
+```
+
+- Add `--dry-run` to check the package and preview the config change.
+  Use `--opencode /path/to/opencode` if multiple versions are installed.
+- `--orchestrator` selects both the OpenCode default and ALG owner and adds
+  a worker and independent checker when a team is absent. Without it,
+  updates preserve an existing owner, team and default. A fresh install
+  uses Orchestrator and read-only investigation mode. Explicitly disabled
+  adapters stay disabled. Existing agent permission rules are preserved.
+- The installer copies a verified snapshot into
+  `$XDG_DATA_HOME/opencode-alg-v2-preview` (usually under `~/.local/share`).
+  It updates the user's `opencode.json` or `opencode.jsonc` in
+  `$XDG_CONFIG_HOME/opencode` (usually `~/.config/opencode`), respecting
+  `OPENCODE_CONFIG_DIR`. It keeps the previous config beside it as a
+  private `.alg-v2-backup-<hash>` file. To roll back, restore the matching
+  backup after checking for subsequent user changes, then restart.
+- Allow the installing session to finish. Restart the server and TUI,
+  select **Orchestrator** and start a **new session**. Ask explicitly for
+  ALG diagnostics and compare `runtimeSha256` with the printed server
+  digest. For a scripted run use `opencode run --agent orchestrator`.
+  In a 2.3.0 cold-start test, `--prompt` alone selected Build before the
+  configured default appeared.
+- The starter team can inspect local sources. Evidence-backed findings
+  require a qualified reader. On first registration `--evidence-tool NAME`
+  names an existing receipt-producing tool. Remote jobs and service
+  credentials are separate operator choices.
+
+### What the Orchestrator and the user see
+
+`alg_team` creates native linked child sessions. The terminal shows
+OpenCode's own busy tab and bottom subagent count. Press **Down** at the
+subagent control to inspect a child. The line above the prompt tracks
+queued work, active specialists, checks, retries and failures. The native
+transcript records individual completions. A typical live line reads
+`ALG 3/5 done · 2 active · check verifier/count-3,count-4`.
+
+The owner receives a short current-state update at its next model request
+and a bounded result when the tool returns. It can use `alg_team` actions
+`status`, `wait` and `read` for details. A tool call does not start extra
+model turns just to narrate progress. `alg_investigation` labels its own
+actions. Creating a ledger or submitting a remote job creates no child.
+Only real child sessions count toward the host's activity indicators.
+
+### Maintaining the offline package
+
+Keep the source, `offline/` and `scripts/v2-bundle.json` together. The
+receipt detects mismatches within a trusted checkout. Its trust comes
+from review of the release or internal Git revision. After changing
+runtime sources or dependency locks, use the locked build environment
+described below and run these from the repository root.
+
+```bash
+python3 scripts/verify-v2-bundle.py --rebuild
+python3 scripts/verify-v2-bundle.py
+bun packages/v2-preview/acceptance/linux-terminal.ts /absolute/path/to/opencode
+```
+
+The last command uses Linux tmux, Git and a scripted loopback provider in
+a disposable home. It checks repeat installation, owner selection, an
+investigation, two workers, two independent checks, delivery, native tab
+and bottom activity, the composer line, transcript completions and clearing
+at idle. Append a path to an older trusted offline checkout to test a real
+upgrade. The check verifies that the package location changes, agent and
+plugin options survive, and the owner receives the new runtime digest.
+
+## Earlier results
 
 For preview.42, see [live Linux results for Luna, Terra and Sol](evidence/decision-verification.md),
 [independent calculations](evidence/decision-calculation.md),

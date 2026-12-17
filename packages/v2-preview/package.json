@@ -1,15 +1,16 @@
 {
   "name": "opencode-alg-v2-preview",
-  "version": "0.1.0-preview.42",
+  "version": "0.1.0-preview.44",
   "private": true,
   "type": "module",
-  "description": "Isolated OpenCode 2.3.2 investigation preview",
+  "description": "Isolated OpenCode 2.x investigation preview",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.tsx"
   },
   "files": ["dist"],
   "engines": {
-    "opencode": "2.3.2"
+    "opencode": ">=2.3.0 <3.0.0"
   },
   "overrides": {
     "cross-spawn": "7.1.0"

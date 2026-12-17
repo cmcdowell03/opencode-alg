@@ -14,6 +14,10 @@ scripts/verify-duckdb-manifest.ts text eol=lf
 capabilities/datascience/** text eol=lf
 capabilities/connectors/** text eol=lf
 *.sh text eol=lf
+packages/v2-preview/offline/** -text
+packages/v2-preview/offline/dist/index.js -diff linguist-generated=true
+packages/v2-preview/src/tui.tsx text eol=lf
+packages/v2-preview/src/activity.ts text eol=lf
 docs/evidence/action-evidence-20261113/** -text
 docs/evidence/current-control-20261112/** -text
 docs/evidence/evidence-repair-20261112/** -text
