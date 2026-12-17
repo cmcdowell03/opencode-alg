@@ -16,11 +16,12 @@ export function activity(call: ProgressCall) {
       // One in flight and one pending snapshot, even for a wide fan-out.
       while (!closed && !call.signal.aborted && call.progress) {
         const current = metadata()!
-        await call.progress(current)
+        // A disconnected frame may have failed while a newer one arrived.
+        // Drain that update once, without retrying a failed snapshot.
+        try { await call.progress(current) } catch { /* best effort */ }
         if (latest === current.algProgress) break
       }
-    } catch { /* Observability is best effort. */ }
-    finally { publishing = false }
+    } finally { publishing = false }
   }
   return {
     update(text: string) {

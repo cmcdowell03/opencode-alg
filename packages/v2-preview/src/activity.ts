@@ -3,7 +3,6 @@ const algChildID = /^(?:ses_algv2_(?:(?:team|research)_)?|ses_algrv_[1-9][0-9]{0
 
 const maxMessages = 32
 const maxParts = 64
-const maxFamily = 512
 const maxWorkers = 16
 const maxProgress = 148
 
@@ -51,10 +50,11 @@ export function activityLine(session: ActivityData, sessionID: string): string |
 
   const family = session.family(sessionID)
   let active = 0
-  for (let i = 0; i < Math.min(family.length, maxFamily); i++) {
-    const childID = family[i]
+  // Family order is host-owned. A prefix may consist entirely of idle
+  // siblings after a long investigation. Read only cached status and ancestry.
+  for (const childID of family) {
     if (!childID || childID === sessionID || !algChildID.test(childID)) continue
-    if (session.get(childID)?.parentID !== sessionID || session.status(childID) !== "running") continue
+    if (session.status(childID) !== "running" || session.get(childID)?.parentID !== sessionID) continue
     if (++active > maxWorkers) return `ALG · ${maxWorkers}+ workers active`
   }
   if (active === 1) return "ALG · 1 worker active"

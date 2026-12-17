@@ -219,6 +219,46 @@ def is_alg(spec, config_dir, runtime):
     return False
 
 
+def check_orchestrator_roles(options, default_team):
+    """Check the identities that the migrated registration will use."""
+    def member(value, key, default=None):
+        return get(value, key, default) if isinstance(value, dict) else default
+
+    def roles(value, label):
+        if isinstance(value, list):
+            for index, node in enumerate(value):
+                yield f"{label}[{index}].agent", member(node.value, "agent")
+
+    def reject(left, right):
+        for left_role, left_agent in left:
+            for right_role, right_agent in right:
+                if (isinstance(left_agent, str) and isinstance(right_agent, str)
+                        and left_agent.casefold() == right_agent.casefold()):
+                    raise InstallError(
+                        f"Cannot select Orchestrator: {left_role} and {right_role} "
+                        f"both use agent {left_agent!r}"
+                    )
+
+    checker = [("checkerAgent", get(options, "checkerAgent", "alg-investigation-checker"))]
+    native = member(get(options, "readOnlyScreen"), "nativeChecker")
+    audits = [
+        ("childAudit.agent", member(get(options, "childAudit"), "agent")),
+        ("readOnlyScreen.nativeChecker.agent", member(native, "agent")),
+    ]
+    researchers = list(roles(get(options, "researchRoles"), "researchRoles"))
+    if "team" in options:
+        specialists = list(roles(member(get(options, "team"), "specialists"), "team.specialists"))
+    else:
+        specialists = [
+            (f"default team.specialists[{index}].agent", specialist["agent"])
+            for index, specialist in enumerate(default_team["specialists"])
+        ]
+
+    reject([("ownerAgent", OWNER)], checker + audits + researchers + specialists)
+    reject(checker, researchers)
+    reject(specialists, checker + audits)
+
+
 def merge(source, path, runtime, registration, evidence_tool, orchestrator=False):
     doc = Jsonc(source)
     root = doc.root.value
@@ -263,8 +303,7 @@ def merge(source, path, runtime, registration, evidence_tool, orchestrator=False
         if target.value != registration:
             edits.append((target.start, target.end, json_text(registration)))
         if orchestrator:
-            if get(options, "checkerAgent") == OWNER:
-                raise InstallError("The orchestrator is already the independent checker")
+            check_orchestrator_roles(options, initial["team"])
             if owner != OWNER:
                 node = options["ownerAgent"]
                 edits.append((node.start, node.end, json_text(OWNER)))

@@ -236,6 +236,7 @@ export function unitsProblem(task: TaskState, data: Report["data"]): string | un
 
 /** Re-open the tasks of a finished run that did not finish, so the same run can be continued. */
 export function reopen(run: RunState): number {
+  if (run.expired) return 0
   let reopened = 0
   for (const task of run.tasks) {
     if (!TERMINAL.has(task.status) || task.status === "done" || task.superseded) continue
@@ -263,14 +264,25 @@ export type RunnerDeps = {
   onProgress?(run: RunState): void
 }
 
+export const HARD_LIMIT_MS = 4 * 3_600_000
+const expired = (run: RunState) => Date.now() >= run.created + HARD_LIMIT_MS
+
 export class TeamRunner {
   constructor(private readonly deps: RunnerDeps) {}
 
   /** Advance the run until every task is terminal, the deadline passes or the signal aborts. */
   async execute(run: RunState, until: number, signal: AbortSignal): Promise<RunState> {
+    // A short observation window can be resumed. The run's absolute limit
+    // still applies after restart, before reading or launching any children.
+    if (expired(run)) {
+      await this.cancel(run, true)
+      return run
+    }
+    if (signal.aborted || Date.now() >= until || run.status !== "running") return run
     const inflight = new Map<string, Promise<Settled>>()
     const watch = (task: TaskState) => {
-      const stage = task.stage!
+      if (run.status !== "running" || signal.aborted || !task.stage) return
+      const stage = task.stage
       inflight.set(task.id, this.deps.port.reply({ sessionId: stage.sessionId, promptId: stage.promptId,
         since: stage.started, until, signal })
         .catch((error: unknown) => ({ state: "failed" as const, reason: message(error), tokens: noTokens() }))
@@ -280,11 +292,12 @@ export class TeamRunner {
     // A run resumed after a restart may hold a probe that finished while nothing was cutting the rest.
     for (const task of [...run.tasks]) if (task.fan && run.fans?.[task.fan]?.sizing?.pending) await this.adapt(run, task)
 
-    while (!signal.aborted && run.status === "running") {
+    while (!signal.aborted && run.status === "running" && Date.now() < until) {
       await this.launchReady(run, inflight.size, watch, signal)
-      if (!inflight.size) break
+      if (!inflight.size || signal.aborted || run.status !== "running") break
       const next = await Promise.race(inflight.values())
       inflight.delete(next.task.id)
+      if (expired(run)) break
       if (next.reply.state === "pending") {
         if (Date.now() >= until || signal.aborted) break
         watch(next.task)
@@ -293,31 +306,41 @@ export class TeamRunner {
       // A cancelled or superseded stage is ignored.
       if (next.task.stage !== next.stage || run.status !== "running") continue
       await this.settle(run, next.task, next.stage, next.reply, watch)
+      if (run.status !== "running") break
       await this.adapt(run, next.task)
       await this.scoreNotes(run, next.task)
       this.persist(run)
     }
     if (run.status === "running" && run.tasks.every(task => TERMINAL.has(task.status))) run.status = "done"
+    if (run.status === "running" && expired(run)) {
+      await this.cancel(run, true)
+      return run
+    }
     this.persist(run)
     return run
   }
 
-  async cancel(run: RunState) {
+  async cancel(run: RunState, timedOut = false) {
+    if (run.status !== "running") return
     run.status = "cancelled"
-    await Promise.allSettled(run.tasks.map(async task => {
-      if (TERMINAL.has(task.status)) return
+    if (timedOut) run.expired = true
+    const sessions: string[] = []
+    for (const task of run.tasks) {
+      if (TERMINAL.has(task.status)) continue
       const stage = task.stage
       task.stage = undefined
       task.status = "skipped"
-      task.error = "cancelled"
-      if (stage) await this.deps.port.stop?.(stage.sessionId)
-    }))
+      task.error = timedOut ? "team time limit reached" : "cancelled"
+      if (stage) sessions.push(stage.sessionId)
+    }
+    // Close the ledger and notify waiters before the first interrupt can block.
     this.persist(run)
+    await Promise.allSettled(sessions.map(async id => this.deps.port.stop?.(id)))
   }
 
   private persist(run: RunState) {
     this.deps.store.writeRun(run)
-    this.deps.onProgress?.(run)
+    try { this.deps.onProgress?.(run) } catch { /* A display problem cannot invalidate a committed transition. */ }
   }
 
   private async launchReady(run: RunState, active: number, watch: (task: TaskState) => void, signal: AbortSignal) {
@@ -326,6 +349,7 @@ export class TeamRunner {
     while (changed && !signal.aborted) {
       changed = false
       for (const task of run.tasks) {
+        if (signal.aborted || run.status !== "running" || expired(run)) return
         if (task.status !== "waiting") continue
         const deps = task.depends_on.map(id => byId.get(id)!)
         const broken = deps.find(dep => TERMINAL.has(dep.status) && dep.status !== "done")
@@ -354,11 +378,14 @@ export class TeamRunner {
   private async start(run: RunState, task: TaskState, kind: StageKind,
       repair?: { error: string; sessionId: string }): Promise<boolean> {
     const { config, store, port } = this.deps
+    const stopped = () => run.status !== "running" || expired(run)
+    if (stopped()) return false
     const specialist = this.specialistFor(task, kind)
     if (!specialist) return this.end(task, "failed", "specialist is no longer configured")
     const checking = kind === "check" || kind === "recheck"
     const fresh = kind === "work" || kind === "check"
     if (fresh && !await store.reserveDispatch(run.owner, config.maxDispatchesPerSession)) {
+      if (stopped()) return false
       return this.end(task, "skipped", "session dispatch budget of " + config.maxDispatchesPerSession + " is spent")
     }
     const model = specialistModel(config, specialist, this.deps.ownerModel)
@@ -389,11 +416,23 @@ export class TeamRunner {
       text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}), ...units,
         dependencies: task.depends_on.map(id => byId.get(id)!), ...(notes ? { playbook: notes } : {}) })
     }
+    // A child admitted between cancel() and publication of task.stage would
+    // otherwise run untracked. Only interrupt a verified or existing child.
+    if (stopped()) return false
+    let opened = !fresh
+    const interrupt = async () => {
+      if (opened) await port.stop?.(sessionId).catch(() => {})
+      return false
+    }
     try {
       if (fresh) await port.open({ sessionId, agent: specialist.agent, ...(model ? { model } : {}),
         title: "ALG team: " + specialist.id + " · " + task.id, marker, deny: specialist.deny })
+      opened = true
+      if (stopped()) return interrupt()
       await port.send({ sessionId, promptId, text, skills: specialist.skills, marker })
+      if (stopped()) return interrupt()
     } catch (error) {
+      if (stopped()) return interrupt()
       // A confirmation is optional: the worker's report stands without it.
       if (kind === "confirm") { delete task.confirming; return false }
       return this.end(task, "failed", "dispatch failed: " + message(error))
@@ -411,6 +450,7 @@ export class TeamRunner {
       if (last) last.checker = sessionId
       await store.score({ specialist: specialist.id, playbook: book.revision, model: modelKey(model) }, { dispatched: 1 })
     }
+    if (stopped()) return false
     this.persist(run)
     return true
   }
@@ -470,6 +510,7 @@ export class TeamRunner {
     }
     if (reply.state === "failed") {
       await store.score(key, { failed: 1, ...usage })
+      if (run.status !== "running") return
       if (!checking && reply.overflowed) await this.observe(run, task)
       if (checking && task.report) {
         // A broken checker session does not discredit the worker's report; record an inconclusive check.
@@ -478,7 +519,7 @@ export class TeamRunner {
         await store.score(this.workerKey(task), { check_inconclusive: 1 })
         const last = task.history.at(-1)
         if (last) { last.verdict = "inconclusive"; last.error = reply.reason }
-        task.status = "done"
+        if (run.status === "running") task.status = "done"
         return
       }
       if (await this.again(run, task, reply.reason, watch)) return
@@ -504,12 +545,13 @@ export class TeamRunner {
         const last = task.history.at(-1)
         if (last) last.invalid = true
         await store.score(key, { invalid: 1, ...usage })
-        if (await this.again(run, task, parsed.error, watch)) return
+        if (run.status !== "running" || await this.again(run, task, parsed.error, watch)) return
         this.end(task, "invalid", parsed.error)
         return
       }
       task.report = parsed.report
       await store.score(key, { reported: 1, ...usage })
+      if (run.status !== "running") return
       await this.learn(run, task, task.specialist, parsed.report)
       await this.observe(run, task)
       if (await this.askConfirm(run, task, stage.sessionId)) { watch(task); return }
@@ -529,7 +571,7 @@ export class TeamRunner {
       await store.score(this.workerKey(task), { check_inconclusive: 1 })
       const last = task.history.at(-1)
       if (last) last.verdict = "inconclusive"
-      task.status = "done"
+      if (run.status === "running") task.status = "done"
       return
     }
     task.checkerReport = parsed.report
@@ -540,6 +582,7 @@ export class TeamRunner {
     if (last) last.verdict = verdict.result
     await store.score(this.workerKey(task), verdict.result === "pass" ? { check_pass: 1 } :
       verdict.result === "fail" ? { check_fail: 1 } : { check_inconclusive: 1 })
+    if (run.status !== "running") return
     if (verdict.result === "fail" && task.attempt < task.check!.max_attempts) {
       task.attempt++
       task.feedback = verdict.failures
@@ -551,6 +594,7 @@ export class TeamRunner {
   }
 
   private async checkOrFinish(run: RunState, task: TaskState, watch: (task: TaskState) => void) {
+    if (run.status !== "running") return
     if (task.check) {
       if (await this.start(run, task, "check")) watch(task)
       return

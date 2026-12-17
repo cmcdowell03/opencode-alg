@@ -101,6 +101,7 @@ export type RunState = {
   created: number
   updated: number
   status: "running" | "done" | "cancelled"
+  expired?: true
   tasks: TaskState[]
   /** Fan-out tasks by id. With reduce, the host combines the slices' data. */
   fans?: Record<string, FanState>

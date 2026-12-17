@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
+import { TeamStore } from "../src/team/store.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
 import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerTeam, settleTranscript, notesBriefing, sizingBriefing,
   TEAM_SESSION_PREFIX, verbatimRecord } from "../src/team/register.ts"
@@ -25,6 +26,17 @@ const config: TeamConfigInput = {
 }
 
 const reportText = (summary: string, extra: object = {}) => "```json\n" + JSON.stringify({ summary, ...extra }) + "\n```"
+
+const teamResult = (digest: object, name = "alg_team") => ({
+  role: "tool", content: [{ type: "tool-result", name, result: { type: "text", value: JSON.stringify(digest) } }],
+})
+const continueMessage = { role: "user", content: [{ type: "text", text: "continue" }] }
+const ownerRequest = (messages: object[], sessionID = "owner") => ({
+  sessionID, agent: "orchestrator", model: { providerID: "openai", id: "terra" }, tools: {}, system: [], messages,
+})
+const fireHook = async (hooks: Map<string, Array<(event: any) => unknown>>, kind: string, event: object) => {
+  for (const callback of hooks.get(kind) ?? []) await callback(event)
+}
 
 async function fixture(behaviour: (session: Session, text: string) => string | "fail" = () => reportText("ok")) {
   const directory = await canonicalDirectory(await mkdtemp(join(import.meta.dir, ".team-host-")))
@@ -103,7 +115,7 @@ async function fixture(behaviour: (session: Session, text: string) => string | "
   cleanup.push(() => registration.dispose())
   const call = (input: object, agent = "orchestrator", sessionID = "owner") =>
     execute!(input, { sessionID, agent, signal: new AbortController().signal }).then(r => JSON.parse(r.content))
-  return { ctx, call, created, prompts, hooks, sessions, interrupted, execute: execute! }
+  return { ctx, call, created, prompts, hooks, sessions, interrupted, execute: execute!, store: new TeamStore(directory, projectID) }
 }
 
 test("live updates and the owner context follow an admitted task through an independent check", async () => {
@@ -133,9 +145,9 @@ test("live updates and the owner context follow an admitted task through an inde
   expect(requests[1].messages[0].content[0].text).toContain("verifier/lots")
   const run_id = JSON.parse(result.content).run_id
   const request = requests[1]
-  request.messages = [{ role: "user", content: [{ type: "text", text: JSON.stringify({ run_id, status: "running" }) }] }]
+  request.messages = [teamResult({ run_id, status: "running" }), continueMessage]
   for (const cb of hooks.get("context")!) await cb(request)
-  expect(request.messages[0].content[0].text).toContain('"status":"done"')
+  expect(request.messages.at(-2).content[0].text).toContain('"status":"done"')
 })
 
 test("a broken progress consumer does not repeat a dispatch or lose the result", async () => {
@@ -227,6 +239,131 @@ test("team sessions lose ALG tools and never wait for approval", async () => {
   for (const callback of hooks.get("context")!) await callback(request)
   expect(Object.keys(request.tools)).toEqual(["read"])
   expect(request.system).toEqual([])
+})
+
+test("a stale owner index cannot disclose another session's result after compaction", async () => {
+  const { call, hooks, store } = await fixture(() => reportText("private answer"))
+  const digest = await call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })
+  await store.registerRun("different-owner", digest.run_id)
+  const request = { sessionID: "different-owner", agent: "orchestrator", tools: {}, system: [],
+    model: { providerID: "openai", id: "terra" }, messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }] }
+  for (const cb of hooks.get("context")!) await cb(request)
+  expect(request.messages).toHaveLength(1)
+})
+
+test("overlapping runs refresh the newest genuine status for each run", async () => {
+  const { ctx, call, hooks, store } = await fixture()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const prompt = ctx.session.prompt
+  ctx.session.prompt = async input => {
+    if (input.text?.includes("hold earlier work")) {
+      entered.resolve()
+      await release.promise
+    }
+    return prompt(input)
+  }
+
+  const unrelated = await call({ action: "run", tasks: [{ id: "old", specialist: "scout", task: "unrelated work" }] })
+  const pending = call({ action: "run", tasks: [{ id: "earlier", specialist: "scout", task: "hold earlier work" }] })
+  let earlier: { run_id: string; status: string }
+  let recent: { run_id: string; status: string }
+  try {
+    await entered.promise
+    earlier = await call({ action: "status", run_id: store.runsFor("owner").at(-1) })
+    expect(earlier.status).toBe("running")
+    recent = await call({ action: "run", tasks: [{ id: "recent", specialist: "scout", task: "finish later dispatch first" }] })
+    expect(recent.status).toBe("done")
+
+    const compacted = ownerRequest([continueMessage])
+    await fireHook(hooks, "context", compacted)
+    expect(JSON.stringify(compacted.messages)).toContain("ALG team (live): " + earlier.run_id)
+    expect(JSON.stringify(compacted.messages)).not.toContain(recent.run_id)
+  } finally {
+    release.resolve()
+  }
+  const finished = await pending
+  expect(finished.status).toBe("done")
+
+  const quoted = { role: "user", content: [{ type: "text", text: JSON.stringify({ ...unrelated, status: "running" }) }] }
+  const unrelatedTool = teamResult({ ...recent, status: "running" }, "some_other_tool")
+  const messages = [teamResult(finished), teamResult(earlier), teamResult(recent), quoted, unrelatedTool, continueMessage]
+  const request = ownerRequest([...messages])
+  await fireHook(hooks, "context", request)
+  const projection = JSON.stringify(request.messages.at(-2))
+  expect(projection).toContain(earlier.run_id)
+  expect(projection).toContain("done")
+  expect(projection).not.toContain(unrelated.run_id)
+  expect(projection).not.toContain(recent.run_id)
+  await fireHook(hooks, "context", request)
+  expect(request.messages).toHaveLength(messages.length + 1)
+
+  const current = [teamResult(earlier), teamResult(recent), teamResult(finished),
+    teamResult(earlier, "some_other_tool"), quoted, continueMessage]
+  request.messages = [...current]
+  await fireHook(hooks, "context", request)
+  expect(request.messages).toEqual(current)
+})
+
+test("compaction replaces bounded recovered run pointers with current owner-only state", async () => {
+  const { call, hooks, store } = await fixture()
+  const finished = await call({ action: "run", tasks: [{ id: "seed", specialist: "scout", task: "x" }] })
+  const seed = store.readRun(finished.run_id)!
+  const recovered = Array.from({ length: 5 }, (_, i) => "team-" + String(i).padStart(16, "0"))
+  for (const runId of recovered) {
+    store.writeRun({ ...seed, runId, status: "running", tasks: [] })
+    await store.registerRun("owner", runId)
+  }
+  const foreign = "team-ffffffffffffffff"
+  store.writeRun({ ...seed, runId: foreign, owner: "other", status: "running" })
+  await store.registerRun("owner", foreign)
+
+  const request = ownerRequest([continueMessage])
+  await fireHook(hooks, "context", request)
+  const projection = JSON.stringify(request.messages[0])
+  expect(projection.match(/ALG team \(last recorded\)/g)).toHaveLength(4)
+  for (const id of recovered.slice(1)) expect(projection).toContain(id)
+  expect(projection).not.toContain(recovered[0]!)
+  expect(projection).not.toContain(foreign)
+  expect(projection).not.toContain(finished.run_id)
+
+  const settled = recovered.at(-1)!
+  store.writeRun({ ...seed, runId: settled, status: "done" })
+  await fireHook(hooks, "compaction", request)
+  expect(request.messages).toEqual([continueMessage])
+  await fireHook(hooks, "context", request)
+  expect(JSON.stringify(request.messages[0])).toContain(recovered[0]!)
+  expect(JSON.stringify(request.messages[0])).not.toContain(settled)
+  expect(request.messages).toHaveLength(2)
+})
+
+test("retry leaves a cancelled run alone while its previous executor settles", async () => {
+  const { ctx, call, store, created } = await fixture()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const prompt = ctx.session.prompt
+  ctx.session.prompt = async input => {
+    if (created.length === 1) {
+      entered.resolve()
+      await release.promise
+    }
+    return prompt(input)
+  }
+  const pending = call({ action: "run", tasks: [{ id: "a", specialist: "scout", task: "x" }] })
+  let run_id: string
+  try {
+    await entered.promise
+    run_id = store.runsFor("owner").at(-1)!
+    expect((await call({ action: "cancel", run_id })).status).toBe("cancelled")
+    expect((await call({ action: "retry", run_id })).status).toBe("cancelled")
+    expect(store.readRun(run_id)?.status).toBe("cancelled")
+    expect(created).toHaveLength(1)
+  } finally {
+    release.resolve()
+  }
+  expect((await pending).status).toBe("cancelled")
+  expect((await call({ action: "retry", run_id })).status).toBe("done")
+  expect(created).toHaveLength(2)
 })
 
 test("after compaction the owner is pointed back at its latest run", async () => {

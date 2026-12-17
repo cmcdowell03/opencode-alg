@@ -1,6 +1,6 @@
 # OpenCode 2 investigation preview
 
-Preview.43 targets **stable OpenCode 2.x from 2.3.0 onward**. The build SDK
+Preview.44 targets **stable OpenCode 2.x from 2.3.0 onward**. The build SDK
 and historical benchmark harness stay pinned to 2.3.2. The V1 package at
 the repository root has independent entry points and requirements.
 
@@ -81,7 +81,10 @@ bun packages/v2-preview/acceptance/linux-terminal.ts /absolute/path/to/opencode
 The last command uses Linux tmux, Git and a scripted loopback provider in
 a disposable home. It checks repeat installation, owner selection, an
 investigation, two workers, two independent checks, delivery, native tab
-and bottom activity, transcript completions and clearing at idle.
+and bottom activity, the composer line, transcript completions and clearing
+at idle. Append a path to an older trusted offline checkout to test a real
+upgrade. The check verifies that the package location changes, agent and
+plugin options survive, and the owner receives the new runtime digest.
 
 ## Earlier results
 

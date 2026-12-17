@@ -93,6 +93,13 @@ test("suppresses stale, missing, and unsafe metadata without displaying other fi
   expect(show()).toBe("x".repeat(148))
 })
 
+test("a long-lived session still shows its newest child after hundreds of idle siblings", () => {
+  const { parents, running, show } = host()
+  for (let i = 0; i < 550; i++) parents.set(worker(i), owner)
+  running.add(worker(549))
+  expect(show()).toBe("ALG · 1 worker active")
+})
+
 test("bounds output for wide teams", () => {
   const { parents, running, show } = host()
   for (let i = 0; i < 25; i++) {

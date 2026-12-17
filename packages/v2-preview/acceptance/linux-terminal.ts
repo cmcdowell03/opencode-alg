@@ -7,6 +7,9 @@ import { tmpdir } from "node:os"
 import { isolate, waitFor } from "./runtime.ts"
 
 const binary = await realpath(process.argv[2] ?? Bun.which("opencode") ?? "opencode")
+const repo = resolve(import.meta.dir, "../../..")
+const previous = process.argv[3] && await realpath(process.argv[3])
+const expectedHash = (await Bun.file(join(repo, "scripts/v2-bundle.json")).json()).files["dist/index.js"]
 const root = await mkdtemp(join(tmpdir(), "alg-terminal-"))
 const env: NodeJS.ProcessEnv = { ...await isolate(root), LANG: "C.UTF-8", TERM: "xterm-256color" }
 const project = join(root, "project")
@@ -14,7 +17,7 @@ const key = "alg-check-" + crypto.randomUUID()
 const command = (...cmd: string[]) => Bun.spawnSync(cmd, { env, cwd: project })
 const tmux = (...args: string[]) => command("tmux", "-L", key, "-f", "/dev/null", ...args)
 let requests = 0, ownerTurns = 0, workers = 0, checkers = 0
-let created = false, delivered = false
+let created = false, delivered = false, runtimeVerified = false
 const provider = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(request) {
@@ -31,6 +34,7 @@ const provider = Bun.serve({
       if (ownerTurns === 1 && tools.includes("alg_investigation")) delta = call("alg_investigation", { action: "create" })
       if (ownerTurns === 2) {
         created = text.includes("decision_revision")
+        runtimeVerified = text.includes(expectedHash)
         delta = call("alg_team", { action: "run", tasks: [{ id: "counts", items: ["lot-A", "lot-B"],
           specialist: "worker", task: "Inspect a synthetic lot.", check: { specialist: "checker" } }] })
       }
@@ -66,12 +70,21 @@ try {
     warming: false, providers: { "alg-ui": { package: "@opencode/ai/providers/openai-compatible", name: "Synthetic",
       settings: { baseURL: provider.url.origin + "/v1" },
       models: { fixture: { type: "chat", limit: { context: 64000, output: 2048 }, capabilities: { tools: true } } } } } }))
-  const install = () => {
-    const result = command("bash", resolve(import.meta.dir, "../../../scripts/install-v2.sh"), "--opencode", binary, "--orchestrator")
+  const install = (source = repo) => {
+    const result = command("bash", join(source, "scripts/install-v2.sh"), "--opencode", binary, "--orchestrator")
     assert.equal(result.exitCode, 0, result.stderr.toString())
   }
+  if (previous) install(previous)
+  const prior = previous && JSON.parse(await readFile(path, "utf8"))
   install()
   const installed = await readFile(path, "utf8")
+  if (prior) {
+    const updated = JSON.parse(installed)
+    assert.equal(updated.plugins.length, 1)
+    assert.notEqual(updated.plugins[0].package, prior.plugins[0].package)
+    assert.deepEqual(updated.plugins[0].options, prior.plugins[0].options)
+    assert.deepEqual(updated.agents, prior.agents)
+  }
   install()
   assert.equal(await readFile(path, "utf8"), installed)
   assert.equal(tmux("new-session", "-d", "-s", "test", "-x", "142", "-y", "44", binary, "--standalone").exitCode, 0)
@@ -82,20 +95,33 @@ try {
   tmux("send-keys", "-t", "test", "Enter")
   const ticks = new Set<string>()
   let working = false, checking = false, bottom = false
+  // A generic tool title in the transcript can match the same text. Check
+  // the status line immediately above this session's actual input box.
+  function composerLine(frame: string) {
+    const rows = frame.split("\n")
+    let index = rows.length - 1
+    while (index >= 0 && !rows[index]!.includes("┃  Orchestrator · fixture")) index--
+    while (index >= 0 && rows[index]!.trimStart().startsWith("┃")) index--
+    return index >= 0 ? rows[index]!.trimStart() : undefined
+  }
   const final = await waitFor(async () => {
     const frame = screen()
     const tick = frame.split("\n")[0]?.match(/[\u2801-\u28ff]/)?.[0]
     if (tick) ticks.add(tick)
-    working ||= frame.includes("work worker/counts-")
-    checking ||= frame.includes("check checker/counts-")
+    const line = composerLine(frame) ?? ""
+    working ||= /^ALG .*work worker\/counts-/.test(line)
+    checking ||= /^ALG .*check checker\/counts-/.test(line)
     bottom ||= /esc interrupt.*2 subagents/.test(frame)
     if (frame.includes("Synthetic checks complete") && !frame.includes("esc interrupt")) return frame
   }, 35_000, "Terminal did not settle")
   const completions = final.match(/finished · ALG team:/g)?.length ?? 0
   assert.deepEqual({ created, workers, checkers, delivered, completions, working, checking, bottom },
     { created: true, workers: 2, checkers: 2, delivered: true, completions: 4, working: true, checking: true, bottom: true })
-  assert.ok(ticks.size > 1 && !/ALG \d+\/\d+ done/.test(final))
-  console.log(JSON.stringify({ host: command(binary, "--version").stdout.toString().trim(), created, workers, checkers,
+  assert.ok(runtimeVerified, "Owner did not receive the installed runtime digest")
+  const idle = composerLine(final)
+  assert.ok(ticks.size > 1 && idle !== undefined && !idle.startsWith("ALG "))
+  console.log(JSON.stringify({ host: command(binary, "--version").stdout.toString().trim(), upgraded: !!previous,
+    runtimeVerified, created, workers, checkers,
     delivered, completions, working, checking, bottom, tabFrames: ticks.size, idle: true }))
 } finally {
   tmux("kill-server")

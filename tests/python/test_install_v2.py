@@ -229,6 +229,57 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(b"disabled deliberately", path.read_bytes())
         self.assertIn("is current", self.install())
 
+    def test_orchestrator_migration_rejects_role_conflicts_before_writing(self):
+        cases = [
+            ({"checkerAgent": "ORCHESTRATOR"}, r"ownerAgent and checkerAgent"),
+            ({"childAudit": {"agent": "Orchestrator"}}, r"ownerAgent and childAudit\.agent"),
+            ({"readOnlyScreen": {"nativeChecker": {"agent": "Orchestrator"}}},
+             r"ownerAgent and readOnlyScreen\.nativeChecker\.agent"),
+            ({"researchRoles": [{"agent": "Orchestrator"}]}, r"ownerAgent and researchRoles"),
+            ({"team": {"specialists": [{"agent": "Orchestrator"}]}}, r"ownerAgent and team\.specialists"),
+            ({"checkerAgent": "ALG-V2-WORKER"}, r"default team.* and checkerAgent"),
+            ({"childAudit": {"agent": "ALG-V2-CHECKER"}}, r"default team.* and childAudit\.agent"),
+            ({"readOnlyScreen": {"nativeChecker": {"agent": "Alg-V2-Worker"}}},
+             r"default team.* and readOnlyScreen\.nativeChecker\.agent"),
+            ({"team": {"specialists": [{"agent": "ALG-INVESTIGATION-CHECKER"}]}},
+             r"team\.specialists.* and checkerAgent"),
+            ({"checkerAgent": "reviewer", "researchRoles": [{"agent": "Reviewer"}]},
+             r"checkerAgent and researchRoles"),
+        ]
+        self.args.orchestrator = True
+        for options, message in cases:
+            raw = json.dumps({
+                "plugins": [{"package": installer.PACKAGE, "options": {"ownerAgent": "build", **options}}],
+                "default_agent": "build",
+            }).encode()
+            path = self.config(raw)
+            for dry_run in (True, False):
+                with self.subTest(options=options, dry_run=dry_run):
+                    self.args.dry_run = dry_run
+                    with self.assertRaisesRegex(installer.InstallError, message):
+                        self.install()
+                    self.assertEqual(path.read_bytes(), raw)
+                    self.assertFalse(self.data.exists())
+                    self.assertEqual(list(self.config_dir.glob("*.alg-v2-backup-*")), [])
+
+    def test_package_only_update_preserves_roles_reserved_for_orchestrator_migration(self):
+        raw = (
+            b'{"default_agent":"build","agents":{"build":{"permissions":[]}},'
+            b'"plugins":[{"package":"opencode-alg-v2-preview@previous","options":'
+            b'{"ownerAgent":"build","checkerAgent":"Orchestrator",'
+            b'"childAudit":{"agent":"ALG-V2-WORKER"} /* keep custom roles */}}]}'
+        )
+        path = self.config(raw)
+        self.args.dry_run = True
+        self.assertIn("ALG owner: build", self.install())
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertFalse(self.data.exists())
+        self.args.dry_run = False
+        self.install()
+        self.assertEqual(path.read_bytes(), raw.replace(
+            b'"opencode-alg-v2-preview@previous"', json.dumps(self.destination().as_uri()).encode()
+        ))
+
     def test_unconfigured_registration_gets_one_usable_team(self):
         for entry in (installer.PACKAGE, {"package": installer.PACKAGE},
                       {"package": installer.PACKAGE, "options": {}}):
