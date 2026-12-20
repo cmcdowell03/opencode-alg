@@ -1,8 +1,9 @@
-# OpenCode 2 investigation preview
+# ALG for OpenCode 2
 
-Preview.44 targets **stable OpenCode 2.x from 2.3.0 onward**. The build SDK
-and historical benchmark harness stay pinned to 2.3.2. The V1 package at
-the repository root has independent entry points and requirements.
+This is the main ALG plugin. Preview.45 targets **stable OpenCode 2.x from
+2.3.0 onward**. The build SDK and historical benchmark harness stay pinned to
+2.3.2. The legacy V1 package at the repository root has independent entry
+points and requirements.
 
 ## Linux install and update
 
@@ -70,6 +71,10 @@ restore the backup after checking for later changes, then restart.
 | `--package-only` | replace the plugin and add no missing settings |
 | `--evidence-tool NAME` | name the site's [reader whose results carry receipts](#investigate-existing-records). Graph memory and evidence-backed findings need one |
 | `--graph-recovery` | also [restore evidence after compaction](#recover-a-current-decision-after-compaction). It stores the text that the reader returns under `.opencode/runs/` in the project |
+| `--development` | also [build software](#build-software-over-many-sessions). It adds `alg-v2-implementer`, a worker that edits files and runs commands within your own permission rules |
+
+The worker and checker it creates are read-only. Orchestrator is not: like
+OpenCode's Build agent, it can do what your own permission rules allow.
 
 ### What the Orchestrator and the user see
 
@@ -1192,6 +1197,55 @@ its uncached input but 0.79 to 0.82 times its prompt tokens counting cache
 reads, in 55% to 71% of the time. See "Learning across runs" in
 [benchmark/scale-curve.md](benchmark/scale-curve.md) and
 [evidence/scale-learning-live.csv](evidence/scale-learning-live.csv).
+
+### Build software over many sessions
+
+`team.development` lets the team change files and carry a project from a plan
+to tested milestones. It is off unless set. `install-v2.sh --development` adds
+it, or add it to the team options by hand:
+
+```json
+{
+  "specialists": [
+    { "id": "implementer", "agent": "alg-v2-implementer", "writes": true,
+      "when": "Any change to files", "instructions": "Make the change with tests that prove it." },
+    { "id": "checker", "agent": "alg-v2-checker", "kind": "checker",
+      "when": "Independent checks", "instructions": "Check the result against the files." }
+  ],
+  "development": { "verifyAttempts": 3, "verifyTimeoutMs": 600000 }
+}
+```
+
+- **Workers that change files.** A specialist with `"writes": true` may edit.
+  One of them works at a time in a project; readers run beside it. Every other
+  specialist is denied the edit tools.
+- **Commands decide.** Each of their tasks needs `verify`: up to five commands
+  that the plugin runs itself after the worker's report. A failure goes back to
+  the same worker with the output. The task is done only when all of them exit
+  0, whatever the report says, and only then does a checker read the code.
+- **A plan that outlives the session.** `action: "plan"` records a goal, its
+  milestones (each with criteria and commands) and decisions, in
+  `.opencode/runs/`. The owner is shown the current milestone on every request,
+  so a compaction, a restart or a new session continues from it. Changing the
+  terms of a finished milestone reopens it and is logged.
+- **Accepting a milestone.** `action: "complete"` runs its commands and those of
+  every milestone already done, then has an independent checker judge the
+  criteria. Breaking an earlier milestone reopens it. An unclear verdict is not
+  an acceptance. After three rejections the owner is told to ask you.
+
+Commands run as the OpenCode user in the project folder, and only after
+OpenCode's own rules for the `shell` tool allow them for the owner: a denied
+command starts nothing, and one that your rules ask about prompts you. They
+must be plain commands without pipes or `&&`, so that what you approve is
+what runs; put anything longer in a script. A worker runs unattended, so it is
+refused whatever your rules would ask about. The plugin never commits or
+pushes.
+
+Limits: one run lasts at most four hours, and a plan holds 40 milestones. The
+one-writer rule holds within one OpenCode server. The owner itself can still
+edit files and is only told not to while a worker writes. This has been tested
+on OpenCode 2.3.2 with a scripted model. **It has not been compared with Build
+on real models**, so there is no evidence yet that it builds software better.
 
 ## Paired Build and ALG benchmark
 

@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { canonicalDirectory, InvestigationHost } from "../src/host.ts"
 import { TeamStore } from "../src/team/store.ts"
 import type { TeamConfigInput } from "../src/team/config.ts"
-import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerTeam, settleTranscript, notesBriefing, sizingBriefing,
+import { dropWorkerEchoes, ownerBriefing, PRESSURE_SHARE, pressureNotice, promptSizes, registerEchoFilter, registerTeam, settleTranscript, notesBriefing, sizingBriefing,
   TEAM_SESSION_PREFIX, verbatimRecord } from "../src/team/register.ts"
 
 type Context = Plugin.Context
@@ -111,6 +111,7 @@ async function fixture(behaviour: (session: Session, text: string) => string | "
     },
   } as unknown as Context
   const host = new InvestigationHost(ctx, directory, "orchestrator", "alg-investigation-checker")
+  await registerEchoFilter(ctx, host)
   const registration = await registerTeam(ctx, host, config, ["orchestrator", "alg-investigation-checker"])
   cleanup.push(() => registration.dispose())
   const call = (input: object, agent = "orchestrator", sessionID = "owner") =>

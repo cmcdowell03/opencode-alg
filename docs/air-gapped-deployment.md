@@ -1,5 +1,8 @@
 # Air-gapped deployment and configuration
 
+**For the legacy V1 plugin on OpenCode 1.x.** For OpenCode 2, this repository
+carries a verified offline package: follow [AGENTS.md](../AGENTS.md) instead.
+
 This guide covers deployment from an already available source ZIP or package
 archive. ALG does not need Git metadata at runtime. A source ZIP is not a
 self-contained distribution: it needs compatible dependencies provisioned in

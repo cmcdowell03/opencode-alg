@@ -1,9 +1,9 @@
 {
   "files": {
     "dist/activity.ts": "90bc3506b6c144572be436edf1a54d57f9f3e5667b5f5c699af12d104fa3a3e2",
-    "dist/index.js": "21a2b1c9c31d2bd001a72bd5bfcf11f390b972fee78f2610914771ced38d7f0c",
+    "dist/index.js": "59a5e996e921570afc548fb138500d451bd378b28def9e33b7881fcabd50658a",
     "dist/tui.tsx": "b15f9fd7c49222f86c4858051d7635365975af05b44dc34ee99a7ce32904f8c6",
-    "package.json": "519cafa5fb4b124f411087211990a2fb483ae1bd2e690e4a5624b284d6281ef2"
+    "package.json": "0a045fcc6b3c3e494378ed273f22da7c871ed9a7142fb7cc7810a2cb60084e13"
   },
   "sources": {
     "bun.lock": "94b54c4737decaa3f0a3ea5be9abad5f4a7bf126b1cc055a40732fc38334752a",
@@ -14,8 +14,8 @@
     "packages/v2-preview/core/numeric-claim.ts": "09ee61a9e1ab2d67577f1c69d6ed52d20a6342d445452cecbbf339d399200acc",
     "packages/v2-preview/core/pre-query.ts": "b746b72fbb31f6d02dde31893dc1f615e33e9a374a0a0222674a02979f2d142e",
     "packages/v2-preview/core/procedure-pin.ts": "07f674d816f67df087a4d785dbee7430540b044008f21e5bff44e41fba441333",
-    "packages/v2-preview/package-lock.json": "fa015d16c152a1131b0d5d7162daedc0fff8fa1111d4a71d6fcc73e3e4128dd6",
-    "packages/v2-preview/package.json": "8f6422ca65d7a6aebff19041c96f8eeea86d373c76d7f1c912a04f556904450c",
+    "packages/v2-preview/package-lock.json": "6733389f5f2b98567a60e16ca6a9344f5d8d241e0cdc042b31307eb24ee97697",
+    "packages/v2-preview/package.json": "d74cddba0e9a6de4283f83d7c77c1ca4931c351af16db79e6b324efe3b97449e",
     "packages/v2-preview/src/active-question.ts": "0590831c7895f19d3be07e2efd07ebedde6a6b32b779ec066d3a614d0b367b19",
     "packages/v2-preview/src/activity.ts": "90bc3506b6c144572be436edf1a54d57f9f3e5667b5f5c699af12d104fa3a3e2",
     "packages/v2-preview/src/brief.ts": "8a7fbafc2f8e9e3a63f3d106482ba67a4fc3d6e39ae2d09075925313b4a0b5b9",
@@ -36,7 +36,7 @@
     "packages/v2-preview/src/evidence-reads.ts": "96f1b1091e2ab7f71655bfd14050baf708c578d660347d898ced70f2d13433d7",
     "packages/v2-preview/src/evidence-screen.ts": "406285c52f0e3ba6222b7de71aa6a6c975f5c2ad1102d06736d775ebefb82401",
     "packages/v2-preview/src/host.ts": "fe1951743d15c3f57731db62d25a0751b8e111bdbfac7ba992c73ba4f4458138",
-    "packages/v2-preview/src/index.ts": "220181cf913aeea3a7140fa1ab88208610848b241299dc7f34b6f1f0637e9d89",
+    "packages/v2-preview/src/index.ts": "67a89d0633e3e5429766ef1826dd21c2b4d4f336c76842d8440f92f225ea62f0",
     "packages/v2-preview/src/investigation-graph.ts": "4b9b3a2b5f0b22b85e8a27337351816b2f816e2eb505feb2ce0f0c91f670e550",
     "packages/v2-preview/src/journal.ts": "d8f8991aa84f71a8106d920037e22df59682012593a808f0c210aeb490b93330",
     "packages/v2-preview/src/learning-diagnostic.ts": "3cead90205d4020d7caa7000dd5320714c94961c603b9cb91c6452c60bf3b42d",
@@ -58,13 +58,15 @@
     "packages/v2-preview/src/structured-report.ts": "4e51237da5593e814e3f89a33569f1edf08b3d8a26ab6e486b78fb9432bf3132",
     "packages/v2-preview/src/synthesis.ts": "584e6999c86729d38d9ddd20c27fe3d560edb11ef505da81a713903199eea623",
     "packages/v2-preview/src/team-source.ts": "013767f9f8ada6a5372abc7424ef251329458dafdedb3f57ee4e535a28f8666a",
-    "packages/v2-preview/src/team/config.ts": "98de355dd0b672b7bb547e1c41efbe3c8e2faaf74c3b091ddeb139cf72c2219d",
-    "packages/v2-preview/src/team/digest.ts": "f6f86039a16420feeee99127904000d60876e3259808b0d5d8c2ca5ae5034c67",
-    "packages/v2-preview/src/team/prompt.ts": "6e9830131c46848a9cac265737742d7b627159172949c59d24b4964b14727e06",
-    "packages/v2-preview/src/team/register.ts": "7bb13c9a9cab55f8c8129324208f0e120eb9e67f343c51401272af2044db46b4",
+    "packages/v2-preview/src/team/config.ts": "b7fc89dc034c5543e0bdc48a898a72295c4d5fdd00627461cda44e5b7bd93af8",
+    "packages/v2-preview/src/team/digest.ts": "cbf0ec8f5f17c75b4e1a7755bad9bcd07b4e9ea689ca77c62d4752eabc5fcf1d",
+    "packages/v2-preview/src/team/project.ts": "3e34ed4b0367d5a0db76f65bfa4cbc9d93c9588d932d72dd63a33f0590828703",
+    "packages/v2-preview/src/team/prompt.ts": "4f7e53f583a7f6aa6317b52bf571f77e984f1cae716ac94078423589070429da",
+    "packages/v2-preview/src/team/register.ts": "8d51389ba1d0c897b8ef15c3a827ce5e5dabaf9d500bb2840943aeb8fbfe7209",
     "packages/v2-preview/src/team/report.ts": "4ae1ff235c85f7fdb70c422e6017dbe6777679984167b141995fcde44aae3950",
-    "packages/v2-preview/src/team/runner.ts": "4ccbefe66911faace714eaac46ff0737cfdab36e95a2381ea978c7f01c3ae556",
-    "packages/v2-preview/src/team/store.ts": "824a0b98cb15df9de1ef29b3662fd555cdc981bfba51c4e9cab01f05270a1e2a",
+    "packages/v2-preview/src/team/runner.ts": "1d2cf845fa919738def11ab4f09623babbd367f4ae51eb9b8666e4480fcaf03e",
+    "packages/v2-preview/src/team/store.ts": "fa12fac66b5a3e2d9e43584dd8186e28438d17548ebc551c8b6f30def70d6296",
+    "packages/v2-preview/src/team/verify.ts": "1c0c79e7d502c60bb68e966f50bb930447f67e778382650b65a0564970169de2",
     "packages/v2-preview/src/tui.tsx": "b15f9fd7c49222f86c4858051d7635365975af05b44dc34ee99a7ce32904f8c6",
     "packages/v2-preview/src/turn-participation.ts": "28912ddbed1d16fe99035aefcfd801c5af7fe2baa7893ddf13e13dec235339dd",
     "packages/v2-preview/src/turn-tool.ts": "2c97c93cd362e72b5fd1388ae0f958d7b6e51f70522a527da1191489e1334148",
@@ -168,5 +170,5 @@
     "src/workspace/index.ts": "4b18c3dd3be1ad0ea8c25b1ee80febce51dbd0492a139b6f416a7457db3cc0cc",
     "src/workspace/schema.ts": "d4e893b7cc057dc0d24156a9074096cc4c553888dc584e9980da33a3a8faed85"
   },
-  "version": "0.1.0-preview.44"
+  "version": "0.1.0-preview.45"
 }

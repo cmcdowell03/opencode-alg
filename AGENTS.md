@@ -17,7 +17,8 @@ backup beside it, and is safe to run again.
 
 - **Add no options.** Those in `--help` are for things the user asks for in
   words, such as making Orchestrator the default agent of an installation
-  that uses another one (`--orchestrator`).
+  that uses another one (`--orchestrator`), or having ALG build software
+  (`--development`, which adds a worker that edits files and runs commands).
 - **Use the folder as it is.** Pull or change it only if the user asks.
 - **When it succeeds,** tell the user the version line, the owner, what was
   `added`, the backup, the server SHA-256, each feature that is `off`,
@@ -32,8 +33,8 @@ backup beside it, and is safe to run again.
   downloads, the other installers in this repository, or edits to the
   bundle, credentials or permissions.
 
-OpenCode 1.x uses the separate V1 plugin at the repository root. The command
-says so and stops. Then follow the
+OpenCode 1.x can run only the legacy V1 plugin at the repository root. The
+command says so and stops. Then follow the
 [V1 runbook](docs/agent-install-upgrade-runbook.md).
 
 After the restart, the user can ask the owner for ALG diagnostics. Call
@@ -41,3 +42,9 @@ After the restart, the user can ask the owner for ALG diagnostics. Call
 `runtimeSha256` with the server SHA-256 that the command printed. Installing
 needs no data queries or paid test runs. Details are in the
 [Linux guide](packages/v2-preview/README.md#linux-install-and-update).
+
+# Working on this repository
+
+The V2 plugin in `packages/v2-preview` is the main product. Put new features
+there. The V1 plugin at the repository root, for OpenCode 1.x, is legacy: fix
+what breaks in it, but add nothing unless the user asks for V1 by name.

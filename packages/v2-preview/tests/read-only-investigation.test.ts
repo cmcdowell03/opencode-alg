@@ -8,6 +8,7 @@ import { createV2InvestigationBridge } from "../core/investigation.ts"
 import type { DeliveryHistory } from "../src/delivery.ts"
 import { TOOL } from "../src/host.ts"
 import runtime from "../src/index.ts"
+import { TEAM_SESSION_PREFIX } from "../src/team/register.ts"
 
 const sessionID = "ses_owner"
 const agent = "build"
@@ -75,6 +76,7 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
     permission: { hook, async assert({ action, resources }: { action: string; resources: string[] }) {
       if (!allowed || (!allowedNativeUse && action === "tool.use" && resources.includes(TOOL)) || (action === sourceTool && !allowSourceRead)) throw new Error("PERMISSION_DENIED")
     } },
+    model: { list: async () => ({ data: [] }) },
     tool: { hook, transform },
   } as unknown as Plugin.Context)
   return {
@@ -87,9 +89,9 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
       return JSON.parse((await execute!({ action, ...fields },
         { sessionID: caller, agent, signal: new AbortController().signal })).content)
     },
-    async request(kind = "context", extra: unknown[] = []) {
-      const messages = [...extra, { role: "user", content: [{ type: "text", text: "Continue." }] }] as SessionContext["messages"]
-      const request = { sessionID, agent, messages,
+    async request(kind = "context", extra: unknown[] = [], after: unknown[] = [], text = "Continue.") {
+      const messages = [...extra, { role: "user", content: [{ type: "text", text }] }, ...after] as SessionContext["messages"]
+      const request = { sessionID, agent, messages, model: { providerID: "test", id: "test" },
         system: [] as { type: "text"; text: string }[], tools: { [TOOL]: { description: "", input } } }
       for (const callback of hooks.get(kind) ?? []) await callback(request)
       return request
@@ -170,6 +172,47 @@ test("a fresh user turn stays independent of a durable investigation and can dis
     const recall = await host.call("status", { finding_id: status.finding_index[0].id })
     expect(recall.evidence.findings[0]).toMatchObject({ interpretation: "Certified scale is 12.",
       support: [{ reference: "calibrations.json#c7" }] })
+  } finally {
+    await host.detach()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("a team that builds software is not asked to open an investigation, and sees the question once it has one", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-graph-building-"))
+  const team = (development?: object) => ({ specialists: [
+    { id: "checker", agent: "alg-checker", kind: "checker", instructions: "Check.", when: "Checks" }], ...(development ? { development } : {}) })
+  const plain = await fixture(directory, { graphLoop: true, team: team() })
+  const building = await fixture(directory, { graphLoop: true, team: team({}) })
+  try {
+    expect(graphFrame(await plain.request())).toMatchObject({ reason: "initialize" })
+    expect(graphFrame(await building.request())).toBeUndefined()
+    await building.call("create")
+    expect(graphFrame(await building.request())).toBeDefined()
+  } finally {
+    await plain.detach()
+    await building.detach()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("after a team run the question stays before the user's request, which is still read as the request", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-graph-team-"))
+  const host = await fixture(directory, { graphLoop: true, team: { specialists: [{ id: "worker", agent: "alg-worker", instructions: "Read.", when: "Reading" }] } })
+  // OpenCode adds the second message itself when a worker session ends.
+  const run = [
+    { role: "assistant", content: [{ type: "tool-call", name: "alg_team", id: "run-1", input: { action: "run" } }] },
+    { role: "tool", content: [{ type: "tool-result", name: "alg_team", id: "run-1", result: { type: "text", value: "{}" } }] },
+    { role: "user", content: [{ type: "text", text: "<subagent sessionID=\"" + TEAM_SESSION_PREFIX + "0".repeat(32) + "\" state=\"completed\">\nreport\n</subagent>" }] },
+  ]
+  try {
+    const request = await host.request("context", [], run, "Show the ALG diagnostics.")
+    const text = request.messages.map(message => message.content.flatMap(part => part.type === "text" ? [part.text] : []).join(""))
+    expect(request.messages.map(message => message.role)).toEqual(["user", "user", "assistant", "tool"])
+    expect(text[0]).toStartWith("ALG active question ")
+    expect(text[1]).toBe("Show the ALG diagnostics.")
+    expect(request.tools[TOOL]!.input!.properties.action.enum).toContain("diagnostics")
+    expect((await host.request("context", [], run)).tools[TOOL]!.input!.properties.action.enum).not.toContain("diagnostics")
   } finally {
     await host.detach()
     await rm(directory, { recursive: true, force: true })

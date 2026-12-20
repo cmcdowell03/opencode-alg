@@ -74,7 +74,7 @@ class InstallerTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.args = SimpleNamespace(opencode="test-opencode", dry_run=False, evidence_tool=None, orchestrator=False,
-                                    package_only=False, graph_recovery=False)
+                                    package_only=False, graph_recovery=False, development=False)
         environment = {key: value for key, value in os.environ.items()
                        if key not in {"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"}}
         environment.update(XDG_CONFIG_HOME=str(self.config_dir.parent), XDG_DATA_HOME=str(self.data))
@@ -486,6 +486,54 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("'checker' uses the agent 'alg-v2-checker', which OpenCode does not define", output)
         self.host.side_effect = host({"alg_team"}, {"build"})
         self.assertIn("OpenCode has no agent named 'orchestrator'", self.install())
+
+    def test_development_is_an_explicit_choice(self):
+        self.assertIn("off: application development", self.install())
+        path = self.config_dir / "opencode.json"
+        plain = load(path)
+        self.assertNotIn("alg-v2-implementer", plain["agents"])
+        self.assertNotIn("development", plain["plugins"][0]["options"]["team"])
+
+        self.args.development = True
+        output = self.install()
+        self.assertIn("on: application development", output)
+        self.assertIn("added     team member implementer, team.development, agent alg-v2-implementer", output)
+        config = load(path)
+        team = config["plugins"][0]["options"]["team"]
+        self.assertEqual([row["id"] for row in team["specialists"]], ["worker", "checker", "implementer"])
+        self.assertEqual([row["id"] for row in team["specialists"] if row.get("writes")], ["implementer"])
+        # Nothing in the profile widens what the user's own rules allow.
+        self.assertEqual({rule["effect"] for rule in config["agents"]["alg-v2-implementer"]["permissions"]}, {"deny"})
+        for name, agent in plain["agents"].items():
+            self.assertEqual(config["agents"][name], agent)
+        self.assertIn("is current", self.install())
+        self.args.development = False
+        self.assertIn("is current", self.install())
+
+    def test_development_keeps_a_team_the_user_made(self):
+        self.args.development = True
+        team = {"specialists": [{"id": "dev", "agent": "my-dev", "writes": True, "instructions": "i", "when": "w"},
+                                {"id": "checker", "agent": "alg-v2-checker", "kind": "checker", "instructions": "i", "when": "w"}],
+                "development": {"verifyAttempts": 5}}
+
+        def configured():
+            raw = json.dumps({"agents": {"my-dev": {"mode": "subagent"}}, "plugins": [
+                {"package": "opencode-alg-v2-preview@0.1.0", "options": {"team": team}}]})
+            return self.config(raw.encode())
+
+        path = configured()
+        self.install()
+        kept = load(path)["plugins"][0]["options"]["team"]
+        self.assertEqual((kept["specialists"], kept["development"]), (team["specialists"], team["development"]))
+        self.assertNotIn("alg-v2-implementer", load(path)["agents"])
+        for change, message in ((lambda: team["specialists"][0].update(id="implementer", writes=False), "name 'implementer' is taken"),
+                                (lambda: team.update(specialists=team["specialists"][:1]) or team["specialists"][0].update(writes=True), "needs a checker")):
+            change()
+            path = configured()
+            before = path.read_bytes()
+            with self.assertRaisesRegex(installer.InstallError, message):
+                self.install()
+            self.assertEqual(path.read_bytes(), before)
 
     def test_graph_recovery_is_an_explicit_choice(self):
         self.args.graph_recovery = True

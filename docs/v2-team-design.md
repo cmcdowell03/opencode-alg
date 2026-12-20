@@ -394,6 +394,54 @@ line each, so it can also judge whether evidence fits its own context. The
 result's fan-out row says how the range was cut. Facts never enter a
 worker's prompt, and nothing here writes a skill.
 
+### 9. Building software (opt-in)
+
+`team.development` turns the team from one that reads into one that can carry a
+project. Three things were missing for that, and each is decided by the plugin
+and not by a model's account of itself.
+
+| Missing | Now | Where |
+| --- | --- | --- |
+| A worker that changes files | `writes` on a specialist, one at a time per project | `runner.ts`, `WriterTurn` |
+| Proof that a change works | `verify` commands the plugin runs; stages `verify` and `fix` | `verify.ts`, `runner.ts` |
+| Memory of the project | a plan with milestones in `project.json`, per project | `project.ts` |
+
+**Order within a task:** work, then commands, then (if it failed) a fix in the
+same session and the commands again, then the checker. Commands come first
+because they cost no tokens and a checker has nothing to say about code that
+does not run. Failed commands and checker rejections have separate attempts.
+The turn to write is held until the checker is done, so it reads the files that
+were tested. A worker whose session breaks is replaced by one that is told what
+failed and that files may already be changed.
+
+**One writer, not worktrees.** Parallel writers would need a merge step, and a
+merge that passes each side's tests can still break both. Readers still run in
+parallel. Worktrees can come later if measurements show that writing is the
+bottleneck.
+
+**Permissions.** The plugin asks OpenCode's `permission.assert` for the `shell`
+action with the owner's session, once per command, before a run is journaled and
+again before a journaled run continues in a new process. OpenCode splits a
+chained command and checks each part; the plugin does not parse shell, so it
+refuses chained commands instead. A user's rejection is passed on to OpenCode,
+which ends the turn.
+
+**Milestones.** Accepting one is a run with a single task that does no work: it
+runs the commands and dispatches the checker. The result is applied to the plan
+by run id, so a crash between the two writes is repaired by the next `status`,
+and applying it twice changes nothing. If the plan's terms changed while the
+check ran, the result does not count. An accepted milestone renews the session's
+dispatch budget: the budget exists to stop a session that gets nowhere.
+
+**What the owner sees.** A fixed briefing, and a bounded summary of the plan in
+the system prompt while it is open. It changes when a milestone, a decision or
+the terms change, not with every run, so the cached prefix survives. The
+investigation question stays out of the context until the session opens an
+investigation; before that it would ask a builder to investigate.
+
+**Not here:** starting turns without the user, commits, parallel writers and a
+lock across OpenCode servers.
+
 ## Out of scope here
 
 - Writing native skill files from lessons (user approval remains the gate).
