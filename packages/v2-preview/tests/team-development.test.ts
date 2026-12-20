@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -9,6 +9,9 @@ import { acceptanceCommands, applyAcceptance, projectBriefing, renderProject, re
 import { registerTeam } from "../src/team/register.ts"
 import { TeamStore, type RunState } from "../src/team/store.ts"
 import { commandDirectory, commandProblem, runCommand } from "../src/team/verify.ts"
+
+// These tests start real processes, which takes Windows about a second each.
+setDefaultTimeout(30_000)
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
