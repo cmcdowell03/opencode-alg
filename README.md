@@ -1,10 +1,18 @@
 # opencode-alg
 
-## OpenCode 2 on Linux
+ALG gives an OpenCode 2 agent a team. The owner, Orchestrator, splits work
+into tasks and hands them to specialist sub-agents, each in its own session.
+An independent checker verifies their results. The owner reads a short digest
+instead of every worker's transcript, so its own context lasts longer.
 
-One command installs ALG or updates an existing installation from this
-folder. Agents follow [AGENTS.md](AGENTS.md), so "look at the repo and update
-the plugin" is enough of an instruction.
+ALG runs on stable OpenCode 2.x from 2.3.0. The V1 plugin for OpenCode 1.x is
+[legacy](#v1-for-opencode-1x-legacy).
+
+## Install or update
+
+On Linux, one command installs ALG or updates an existing installation from
+this folder. Agents follow [AGENTS.md](AGENTS.md), so "look at the repo and
+update the plugin" is enough of an instruction.
 
 ```bash
 bash "/path/to/opencode-alg/scripts/install-v2.sh"
@@ -16,7 +24,45 @@ checks the result with OpenCode before writing and prints what is on, off
 or blocked. Then restart OpenCode and start a new session. See [offline
 deployment and live worker progress](packages/v2-preview/README.md#linux-install-and-update).
 
-## V1
+The plugin also runs on Windows, but the command does not yet. There, register
+the verified package in `packages/v2-preview/offline` by hand, as described
+under [Build a portable plugin](packages/v2-preview/README.md#build-a-portable-plugin).
+
+## What it does
+
+- **Team** (`alg_team`): up to 16 tasks a run, with dependencies, fan-out over
+  items or record ranges cut to a size measured in earlier runs, totals added
+  by the plugin, independent checks that send failed work back, retries, and
+  resumption after a restart. Progress shows in OpenCode's own sub-agent view.
+  See the [team design](docs/v2-team-design.md).
+- **Learning:** specialists propose field notes for later runs. By default
+  the owner decides which to adopt; stricter settings adopt a note only when
+  independent work corroborates it or checked trials show it helps.
+- **Investigations** (`alg_investigation`): a read-only ledger of sources and
+  findings that the owner recovers after compaction. See [investigating
+  existing records](packages/v2-preview/README.md#investigate-existing-records).
+- **Building software** (opt-in, new): workers that edit files, test commands
+  that ALG runs itself to decide whether work passed, and a project plan of
+  milestones that outlives the session. See [build software over many
+  sessions](packages/v2-preview/README.md#build-software-over-many-sessions).
+  It has not yet been compared with Build on real models.
+
+**Measured against Build:** on a counting task of 240 to 1,440 records, the
+team kept its largest request at 9% to 11% of the context window with Terra
+and Sol, and all six answers were exact. Build was exact in two of those six
+cells. In the smallest Sol cell, where Build was still exact, the team took
+1.8 times as long and 2.3 times the uncached input. Each cell is a single
+run. See the [scale curve](packages/v2-preview/benchmark/scale-curve.md).
+
+## V1 for OpenCode 1.x (legacy)
+
+V1 is the earlier plugin at the root of this repository, built around a graph
+executor (`alg_plan`, `alg_run`). It cannot load in OpenCode 2. It receives
+fixes only, no new features. Machines that still run OpenCode 1.x use it;
+[AGENTS.md](AGENTS.md) sends an agent to the [V1 runbook](docs/agent-install-upgrade-runbook.md)
+there. What follows describes V1.
+
+### V1 documents
 
 V1 implementation roadmap: [workspace readiness, durable investigations and portable deployment](docs/alg-v1-design-index.md). Linux/Bash and Windows/PowerShell acceptance run locally; no GitHub runners.
 
@@ -72,7 +118,7 @@ See [implementation status and remaining completion gates](docs/implementation-s
 
 The SDK/plugin dependency used to compile this package is pinned at `1.18.3`; that dependency pin is not the runtime compatibility floor. Live verification accepts stable OpenCode versions satisfying the declared engine range. The recorded 0.5.11 package acceptance used OpenCode `1.19.5` on Windows and `1.18.35` in native WSL Linux; later candidates require their own qualification.
 
-## 0.5.13 investigation recovery and verification
+### 0.5.13 investigation recovery and verification
 
 For long investigations, the orchestrator can preserve the next measurement
 with its relevant counterevidence, give a checker scoped access to the original
@@ -85,7 +131,7 @@ criterion still goes to a fresh checker. The host also checks declared
 deliverables and reconstructs mechanical findings when the run is reloaded.
 See the [supported action recipe](docs/v1-action-evidence.md#host-evaluated-command-criterion).
 
-## 0.5.12 checker consistency
+### 0.5.12 checker consistency
 
 The candidate checks structured assessments of host-verifiable action facts
 against the original cited records. A contradiction is invalid checker output
@@ -110,11 +156,11 @@ require a 0.5.12 reader; do not downgrade after writing them. Recorded diagnosti
 comparison scores remain unchanged. Package acceptance and semantic task success
 are separate gates.
 
-## 0.5.6 archive recovery
+### 0.5.6 archive recovery
 
 Archive recovery repairs checker lookup of original attempts and preserves cancellation causes during evidence collection. Large receipt-bearing histories use compact archive rows backed by verified immutable details; compact archives require a 0.5.6 or newer reader, while older histories remain readable. Do not downgrade an installation after it writes these archives. See the [V1 reliability and comparison plan](docs/v1-reliability-and-build-comparison-plan.md). Historical hosted cohorts retain their own tested identities and scores.
 
-## 0.5.5 recovery and evidence
+### 0.5.5 recovery and evidence
 
 The 0.5.5 candidate implements repairs identified by the [V1 benchmark failure analysis](docs/v1-benchmark-failure-analysis.md). Local Windows/Linux regressions and headless compaction/restart checks pass; the separate hosted Terra follow-up still exposes usage limits and incorrect task/template choices. Historical results retain their tested versions. See [current V1 status](docs/v1-implementation-status.md) for qualification boundaries.
 
@@ -136,7 +182,7 @@ For reachable live shell gates, ALG prepares the Windows helper before spending 
 
 Checker inputs can now include bounded host receipts for native child `bash` execution, ALG shell gates and explicit file preservation. Missing exit metadata and unavailable/truncated evidence remain visible. A completed tool call, passing command or unchanged file does not prove semantic truth or that the tests adequately cover the user criteria. These are V1 changes; real air-gapped service qualification and new offline-package acceptance remain separate, unresolved work.
 
-## Tools
+### Tools
 
 | Tool | Purpose |
 |---|---|
@@ -206,9 +252,9 @@ Progress stores integrity-bound paths, SHA-256 hashes, logical/immutable byte si
 
 Each live node attempt gets a fresh OpenCode child session. ALG does not explicitly forward worker transcripts to a checker: its prompt payload contains bounded criteria plus bounded claimed output. This is history separation, not a sandbox—OpenCode SDK behavior, configured project/system instructions, tools, and filesystem context still apply. Full child transcripts remain in OpenCode's database.
 
-## Install
+### Install
 
-### Versioned manager (protocol v0.2.0)
+#### Versioned manager (protocol v0.2.0)
 
 The opt-in manager resolves exact stable Git tags into immutable side-by-side
 generations, keeps its strict receipt outside every release, and transactionally
@@ -295,7 +341,7 @@ before unlink, but cannot eliminate a final instruction-window race from an
 arbitrary non-cooperating writer. Create-if-absent publication itself never
 overwrites an occupied name; detected ambiguity preserves bytes and the journal.
 
-### Opt-in Excel capability pack
+#### Opt-in Excel capability pack
 
 Excel is **off by default**. The direct installer is Excel-neutral, and managed
 install/update creates no Excel process or `mcp.alg_excel` entry unless the user
@@ -357,7 +403,7 @@ relative staged `.xlsx` copies through `alg_excel`, and finishes with a fresh
 checker. Quit and restart OpenCode after enable, preserved update, disable,
 rollback, or uninstall.
 
-### Compatible direct installer
+#### Compatible direct installer
 
 Put the whole package at any stable location (commonly `~/.config/opencode/plugins/alg`), then run one launcher from the package root:
 
@@ -393,7 +439,7 @@ On Windows use `file:///C:/...`, with forward slashes. The installer does **not*
 
 **Quit and restart OpenCode after every install, update, uninstall, agent/config edit, or global model save.** Config and plugin modules are loaded at startup.
 
-## Opt-in skill evolution (v0.3.0)
+### Opt-in skill evolution (v0.3.0)
 
 Skill evolution is a project-local candidate workflow, not automatic
 self-modification. A plain string plugin registration keeps it disabled. Enable
@@ -447,7 +493,7 @@ Quit and restart OpenCode after changing the tuple. The manager/direct installer
 preserves an existing ALG tuple while replacing its package-root spec; neither
 installer enables this option on the user's behalf.
 
-### Candidate workflow
+#### Candidate workflow
 
 When enabled, ALG listens only for a successful, non-summary, completed
 assistant `message.updated` event. Summary recaps stay ineligible for live
@@ -510,7 +556,7 @@ alg_skill_evolution_promote candidate_id="se-..." confirm="PROMOTE:se-..."
 alg_skill_evolution_rollback candidate_id="se-..." confirm="ROLLBACK:se-..."
 ```
 
-### V1 retrospective initialization
+#### V1 retrospective initialization
 
 See [historical audit recovery](docs/historical-audit-recovery.md) for bounded retries of known invalid child responses, preservation of committed progress, and the distinction from unresolved calls that cannot safely be replayed.
 
@@ -597,7 +643,7 @@ Promotion, rollback, or startup recovery that mutates a skill file sets
 load the resulting skill. Status inspects pending journals without repairing
 them.
 
-### Cost, privacy, and durability limits
+#### Cost, privacy, and durability limits
 
 - Disabled mode performs no event intake and no auditor/checker model calls.
   Status, review, promote, and rollback themselves make no model calls.
@@ -623,7 +669,7 @@ them.
   `alg_skill_evolution_status`; do not delete its journal or auxiliary files
   until the conflict is understood.
 
-## `/alg-models` TUI workflow
+### `/alg-models` TUI workflow
 
 Open the command palette under **ALG → Choose agent models**, or enter `/alg-models`:
 
@@ -635,7 +681,7 @@ Open the command palette under **ALG → Choose agent models**, or enter `/alg-m
 
 Effort is OpenCode's public `variant` field, not a provider-independent low/medium/high enum. Variant IDs are model-specific exact catalog keys. Selecting an explicit effort uses the official global config PATCH API represented by the package's pinned `1.18.3` SDK/plugin dependency to write `agent.<role>.model` and `agent.<role>.variant` together; model-default effort also uses a model-only PATCH when no role variant currently exists. Because that API deep-merges and cannot delete an optional property, **Default model effort** with an existing variant instead sets the selected model and deletes `variant` in one local JSONC transaction; **Inherit** locally deletes both fields in one transaction. Local edits require the API read's actual response URL to be loopback and exactly one local config source whose role fields exactly match that read. Zero, ambiguous, split, mismatched, URL-less, or non-loopback sources fail closed with server-side editing instructions. Successful edits preserve comments, encoding/BOM, unrelated config, and exact adjacent backups.
 
-## `/alg-runs` child-session workflow
+### `/alg-runs` child-session workflow
 
 Schema-v1 fixed attempt archives may retain store-compatible fixed nested references at `artifacts/<node>-attempt-<n>.json` and `history/<node>-attempt-<n>.json`. `/alg-runs` accepts those references only under their exact project-relative run/node/attempt/kind paths. It reads the archive only after node selection and reads nested detail/output only after attempt selection through the public SDK file API. Fixed JSON receives finite store-equivalent formatted-read bounds, canonical logical-size checks, strict detail identity/projection checks, and strict agent-output validation. Fixed names do not bind a digest, so the TUI makes no SHA-integrity claim and emits one bounded, invocation-deduplicated weaker-legacy warning. Full-SHA nested references continue to require exact kind/path identity, canonical bytes, raw byte size, and raw/canonical SHA validation.
 
@@ -645,7 +691,7 @@ Open **ALG → Browse child run sessions** or enter `/alg-runs` from a parent se
 
 ALG continues to create isolated SDK child sessions. `/alg-runs` is a navigator over them and never copies their reasoning into the parent transcript.
 
-### Live graph progress
+#### Live graph progress
 
 While `alg_run` or `alg_resume` executes, each worker attempt appears in the
 parent transcript as a native OpenCode subagent card: a spinner and the child's
@@ -710,7 +756,7 @@ Every new run also persists `model_resolution` for `planner`, `explorer`, `resea
 
 The role variant is captured only when that same role has an explicit valid role model; it never attaches to a top-level fallback. Project selection overrides the role selection as a unit. Provider/model values split at the first slash, so model IDs may themselves contain slashes. Each new run copies model and optional variant into its immutable `model_snapshot`; later project/global changes cannot rewrite an existing run, and every role attempt/retry uses its snapshot. Prompts send only `{ providerID, modelID }` under `body.model`, with effort separately as top-level `body.variant`; absent values are omitted. Clear the project choice before planning when inheritance is desired. **Quit and restart OpenCode after every global model/effort change**, whether API- or local-edit-backed, before relying on it.
 
-## Typical use
+### Typical use
 
 ```text
 alg_plan goal="Add rate limiting" template="coding-diamond"
@@ -729,13 +775,13 @@ into the parent call. Use `/alg-live` for live visibility and `/alg-runs` for
 attempt history. Use `max_waves` to bound a call, then `alg_status` and
 `alg_resume` for inspection and continuation.
 
-### Filesystem-root safety
+#### Filesystem-root safety
 
 Planning, running, and resuming at `/`, a Windows drive root such as `C:\`, or a UNC share root is rejected by default with a scoped-directory error. Intentional machine-wide audits must pass `allow_filesystem_root=true` on **each** mutating call. Every accepted root call is appended to `filesystem_root_authorizations` with operation, `authorized:true`, canonical path, actor session, and timestamp and is surfaced in plan/status/run output. Above 64 entries, progress retains a 64-entry tail plus an immutable owner-bound complete-history reference with exact total and plan/run/resume counts. Compact load verifies the bounded archive's containment, size/hash, kind/owner/run, ordered tail, total, and computed operation distribution, then discards archive entries; full detail restores every entry in order. Transfer-only saves rebind the archive to the new audited owner. Older runs with only `filesystem_root_authorizations_omitted` remain compatible and explicitly report the unknown legacy operation distribution rather than inventing counts. A plan approval never authorizes a later run, and a run approval never authorizes resume. Ordinary project directories require no opt-in.
 
 Pass original user criteria directly to `alg_plan`; new task contracts lock them permanently for that run. `alg_criteria` cannot weaken or unlock an admitted task. Its planning-only editing behavior remains available for legacy runs without a contract.
 
-### Templates and attempt semantics
+#### Templates and attempt semantics
 
 Candidate 0.5.11 separates the plugin's internal state from project change
 scope. New baselines retain the `.git`, `node_modules` and `.opencode/runs`
@@ -761,7 +807,7 @@ excluded, and the configuration file itself remains observable.
 
 Schema-invalid explorer/worker/researcher output consumes that node's own attempt and retries that same node while capacity remains. A checker contradiction or other schema-invalid checker result likewise consumes/retries the checker; it never reopens the worker. Only a schema-valid checker rejection with concrete failures enters the bounded repair-feedback route. Agent outputs have serialized aggregate byte caps (in addition to field/count bounds), graphs have an aggregate persistence budget, and every save externalizes complete outputs/details before validating the projected aggregate with headroom below the 5 MiB store ceiling. Resume safely hydrates referenced dependency/checker output and archived metadata; fresh in-memory execution retains complete values for routing. An implementer may report `done:false` only with explicit `blockers` and optional `artifact_path`; this is retained as structured failed-attempt evidence and never completes the node. `files_touched` entries must be normalized project-relative paths and every existing component is realpath-checked under the project root. `artifact_path` is restricted and realpath-bound to `.opencode/runs/<current-run-id>/artifacts/**`.
 
-## Ownership and transfer
+### Ownership and transfer
 
 New live plans in candidate 0.5.10 also share a durable **task dispatch allowance**
 in their root checkpoint, even with skill memory disabled. The default allows
@@ -798,7 +844,7 @@ alg_transfer run_id="..." new_owner_session_id="..."
 
 Only the current owner can transfer. Before committing, the tool asks the SDK for the target session using the current directory and verifies observable project/directory scope. The transfer then reloads under the run lease and appends an audit record (`from`, `to`, actor, timestamp); after transfer, the prior owner no longer controls the run. A run also has an exclusive execution lease, so two sessions cannot execute it concurrently.
 
-## Shell trust and permissions
+### Shell trust and permissions
 
 Shell gates execute the literal command supplied to `alg_plan`, `alg_run`, `alg_resume`, or a custom graph. Treat graphs and commands as code: review them before execution. ALG requests OpenCode's public `bash` permission for each command; deny/ask/allow behavior remains controlled by your OpenCode permission policy. The installer never grants shell permission in `opencode.jsonc`; copied orchestrator/implementer agent files intentionally declare their own role permissions.
 
@@ -816,7 +862,7 @@ Run/resume preflight reachable unfinished gates, including old persisted plans, 
 
 The runtime confines `cwd` to the project root, supplies only a small environment allowlist, and caps command length/output tails/timeouts. On timeout or cancellation ALG attempts process-tree termination and verifies that the POSIX process group or the snapshotted/refreshed Windows descendant set is gone. If verification cannot confirm containment, the shell result explicitly reports `termination_failed`; descendants may remain, so containment is not guaranteed. These are guardrails, not a sandbox. Do not approve untrusted commands, and use narrow OpenCode permission patterns rather than blanket `bash: allow` when possible.
 
-## Recovery
+### Recovery
 
 - **Interrupted run:** call `alg_status`, then `alg_resume`. Attempt history is retained.
 - **Active lock:** wait for the holder. ALG never deletes a lock it cannot prove expired. An expired valid lock is renamed to `execution.lock.stale-...` before takeover; malformed/unverifiable locks fail closed for manual inspection.
@@ -826,7 +872,7 @@ The runtime confines `cwd` to the project root, supplies only a small environmen
 - **Blocked/failed attempts:** limits do not reset. Increase limits only by creating a new validated graph/run; do not hand-edit durable state.
 - **SDK failures:** ALG emits deterministic bounded diagnostics containing safe message/code/status/request or correlation IDs and nested response detail when available. Authorization, tokens, API keys, cookies, secrets, passwords, prompts, content/messages/payload/body/input assignments (including escaped serialized forms), and headers are redacted; circular and oversized values are safely bounded.
 
-## Safe update, backups, and uninstall
+### Safe update, backups, and uninstall
 
 The versioned manager workflow is documented separately in
 [`docs/upgrades.md`](docs/upgrades.md). The commands below are the retained
@@ -850,7 +896,7 @@ Customized agent files are never overwritten by default. Explicit update/force b
 
 Uninstall backs up changed configs. `--remove-agents` backs up exact bundled files before removal and skips customized files. Restart OpenCode afterward.
 
-## Development checks
+### Development checks
 
 ```sh
 bun install
@@ -885,6 +931,6 @@ coherent rewriting of all local files.
 
 `bun run check` performs strict TypeScript checking, all hardened tests, the no-model dry smoke run, and bounded live OpenCode version/server/raw tool-ID/TUI-registration verification. Smoke and live verification create separate `alg-smoke-*` and `alg-live-verify-*` temporary project trees and remove their exact created trees on both success and failure; these project trees are not release evidence and are never intentionally retained. Live verification disables parent project/default plugin discovery, uses isolated HOME/XDG state plus explicit temporary server and TUI configs that each register this checkout's canonical package-root `file://` spec, and requires server/TUI markers for a complete bounded runtime manifest (`package.json`, all `src/**/*.ts`, shipped templates/agents, and the strict Excel manifest/policy/project/lock/validator/wrapper assets). Normal startup computes and logs a separate operational digest of the local package tree at module evaluation; it does not emit the opt-in `OPENCODE_ALG_SOURCE_ID` live-verification marker unless `OPENCODE_ALG_LIVE_SOURCE_DIGEST` is set. Neither disk observation proves the exact bytes loaded by the host. Server/TUI process cleanup and temporary-environment removal are mandatory pass criteria. Separately, `check:live` retains one bounded evidence JSON only under the dedicated external `opencode-alg-verification-evidence` root below the OS temporary directory (or an approved absolute `OPENCODE_ALG_LIVE_EVIDENCE` there). Every run uses an immutable `live-verification-<source-prefix>-<random-uuid>.json` name and no-clobber publication. The exclusive temporary identity is recorded after write; final and temporary must remain the same hard-linked file through exact byte/hash checks, and temporary cleanup requires that identity again. `check:live` prints final device/inode identity with exact path/size/hash, source manifest identity, registrations, and cleanup results. Strict later verification rejects even a same-byte identity replacement. Later checks cannot replace earlier release-referenced artifacts. See [`docs/operations.md`](docs/operations.md) and [`docs/release-verification.md`](docs/release-verification.md).
 
-### V1 investigation candidate
+#### V1 investigation candidate
 
 The opt-in [workspace and investigation workflow](docs/v1-investigations.md) adds prerequisite checks, a fixed data-investigation graph, durable query reuse and an engineer checkpoint. [Prepared offline bundles](docs/deployment.md) support one-command installation through Bash or PowerShell. These features target OpenCode 1; see the [design index](docs/alg-v1-design-index.md) for the phased scope and local acceptance evidence.

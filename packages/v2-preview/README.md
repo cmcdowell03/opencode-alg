@@ -1,8 +1,9 @@
-# OpenCode 2 investigation preview
+# ALG for OpenCode 2
 
-Preview.44 targets **stable OpenCode 2.x from 2.3.0 onward**. The build SDK
-and historical benchmark harness stay pinned to 2.3.2. The V1 package at
-the repository root has independent entry points and requirements.
+This is the main ALG plugin. Preview.45 targets **stable OpenCode 2.x from
+2.3.0 onward**. The build SDK and historical benchmark harness stay pinned to
+2.3.2. The legacy V1 package at the repository root has independent entry
+points and requirements.
 
 ## Linux install and update
 
