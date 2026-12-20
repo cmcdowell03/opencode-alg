@@ -70,19 +70,27 @@ try {
     warming: false, providers: { "alg-ui": { package: "@opencode/ai/providers/openai-compatible", name: "Synthetic",
       settings: { baseURL: provider.url.origin + "/v1" },
       models: { fixture: { type: "chat", limit: { context: 64000, output: 2048 }, capabilities: { tools: true } } } } } }))
-  const install = (source = repo) => {
-    const result = command("bash", join(source, "scripts/install-v2.sh"), "--opencode", binary, "--orchestrator")
+  const install = (source = repo, ...flags: string[]) => {
+    const result = command("bash", join(source, "scripts/install-v2.sh"), "--opencode", binary, ...flags)
     assert.equal(result.exitCode, 0, result.stderr.toString())
+    return result.stdout.toString()
   }
-  if (previous) install(previous)
+  if (previous) install(previous, "--orchestrator")
   const prior = previous && JSON.parse(await readFile(path, "utf8"))
-  install()
+  const summary = install()
+  for (const line of ["loaded by OpenCode", "orchestrator can call: alg_investigation, alg_team", "on: investigation graph"]) {
+    assert.ok(summary.includes(line), "Installer did not report " + line + ":\n" + summary)
+  }
+  assert.ok(!summary.includes("Needs attention"), summary)
   const installed = await readFile(path, "utf8")
   if (prior) {
     const updated = JSON.parse(installed)
     assert.equal(updated.plugins.length, 1)
     assert.notEqual(updated.plugins[0].package, prior.plugins[0].package)
-    assert.deepEqual(updated.plugins[0].options, prior.plugins[0].options)
+    // The update may add settings. It keeps every one that was there.
+    const { team, ...options } = updated.plugins[0].options, { team: priorTeam, ...priorOptions } = prior.plugins[0].options
+    assert.deepEqual({ ...options, ...priorOptions }, options)
+    assert.deepEqual({ ...team, ...priorTeam }, team)
     assert.deepEqual(updated.agents, prior.agents)
   }
   install()

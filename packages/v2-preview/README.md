@@ -7,46 +7,69 @@ the repository root has independent entry points and requirements.
 ## Linux install and update
 
 Unzip a trusted release, merge the complete tree into the internal Git
-repository, and pull that revision on the target machine. Keep the
-`offline/dist` files tracked when importing with a custom ignore policy.
-OpenCode, Bash and Python 3.8+ are the only target-side dependencies. The
-installer uses the local files without a registry, GitHub, Bun or npm.
+repository, and pull that revision on the target machine. The release's own
+`packages/v2-preview/.gitignore` keeps the bundled files tracked where the
+internal repository ignores `dist/`. OpenCode and
+Python 3.8+ are the only target-side dependencies. The installer uses the
+local files without a registry, GitHub, Bun or npm.
 
-Give OpenCode the absolute folder path and this instruction.
+Then tell the agent on that machine, naming the folder if it is not the
+current one:
 
-> Install or update ALG for Orchestrator from /srv/git/opencode-alg.
-> Follow the installation instructions in that folder's AGENTS.md.
+> Please look at the repo and update the plugin.
 
-The equivalent command from any directory is
+[AGENTS.md](../../AGENTS.md) leads it to the one command, which you can also
+run yourself from any directory:
 
 ```bash
-bash "/srv/git/opencode-alg/scripts/install-v2.sh" --orchestrator
+bash "/srv/git/opencode-alg/scripts/install-v2.sh"
 ```
 
-- Add `--dry-run` to check the package and preview the config change.
-  Use `--opencode /path/to/opencode` if multiple versions are installed.
-- `--orchestrator` selects both the OpenCode default and ALG owner and adds
-  a worker and independent checker when a team is absent. Without it,
-  updates preserve an existing owner, team and default. A fresh install
-  uses Orchestrator and read-only investigation mode. Explicitly disabled
-  adapters stay disabled. Existing agent permission rules are preserved.
-- The installer copies a verified snapshot into
-  `$XDG_DATA_HOME/opencode-alg-v2-preview` (usually under `~/.local/share`).
-  It updates the user's `opencode.json` or `opencode.jsonc` in
-  `$XDG_CONFIG_HOME/opencode` (usually `~/.config/opencode`), respecting
-  `OPENCODE_CONFIG_DIR`. It keeps the previous config beside it as a
-  private `.alg-v2-backup-<hash>` file. To roll back, restore the matching
-  backup after checking for subsequent user changes, then restart.
-- Allow the installing session to finish. Restart the server and TUI,
-  select **Orchestrator** and start a **new session**. Ask explicitly for
-  ALG diagnostics and compare `runtimeSha256` with the printed server
-  digest. For a scripted run use `opencode run --agent orchestrator`.
-  In a 2.3.0 cold-start test, `--prompt` alone selected Build before the
-  configured default appeared.
-- The starter team can inspect local sources. Evidence-backed findings
-  require a qualified reader. On first registration `--evidence-tool NAME`
-  names an existing receipt-producing tool. Remote jobs and service
-  credentials are separate operator choices.
+The same command covers a first installation, an update and a repair:
+
+1. It finds the OpenCode it was started from, or the one on `PATH`, and
+   checks the version. `--opencode /path/to/opencode` selects another.
+2. It verifies the bundled package against its receipt. Source files left
+   over from unzipping onto an older tree are listed and ignored. Missing or
+   changed files stop it and are named.
+3. It reads the user's OpenCode config: `opencode.json` and
+   `opencode.jsonc` under `$XDG_CONFIG_HOME/opencode` (usually
+   `~/.config/opencode`) or `OPENCODE_CONFIG_DIR`, and the `OPENCODE_CONFIG`
+   file if set. It edits the one that registers ALG. A first installation
+   uses Orchestrator and makes it the default agent if none is set.
+4. It **adds what is missing and changes no value you set**: the worker and
+   checker team with measured sizing, their read-only agents, and the
+   investigation graph (`graphLoop`, `graphMemory: "references"`). Neither
+   graph setting stores source text or makes an extra model request. An
+   explicit `"graphLoop": false` or `"enabled": false` stays.
+5. It starts a private OpenCode in a disposable home with the planned
+   options, your agents and a scripted local model, and reads back whether
+   the plugin loaded, which sub-agents exist and which ALG tools the owner is
+   offered. If OpenCode refuses the options, nothing is written.
+6. It copies the package to `$XDG_DATA_HOME/opencode-alg-v2-preview` (usually
+   under `~/.local/share`), keeps the previous config beside the new one as a
+   private `.alg-v2-backup-<hash>` file, and prints a summary.
+
+The summary lists each feature as `on`, `off`, `idle` (set, but waiting for a
+reader tool) or `blocked`. `Needs attention`
+names what the installer leaves to you: permissions that hide an ALG tool
+from its owner, a team member whose agent is undefined, a V1 registration
+that OpenCode 2 cannot load, or a project that registers its own copy.
+
+Restart the server and terminal and start a **new session** with the owner it
+names. To confirm the running version, ask for ALG diagnostics and compare
+`runtimeSha256` with the printed server SHA-256. For a scripted run use
+`opencode run --agent orchestrator`. In a 2.3.0 cold-start test, `--prompt`
+alone selected Build before the configured default appeared. To roll back,
+restore the backup after checking for later changes, then restart.
+
+| Option | Use it to |
+| --- | --- |
+| `--dry-run` | run every check and show the plan without writing |
+| `--orchestrator` | move an installation owned by another agent to Orchestrator and make it the default agent |
+| `--package-only` | replace the plugin and add no missing settings |
+| `--evidence-tool NAME` | name the site's [reader whose results carry receipts](#investigate-existing-records). Graph memory and evidence-backed findings need one |
+| `--graph-recovery` | also [restore evidence after compaction](#recover-a-current-decision-after-compaction). It stores the text that the reader returns under `.opencode/runs/` in the project |
 
 ### What the Orchestrator and the user see
 

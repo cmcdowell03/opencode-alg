@@ -2,17 +2,19 @@
 
 ## OpenCode 2 on Linux
 
-From an extracted or checked-out repository, install or update ALG and
-select Orchestrator as the primary agent in one command.
+One command installs ALG or updates an existing installation from this
+folder. Agents follow [AGENTS.md](AGENTS.md), so "look at the repo and update
+the plugin" is enough of an instruction.
 
 ```bash
-bash "/path/to/opencode-alg/scripts/install-v2.sh" --orchestrator
+bash "/path/to/opencode-alg/scripts/install-v2.sh"
 ```
 
-The package ships with the repository. Stable OpenCode 2.x from 2.3.0,
-Bash and Python 3 are sufficient. Restart OpenCode and open a fresh
-Orchestrator session. See [offline deployment, agent instructions and live
-worker progress](packages/v2-preview/README.md#linux-install-and-update).
+It works without a network. Stable OpenCode 2.x from 2.3.0 and Python 3.8
+are sufficient. The command keeps existing settings, adds missing parts,
+checks the result with OpenCode before writing and prints what is on, off
+or blocked. Then restart OpenCode and start a new session. See [offline
+deployment and live worker progress](packages/v2-preview/README.md#linux-install-and-update).
 
 ## V1
 
