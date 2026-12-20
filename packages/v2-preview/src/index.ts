@@ -29,7 +29,7 @@ import { runContainedPath, runDir } from "../../../src/store.ts"
 import { registerTeamSources, TEAM_TOOL } from "./team-source.ts"
 import { registerResearchWorkers, RESEARCH_TOOL, researchRolesSchema, researchEvidenceOptionsSchema } from "./research-workers.ts"
 import { TEAM_TOOL_NAME, teamConfigSchema } from "./team/config.ts"
-import { registerTeam } from "./team/register.ts"
+import { registerEchoFilter, registerTeam } from "./team/register.ts"
 import { activity } from "./progress.ts"
 import { InvestigationWorkInputSchema } from "../../../src/investigation/index.ts"
 import { InvestigationHttpPort } from "../../../src/investigation-transport.ts"
@@ -1794,6 +1794,7 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
         }
       } catch { /* An unverified native activation confers no authority. */ }
     }))
+    if (config.team) registrations.push(await registerEchoFilter(ctx, host))
     registrations.push(await ctx.session.hook("context", request => recovery(request, false)))
     registrations.push(await ctx.session.hook("compaction", request => recovery(request, true)))
     if (bridge && !readOnly) {

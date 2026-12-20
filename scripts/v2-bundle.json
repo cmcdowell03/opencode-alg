@@ -1,7 +1,7 @@
 {
   "files": {
     "dist/activity.ts": "90bc3506b6c144572be436edf1a54d57f9f3e5667b5f5c699af12d104fa3a3e2",
-    "dist/index.js": "fde64a40a17318beb506f2e39c4ea597e01d50e95e964b099c741fe63ca0275d",
+    "dist/index.js": "59a5e996e921570afc548fb138500d451bd378b28def9e33b7881fcabd50658a",
     "dist/tui.tsx": "b15f9fd7c49222f86c4858051d7635365975af05b44dc34ee99a7ce32904f8c6",
     "package.json": "0a045fcc6b3c3e494378ed273f22da7c871ed9a7142fb7cc7810a2cb60084e13"
   },
@@ -36,7 +36,7 @@
     "packages/v2-preview/src/evidence-reads.ts": "96f1b1091e2ab7f71655bfd14050baf708c578d660347d898ced70f2d13433d7",
     "packages/v2-preview/src/evidence-screen.ts": "406285c52f0e3ba6222b7de71aa6a6c975f5c2ad1102d06736d775ebefb82401",
     "packages/v2-preview/src/host.ts": "fe1951743d15c3f57731db62d25a0751b8e111bdbfac7ba992c73ba4f4458138",
-    "packages/v2-preview/src/index.ts": "118f6a1a290962e836a53a92bab70211691b288e1f1c17082362fc38789aac6a",
+    "packages/v2-preview/src/index.ts": "67a89d0633e3e5429766ef1826dd21c2b4d4f336c76842d8440f92f225ea62f0",
     "packages/v2-preview/src/investigation-graph.ts": "4b9b3a2b5f0b22b85e8a27337351816b2f816e2eb505feb2ce0f0c91f670e550",
     "packages/v2-preview/src/journal.ts": "d8f8991aa84f71a8106d920037e22df59682012593a808f0c210aeb490b93330",
     "packages/v2-preview/src/learning-diagnostic.ts": "3cead90205d4020d7caa7000dd5320714c94961c603b9cb91c6452c60bf3b42d",
@@ -62,7 +62,7 @@
     "packages/v2-preview/src/team/digest.ts": "cbf0ec8f5f17c75b4e1a7755bad9bcd07b4e9ea689ca77c62d4752eabc5fcf1d",
     "packages/v2-preview/src/team/project.ts": "3e34ed4b0367d5a0db76f65bfa4cbc9d93c9588d932d72dd63a33f0590828703",
     "packages/v2-preview/src/team/prompt.ts": "4f7e53f583a7f6aa6317b52bf571f77e984f1cae716ac94078423589070429da",
-    "packages/v2-preview/src/team/register.ts": "609ab0f57e07ade834a45169198c59944c7c2ed5716a6292be451dd8a23983b8",
+    "packages/v2-preview/src/team/register.ts": "8d51389ba1d0c897b8ef15c3a827ce5e5dabaf9d500bb2840943aeb8fbfe7209",
     "packages/v2-preview/src/team/report.ts": "4ae1ff235c85f7fdb70c422e6017dbe6777679984167b141995fcde44aae3950",
     "packages/v2-preview/src/team/runner.ts": "1d2cf845fa919738def11ab4f09623babbd367f4ae51eb9b8666e4480fcaf03e",
     "packages/v2-preview/src/team/store.ts": "fa12fac66b5a3e2d9e43584dd8186e28438d17548ebc551c8b6f30def70d6296",

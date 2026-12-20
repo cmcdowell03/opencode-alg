@@ -191,6 +191,28 @@ export function dropWorkerEchoes(messages: SessionContext["messages"]): number {
   return dropped
 }
 
+/**
+ * Drop those messages from the owner's requests. Register it before every other context hook: they find the user's request
+ * as the latest user message, place their own text before it, and estimate the size of what the model will be sent.
+ */
+export function registerEchoFilter(ctx: Context, host: InvestigationHost): Promise<Registration> {
+  const standIns = new WeakSet<SessionContext["messages"][number]>()
+  return ctx.session.hook("context", request => {
+    if (isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
+    const dropped = dropWorkerEchoes(request.messages)
+    // A request prepared a second time has no reports left to drop and keeps the notice it was given.
+    if (!dropped) return
+    for (let i = request.messages.length - 1; i >= 0; i--) if (standIns.has(request.messages[i]!)) request.messages.splice(i, 1)
+    // Reports that arrive after the owner's turn ended start a new one; it still needs something to answer.
+    if (request.messages.at(-1)?.role !== "assistant") return
+    const notice: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text: "ALG team (recorded data): " + dropped +
+      (dropped === 1 ? " worker session has" : " worker sessions have") + " finished since your last reply. Their reports are held by the " +
+      "plugin; call alg_team with action status for the result if you still need it." }] }
+    request.messages.push(notice)
+    standIns.add(notice)
+  })
+}
+
 /** Share of the context a word-for-word record may take when it stands in for a model-written summary. */
 export const VERBATIM_SHARE = 0.4
 const VERBATIM_FALLBACK_CHARS = 24_000
@@ -483,8 +505,6 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   const contextLimits = new Map<string, number | null>()
   /** Worker sessions the host has compacted. */
   const compactedWorkers = new Set<string>()
-  /** Notices standing in for dropped worker reports; removed whenever a request is prepared again. */
-  const standIns = new WeakSet<object>()
   let disposed = false
 
   function turnOf(sessionID: string) {
@@ -905,21 +925,6 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         }
       }
       turnOf(event.sessionID).compactions++
-    }))
-    // Runs before the hooks below, so their size estimates see what the model will be sent.
-    registrations.push(await ctx.session.hook("context", request => {
-      if (disposed || isTeamSession(request.sessionID) || request.agent !== host.ownerAgent) return
-      const dropped = dropWorkerEchoes(request.messages)
-      // A request prepared a second time has no reports left to drop and keeps the notice it was given.
-      if (!dropped) return
-      for (let i = request.messages.length - 1; i >= 0; i--) if (standIns.has(request.messages[i]!)) request.messages.splice(i, 1)
-      // Reports that arrive after the owner's turn ended start a new one; it still needs something to answer.
-      if (request.messages.at(-1)?.role !== "assistant") return
-      const notice: SessionContext["messages"][number] = { role: "user", content: [{ type: "text", text: "ALG team (recorded data): " + dropped +
-        (dropped === 1 ? " worker session has" : " worker sessions have") + " finished since your last reply. Their reports are held by the " +
-        "plugin; call alg_team with action status for the result if you still need it." }] }
-      request.messages.push(notice)
-      standIns.add(notice)
     }))
     // The owner is told its context size and when to delegate, and is pushed to delegate once a turn outgrows it.
     registrations.push(await ctx.session.hook("context", async request => {
