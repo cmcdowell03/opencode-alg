@@ -17,7 +17,8 @@ RECEIPT = REPO / "scripts/v2-bundle.json"
 FILES = {"package.json", "dist/index.js", "dist/tui.tsx", "dist/activity.ts"}
 
 
-def source_hash():
+def sources():
+    """Hash each source file, so that a mismatch can name the files behind it."""
     # V2 shares persistence, investigation and other runtime code with V1.
     # Git checkout settings can change line endings without changing source.
     paths = [REPO / name for name in ("package.json", "package-lock.json", "bun.lock")]
@@ -25,13 +26,37 @@ def source_hash():
     for folder in (REPO / "src", V2 / "src", V2 / "core"):
         paths.extend(folder.rglob("*.ts"))
         paths.extend(folder.rglob("*.tsx"))
-    digest = hashlib.sha256()
-    for path in sorted(paths, key=lambda p: p.relative_to(REPO).as_posix()):
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"Expected a regular source file at {path}")
-        digest.update(path.relative_to(REPO).as_posix().encode() + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
-    return digest.hexdigest()
+    found = {}
+    for path in paths:
+        name = path.relative_to(REPO).as_posix()
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"Expected a regular source file at {name}")
+        if path.exists():
+            found[name] = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return found
+
+
+def listing(names):
+    return ", ".join(sorted(names)[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+
+def compare(expected, actual):
+    """Reject anything that differs from the receipt. Return source files it does not know."""
+    bundled = [name for name in FILES if expected["files"].get(name) != actual["files"][name]]
+    if bundled:
+        raise ValueError(f"These bundled files are not the released ones: {listing(bundled)}. The import or a merge "
+                         "changed them. Copy packages/v2-preview/offline again from the release.")
+    if expected["version"] != actual["version"]:
+        raise ValueError(f"The receipt is for {expected['version']} and the package is {actual['version']}. "
+                         "Copy scripts/v2-bundle.json again from the release.")
+    stale = [name for name, digest in expected["sources"].items() if actual["sources"].get(name) != digest]
+    if stale:
+        raise ValueError(f"These source files are missing or differ from release {actual['version']}: {listing(stale)}. "
+                         "The folder mixes two versions, or a source edit was not rebuilt into the package. "
+                         "Import the whole release again, or have its maintainer run this script with --rebuild.")
+    # Unzipping over an older tree leaves files that the release deleted.
+    # Nothing in the release refers to them, so they cannot affect it.
+    return sorted(set(actual["sources"]) - set(expected["sources"]))
 
 
 def snapshot(runtime):
@@ -48,7 +73,7 @@ def snapshot(runtime):
             raise ValueError(f"Unexpected offline runtime entry at {name}")
         files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     if set(files) != FILES:
-        raise ValueError("Incomplete offline runtime")
+        raise ValueError(f"The offline package lacks {listing(FILES - set(files))}")
     for name in ("activity.ts", "tui.tsx"):
         if (runtime / "dist" / name).read_bytes().replace(b"\r\n", b"\n") != (V2 / "src" / name).read_bytes().replace(b"\r\n", b"\n"):
             raise ValueError(f"Offline TUI differs from {name}")
@@ -56,7 +81,7 @@ def snapshot(runtime):
     source = json.loads((V2 / "package.json").read_bytes())
     if any(runtime_meta.get(key) != source[key] for key in ("name", "version", "engines", "exports")):
         raise ValueError("Offline package identity differs from its source")
-    return {"version": source["version"], "source_sha256": source_hash(), "files": files}
+    return {"version": source["version"], "sources": sources(), "files": files}
 
 
 def rebuild():
@@ -64,10 +89,10 @@ def rebuild():
     # of a successful clean build against an unchanged checkout.
     with tempfile.TemporaryDirectory(prefix="alg-package-") as tmp:
         output = Path(tmp) / "runtime"
-        before = source_hash()
+        before = sources()
         subprocess.run(["bun", "--no-install", str(V2 / "build.ts"), str(output)], check=True, cwd=REPO)
         receipt = snapshot(output)
-        if receipt["source_sha256"] != before:
+        if receipt["sources"] != before:
             raise ValueError("Source changed during build")
         destination = V2 / "offline"
         if destination.is_symlink() or (destination / "dist").is_symlink():
@@ -93,11 +118,10 @@ def main():
             parser.error("rebuild always targets the checked-in offline package")
         rebuild()
     actual = snapshot(args.runtime)
-    expected = json.loads(RECEIPT.read_bytes())
-    if expected != actual:
-        raise ValueError("Offline package or source differs from the release receipt. "
-                         "Use a complete, matching release or ask its maintainer to rebuild.")
+    unknown = compare(json.loads(RECEIPT.read_bytes()), actual)
     print(f"ALG {actual['version']} | server SHA-256 {actual['files']['dist/index.js']}")
+    if unknown:
+        print(f"Ignored source files left over from another version: {listing(unknown)}")
 
 
 if __name__ == "__main__":

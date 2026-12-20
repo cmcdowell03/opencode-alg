@@ -1,0 +1,4 @@
+# Keep the offline package through an import into a repository that ignores dist/.
+!/offline/
+!/offline/dist/
+!/offline/dist/**

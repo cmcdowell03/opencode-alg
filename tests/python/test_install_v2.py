@@ -30,6 +30,16 @@ def values(node):
     return data
 
 
+verify_spec = importlib.util.spec_from_file_location("verify_v2_bundle", REPO / "scripts" / "verify-v2-bundle.py")
+bundle_verifier = importlib.util.module_from_spec(verify_spec)
+verify_spec.loader.exec_module(bundle_verifier)
+
+
+def loaded(binary, runtime, options, config, config_dir):
+    """A host that defines every configured agent and offers the owner every ALG tool."""
+    return {"error": None, "agents": {"build", *config["agents"]}, "tools": {"alg_team", "alg_investigation"}}
+
+
 def load(path):
     return values(installer.Jsonc(path.read_text(encoding="utf-8")).root)
 
@@ -63,7 +73,8 @@ class InstallerTests(unittest.TestCase):
             "assert (p / 'dist' / 'index.js').is_file()\n",
             encoding="utf-8",
         )
-        self.args = SimpleNamespace(opencode="test-opencode", dry_run=False, evidence_tool=None, orchestrator=False)
+        self.args = SimpleNamespace(opencode="test-opencode", dry_run=False, evidence_tool=None, orchestrator=False,
+                                    package_only=False, graph_recovery=False)
         environment = {key: value for key, value in os.environ.items()
                        if key not in {"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"}}
         environment.update(XDG_CONFIG_HOME=str(self.config_dir.parent), XDG_DATA_HOME=str(self.data))
@@ -72,7 +83,11 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(env.stop)
         version = patch.object(installer, "version_check")
         self.version = version.start()
+        self.version.return_value = "2.3.2"
         self.addCleanup(version.stop)
+        host = patch.object(installer.v2_host, "inspect", side_effect=loaded)
+        self.host = host.start()
+        self.addCleanup(host.stop)
         if os.name == "nt":
             lock = patch.object(installer, "install_lock", contextlib.nullcontext)
             lock.start()
@@ -105,7 +120,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_fresh_dry_run_install_update_and_no_op(self):
         self.args.dry_run = True
-        self.assertIn("Dry run | install", self.install())
+        self.assertIn("would be installed", self.install())
         self.assertFalse(self.config_dir.parent.exists())
         self.assertFalse(self.data.exists())
 
@@ -128,6 +143,11 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(options["enabled"])
         self.assertEqual(options["investigationMode"], "read-only")
         self.assertEqual(options["readOnlyEvidenceTools"], ["sources_read"])
+        self.assertEqual((options["graphLoop"], options["graphMemory"]), (True, "references"))
+        self.assertEqual(options["team"]["sizing"], {"mode": "measured"})
+        # Storing source text is a separate choice.
+        self.assertNotIn("readOnlyCacheSourceBytes", options)
+        self.assertNotIn("graphRecovery", options)
         self.assertNotIn("model", options)
         for specialist in options["team"]["specialists"]:
             role = config["agents"][specialist["agent"]]
@@ -202,6 +222,7 @@ class InstallerTests(unittest.TestCase):
             '"enabled":false,"checkerAgent":"my-reviewer","team":{"specialists":[]}}},"other"]}'
         )
         path = self.config(original.encode())
+        self.args.package_only = True
         mode = path.stat().st_mode
         self.install()
         expected = original.replace(legacy, json.dumps(self.destination().as_uri()))
@@ -270,8 +291,9 @@ class InstallerTests(unittest.TestCase):
             b'"childAudit":{"agent":"ALG-V2-WORKER"} /* keep custom roles */}}]}'
         )
         path = self.config(raw)
+        self.args.package_only = True
         self.args.dry_run = True
-        self.assertIn("ALG owner: build", self.install())
+        self.assertRegex(self.install(), r"owner +build\n")
         self.assertEqual(path.read_bytes(), raw)
         self.assertFalse(self.data.exists())
         self.args.dry_run = False
@@ -294,18 +316,221 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(len(registration["options"]["team"]["specialists"]), 2)
                 self.assertIn("is current", self.install())
 
-    def test_ambiguous_config_and_registrations_do_not_create_release(self):
-        path = self.config(b'{}', "opencode.json")
-        other = self.config(b'{}')
-        with self.assertRaisesRegex(installer.InstallError, "Both opencode"):
+    def test_plain_update_completes_an_older_orchestrator_installation(self):
+        path = self.config(
+            b'{\n  "default_agent": "lead", // mine\n  "plugins": [\n    {"package": "opencode-alg-v2-preview@0.1.0-preview.42", '
+            b'"options": {"enabled": true, "investigationMode": "read-only", "ownerAgent": "orchestrator"}}\n  ],\n'
+            b'  "agents": {"orchestrator": {"mode": "primary", "model": "site/large", "permissions": []}}\n}\n')
+        output = self.install()
+        data = load(path)
+        options = data["plugins"][0]["options"]
+        self.assertEqual(data["default_agent"], "lead")
+        self.assertEqual(data["agents"]["orchestrator"], {"mode": "primary", "model": "site/large", "permissions": []})
+        self.assertEqual(set(data["agents"]), {"orchestrator", "alg-v2-worker", "alg-v2-checker"})
+        self.assertEqual((options["graphLoop"], options["graphMemory"]), (True, "references"))
+        self.assertEqual(len(options["team"]["specialists"]), 2)
+        self.assertIn(b'"lead", // mine', path.read_bytes())
+        self.assertIn("(was 0.1.0-preview.42)", output)
+        self.assertIn("on: investigation graph", output)
+        self.assertIn("idle: graph memory (waits for the site's reader tool", output)
+        self.assertIn("off: graph recovery", output)
+        self.assertNotIn("Needs attention", output)
+        before = path.read_bytes()
+        self.assertIn("is current", self.install())
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_update_never_changes_a_setting_the_user_made(self):
+        options = {"enabled": True, "investigationMode": "read-only", "ownerAgent": "build", "graphLoop": False,
+                   "team": {"specialists": [{"id": "mine", "agent": "my-reader", "instructions": "x", "when": "y"}],
+                            "sizing": {"mode": "off"}}}
+        path = self.config(json.dumps({"plugins": [{"package": installer.PACKAGE, "options": options}],
+                                       "default_agent": "build", "agents": {"my-reader": {"mode": "subagent"}}}).encode())
+        output = self.install()
+        data = load(path)
+        self.assertEqual(data["plugins"][0]["options"], options)
+        self.assertEqual((data["default_agent"], set(data["agents"])), ("build", {"my-reader"}))
+        self.assertIn("off: investigation graph", output)
+        self.assertIn('"graphLoop" is false', output)
+        # A job-backed or disabled ledger has no read-only graph to enable.
+        for options in ({"enabled": False, "team": {"specialists": []}}, {"enabled": True, "adapter": {}, "team": {}}):
+            with self.subTest(options=options):
+                path = self.config(json.dumps({"plugins": [{"package": installer.PACKAGE, "options": options}]}).encode())
+                self.install()
+                self.assertFalse({"graphLoop", "graphMemory"} & set(load(path)["plugins"][0]["options"]))
+
+    def test_repeated_registrations_that_add_nothing_are_dropped(self):
+        full = {"package": installer.PACKAGE + "@old", "options": {"ownerAgent": "build", "enabled": True}}
+        for plugins in ([installer.PACKAGE, "other@1", full], [full, "other@1", installer.PACKAGE, full], [full, {**full}]):
+            with self.subTest(plugins=plugins):
+                path = self.config(json.dumps({"plugins": plugins}, indent=2).encode())
+                output = self.install()
+                rows = load(path)["plugins"]
+                self.assertEqual([row for row in rows if isinstance(row, str)], ["other@1"] * plugins.count("other@1"))
+                registration, = [row for row in rows if isinstance(row, dict)]
+                self.assertEqual(registration["options"]["ownerAgent"], "build")
+                self.assertIn(f"removed   {len(plugins) - plugins.count('other@1') - 1} repeated ALG registration", output)
+
+    def test_disagreeing_registrations_are_left_to_the_user(self):
+        raw = (b'{"plugins":[\n{"package":"opencode-alg-v2-preview","options":{"ownerAgent":"build"}},\n'
+               b'{"package":"opencode-alg-v2-preview@old","options":{"ownerAgent":"orchestrator"}}]}')
+        path = self.config(raw)
+        with self.assertRaisesRegex(installer.InstallError, "Multiple ALG.* at lines 2, 3"):
             self.install()
-        other.unlink()
-        original = b'{"plugins":["opencode-alg-v2-preview",{"package":"opencode-alg-v2-preview@old"}]}'
-        path.write_bytes(original)
-        with self.assertRaisesRegex(installer.InstallError, "Multiple ALG"):
+        self.assertEqual(path.read_bytes(), raw)
+        self.config(b'{"plugins":["opencode-alg-v2-preview"]}', "opencode.json")
+        path.write_bytes(b'{"agents":[]}')
+        with self.assertRaisesRegex(installer.InstallError, "agents object in .*jsonc"):
             self.install()
-        self.assertEqual(path.read_bytes(), original)
+        path.write_bytes(b'{"plugins":["opencode-alg-v2-preview"]}')
+        with self.assertRaisesRegex(installer.InstallError, "more than one config file.*json line 1 and .*jsonc line 1"):
+            self.install()
         self.assertFalse(self.data.exists())
+
+    def test_settings_spread_over_several_config_files(self):
+        first = self.config(b'{"plugins":[{"package":"opencode-alg-v2-preview","options":{"enabled":true}}]}', "opencode.json")
+        second = self.config(b'{"default_agent":"lead","agents":{"orchestrator":{"mode":"primary","permissions":[]}}}')
+        (self.config_dir / "agents").mkdir()
+        (self.config_dir / "agents" / "alg-v2-worker.md").write_text("---\nmode: subagent\n---\n", encoding="utf-8")
+        site = self.base / "site.json"
+        site.write_bytes(b'{"agents":{"alg-v2-checker":{"mode":"subagent"}}}')
+        kept = second.read_bytes(), site.read_bytes()
+        with patch.dict(os.environ, {"OPENCODE_CONFIG": str(site), "OPENCODE_CONFIG_CONTENT": '{"share":"disabled"}'}):
+            self.install()
+            self.assertEqual((second.read_bytes(), site.read_bytes()), kept)
+            self.assertEqual(len(load(first)["plugins"][0]["options"]["team"]["specialists"]), 2)
+            self.assertNotIn("agents", load(first))
+            self.assertNotIn("default_agent", load(first))
+            self.assertEqual(set(self.host.call_args.args[3]["agents"]), {"orchestrator", "alg-v2-checker"})
+            self.args.orchestrator = True
+            with self.assertRaisesRegex(installer.InstallError, "default_agent is 'lead' in .*opencode.jsonc"):
+                self.install()
+        # With nothing registered yet, the file that OpenCode reads last is the one to edit.
+        first.write_bytes(b"{}")
+        self.install()
+        self.assertEqual(load(second)["default_agent"], "orchestrator")
+        self.assertEqual(first.read_bytes(), b"{}")
+        self.assertEqual(len(load(second)["plugins"]), 1)
+
+    def test_registration_whose_folder_is_gone_is_repaired(self):
+        for spec, options in (("file:///srv/old/opencode-alg-v2-preview", {"ownerAgent": "build"}),
+                              ("/srv/git/moved/packages/v2-preview", {"ownerAgent": "build"}),
+                              ("/srv/old/alg-bundle", {"ownerAgent": "build", "investigationMode": "read-only"})):
+            with self.subTest(spec=spec):
+                path = self.config(json.dumps({"plugins": [{"package": spec, "options": options}]}).encode())
+                self.assertIn("(was a missing folder, ", self.install())
+                registration, = load(path)["plugins"]
+                self.assertEqual(registration["package"], self.destination().as_uri())
+                self.assertEqual(registration["options"]["ownerAgent"], "build")
+
+    def test_leftovers_that_also_load_are_reported(self):
+        project = self.base / "project"
+        (project / ".opencode").mkdir(parents=True)
+        (project / ".git").mkdir()
+        (project / ".opencode" / "opencode.json").write_text('{"plugins":["opencode-alg-v2-preview@old"]}', encoding="utf-8")
+        raw = b'{"plugin":["opencode-alg@0.5.13"],\n"plugins":["file:///srv/opencode-alg"]}'
+        path = self.config(raw)
+        here = Path.cwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(project)
+        output = self.install()
+        self.assertIn("line 1 still registers ALG V1", output)
+        self.assertIn("line 2 still registers ALG V1", output)
+        self.assertRegex(output, "Its folder .*opencode-alg no longer exists")
+        self.assertRegex(output, r"project.*opencode\.json line 1 registers ALG again for that project only")
+        self.assertEqual(load(path)["plugin"], ["opencode-alg@0.5.13"])
+
+    def test_older_folder_does_not_replace_a_newer_installation(self):
+        self.metadata["version"] = "0.1.0-preview.9"
+        (self.runtime / "package.json").write_text(json.dumps(self.metadata), encoding="utf-8")
+        raw = b'{"plugins":["opencode-alg-v2-preview@0.1.0-preview.10"]}'
+        path = self.config(raw)
+        with self.assertRaisesRegex(installer.InstallError, "preview.9, older than the installed 0.1.0-preview.10"):
+            self.install()
+        self.assertEqual(path.read_bytes(), raw)
+        path.write_bytes(raw.replace(b"preview.10", b"preview.8"))
+        self.assertIn("ALG 0.1.0-preview.9 installed (was 0.1.0-preview.8)", self.install())
+
+    def test_host_refusal_leaves_everything_unchanged(self):
+        raw = b'{"plugins":[{"package":"opencode-alg-v2-preview","options":{"typo":true}}]}'
+        path = self.config(raw)
+        self.host.side_effect = lambda *_: {"error": "Error: V2_PREVIEW_OPTIONS_UNSUPPORTED", "agents": [], "tools": []}
+        with self.assertRaisesRegex(installer.InstallError, "OPTIONS_UNSUPPORTED.*typo"):
+            self.install()
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertFalse(self.data.exists())
+        # The isolated check cannot see what a project-specific option points to.
+        path.write_bytes(raw.replace(b'"typo":true', b'"approvedProcedure":"p.md"'))
+        self.assertIn("approvedProcedure refers to, so confirm it in the real project", self.install())
+
+    def test_check_that_cannot_run_is_reported_and_does_not_block(self):
+        self.host.side_effect = installer.v2_host.Unavailable("no loopback")
+        output = self.install()
+        self.assertIn("not checked", output)
+        self.assertIn("The load check could not run (no loopback)", output)
+        self.assertTrue((self.config_dir / "opencode.json").is_file())
+
+    def test_parts_that_openCode_does_not_offer_are_reported_as_blocked(self):
+        def host(tools, agents):
+            return lambda *_: {"error": None, "agents": agents, "tools": tools}
+
+        everyone = {"orchestrator", "alg-v2-worker", "alg-v2-checker"}
+        self.host.side_effect = host({"read"}, everyone)
+        output = self.install()
+        self.assertIn("orchestrator can call: no ALG tools", output)
+        self.assertIn("blocked, see below: investigation graph", output)
+        self.assertIn('append these rules to its permissions: [{"action": "tool.use", "resource": "alg_investigation"', output)
+        self.host.side_effect = host({"alg_team", "alg_investigation"}, {"orchestrator"})
+        output = self.install()
+        self.assertIn("blocked, see below: sub-agent team", output)
+        self.assertIn("on: investigation graph", output)
+        self.assertIn("'checker' uses the agent 'alg-v2-checker', which OpenCode does not define", output)
+        self.host.side_effect = host({"alg_team"}, {"build"})
+        self.assertIn("OpenCode has no agent named 'orchestrator'", self.install())
+
+    def test_graph_recovery_is_an_explicit_choice(self):
+        self.args.graph_recovery = True
+        with self.assertRaisesRegex(installer.InstallError, "--evidence-tool"):
+            self.install()
+        self.args.graph_recovery = False
+        self.install()
+        path = self.config_dir / "opencode.json"
+        self.args.graph_recovery, self.args.evidence_tool = True, "sources_read"
+        output = self.install()
+        self.assertIn("on: graph memory\n", output)
+        self.assertIn("on: graph recovery", output)
+        options = load(path)["plugins"][0]["options"]
+        self.assertEqual(options["readOnlyEvidenceTools"], ["sources_read"])
+        self.assertTrue(options["readOnlyCacheSourceBytes"] and options["graphRecovery"])
+        self.assertIn("is current", self.install())
+        before = path.read_bytes()
+        path.write_bytes(before.replace(b'"graphRecovery": true', b'"graphRecovery": false'))
+        with self.assertRaisesRegex(installer.InstallError, "--graph-recovery conflicts"):
+            self.install()
+        path.write_bytes(before)
+        self.args.evidence_tool = "another_reader"
+        with self.assertRaisesRegex(installer.InstallError, "would change the existing readOnlyEvidenceTools"):
+            self.install()
+
+    def test_files_dropped_by_an_import_are_named_with_the_remedy(self):
+        (self.dist / "activity.ts").unlink()
+        (self.dist / "index.js").unlink()
+        with self.assertRaisesRegex(installer.InstallError, r"lacks dist/index\.js, dist/activity\.ts\. .*release ZIP"):
+            self.install()
+
+    @unittest.skipUnless(shutil.which("git"), "Git")
+    def test_package_survives_an_import_that_ignores_dist(self):
+        site = self.base / "site"
+        package = site / "packages" / "v2-preview"
+        shutil.copytree(self.runtime, package / "offline")
+        shutil.copy(REPO / "packages" / "v2-preview" / ".gitignore", package)
+        (package / "dist").mkdir()
+        (package / "dist" / "scratch.js").write_text("", encoding="utf-8")
+        (site / ".gitignore").write_text("dist/\n**/dist/\n*.js\n", encoding="utf-8")
+        for command in (["init", "--quiet"], ["add", "--all"]):
+            subprocess.run(["git", *command], cwd=site, check=True, stderr=subprocess.DEVNULL)
+        tracked = subprocess.run(["git", "ls-files"], cwd=site, check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+        self.assertEqual({name for name in tracked if "dist" in name},
+                         {f"packages/v2-preview/offline/dist/{name}" for name in ("index.js", "tui.tsx", "activity.ts")})
 
     def test_malformed_duplicate_and_colliding_config_rejected(self):
         bad_configs = [
@@ -313,7 +538,6 @@ class InstallerTests(unittest.TestCase):
             (br'{"plugins":[], "plug\u0069ns":[]}', "Duplicate property"),
             (b'{"plugins":[}', "Expected a JSON value"),
             (b'{"agents":{"orchestrator":{"mode":"subagent"}}}', "unavailable as a primary"),
-            (b'{"agents":{"alg-v2-worker":{"mode":"subagent"}}}', "already exists"),
         ]
         for raw, message in bad_configs:
             with self.subTest(raw=raw):
@@ -375,11 +599,12 @@ class InstallerTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(directory)}):
             self.install()
         self.assertEqual(load(directory / "opencode.json")["default_agent"], "orchestrator")
+        # An installation in a site config is updated where it is.
         with patch.dict(os.environ, {"OPENCODE_CONFIG": str(directory / "opencode.json")}):
-            with self.assertRaisesRegex(installer.InstallError, "outside the selected user config"):
-                self.install()
-        with patch.dict(os.environ, {"OPENCODE_CONFIG_CONTENT": "{}"}):
-            with self.assertRaisesRegex(installer.InstallError, "overrides"):
+            self.assertIn("is current", self.install())
+        self.assertFalse(self.config_dir.exists())
+        with patch.dict(os.environ, {"OPENCODE_CONFIG_CONTENT": '{"plugins":["opencode-alg-v2-preview"]}'}):
+            with self.assertRaisesRegex(installer.InstallError, "CONFIG_CONTENT registers ALG itself"):
                 self.install()
 
     @unittest.skipUnless(os.name == "posix", "POSIX symlink and file mode checks")
@@ -402,6 +627,7 @@ class InstallerTests(unittest.TestCase):
     def test_shell_entry_point(self):
         scripts = self.repo / "scripts"
         shutil.copy(MODULE, scripts)
+        shutil.copy(MODULE.with_name("v2_host.py"), scripts)
         launcher = scripts / "install-v2.sh"
         shutil.copy(MODULE.with_suffix(".sh"), launcher)
         binary = self.base / "opencode"
@@ -415,6 +641,35 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((self.config_dir / "opencode.json").is_file(), flag is None)
 
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc")
+    def test_finds_the_openCode_that_started_it(self):
+        binary = self.base / "opencode"
+        shutil.copy(shutil.which("sh"), binary)
+        script = (f"import importlib.util as u; s = u.spec_from_file_location('i', {str(MODULE)!r}); m = u.module_from_spec(s); "
+                  "import sys; sys.modules['i'] = m; s.loader.exec_module(m); print(m.find_opencode())")
+        found = subprocess.run([str(binary), "-c", '"$0" -c "$1"; exit $?', sys.executable, script],
+                               stdout=subprocess.PIPE, text=True, check=True)
+        self.assertEqual(found.stdout.strip(), str(binary))
+
+
+class ReceiptTests(unittest.TestCase):
+    def receipt(self, **sources):
+        return {"version": "1", "files": {name: name for name in bundle_verifier.FILES}, "sources": sources}
+
+    def test_mismatches_name_their_files(self):
+        released = self.receipt(a="1", b="2")
+        self.assertEqual(bundle_verifier.compare(released, self.receipt(a="1", b="2")), [])
+        # Unzipping over an older tree leaves files the release no longer has.
+        self.assertEqual(bundle_verifier.compare(released, self.receipt(a="1", b="2", old="3")), ["old"])
+        for actual in (self.receipt(a="1"), self.receipt(a="1", b="edited")):
+            with self.assertRaisesRegex(ValueError, "missing or differ from release 1: b\\."):
+                bundle_verifier.compare(released, actual)
+        damaged = self.receipt(a="1", b="2")
+        damaged["files"]["dist/index.js"] = "changed"
+        with self.assertRaisesRegex(ValueError, "not the released ones: dist/index.js"):
+            bundle_verifier.compare(released, damaged)
+
+
 class VersionTests(unittest.TestCase):
     def test_supported_stable_semver_only(self):
         supported = ("2.3.0", "2.3.2", "2.10.12", "2.3.0+local.42", "opencode v2.3.0", "v2.3.0")
@@ -425,11 +680,14 @@ class VersionTests(unittest.TestCase):
                 installer.subprocess, "run", return_value=SimpleNamespace(stdout=version + "\n")
             ) as probe:
                 if version in supported:
-                    installer.version_check("opencode")
+                    self.assertTrue(installer.version_check("opencode").startswith("2."))
                 else:
                     with self.assertRaisesRegex(installer.InstallError, "unsupported"):
                         installer.version_check("opencode")
                 self.assertEqual(probe.call_args.args[0], ["opencode", "--version"])
+        with patch.object(installer.subprocess, "run", return_value=SimpleNamespace(stdout="1.18.32\n")):
+            with self.assertRaisesRegex(installer.InstallError, "OpenCode 1, which uses the separate ALG V1 plugin"):
+                installer.version_check("opencode")
 
 
 if __name__ == "__main__":

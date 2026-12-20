@@ -1,5 +1,8 @@
 # Agent runbook: install or upgrade ALG on a machine with existing state
 
+**For ALG V1 on OpenCode 1.x only.** With OpenCode 2, follow
+[AGENTS.md](../AGENTS.md) instead.
+
 This runbook is written for an agent operating on a user's machine. Follow it top
 to bottom. Every step names the command, what success looks like, and when to
 stop. It covers development-snapshot installs, which is how long-running

@@ -1,33 +1,43 @@
-# Installing ALG from this folder
+# Installing or updating ALG from this folder
 
-When the user asks to install or update ALG for OpenCode 2 on Linux, use
-the repository folder they supplied. The repository root also contains a
-separate V1 plugin. The Linux V2 installer takes its package directly from
-this checkout and works without a network connection.
+Follow this whenever the user asks to install, update, repair or check this
+plugin, however briefly they put it ("look at the repo and update the
+plugin"). Run one command as the user who runs OpenCode. Replace the path
+with the absolute path of the folder that holds this file.
 
-1. Set `repo` to the absolute path containing this file. Confirm that
-   `opencode --version` reports a stable 2.x release from 2.3.0 onward.
-2. For an Orchestrator installation, run the following as the user who
-   runs OpenCode, from any working directory.
+```bash
+bash "/absolute/path/to/this/folder/scripts/install-v2.sh"
+```
 
-   ```bash
-   bash "$repo/scripts/install-v2.sh" --orchestrator --dry-run
-   bash "$repo/scripts/install-v2.sh" --orchestrator
-   ```
+It needs no network and takes about ten seconds. It finds the OpenCode in use
+and any existing ALG installation, tries the new setup in a separate throwaway
+OpenCode, replaces the plugin, adds the parts that are missing and keeps every
+setting the user made. It changes the config only after that trial, leaves a
+backup beside it, and is safe to run again.
 
-   For a package-only update that keeps the existing owner and default
-   agent, omit `--orchestrator` from both commands. If the user specified a
-   binary, pass the same `--opencode /absolute/path/to/opencode` to both.
-3. Stop on a failed check. Report the specific conflict or missing file.
-   Do not bypass verification, fetch packages, change credentials or
-   permission policies, or edit the runtime to get past a check.
-4. Report the version, server SHA-256, selected owner and config path.
-   Leave the installing session running. Tell the user to restart the
-   OpenCode server and TUI when ready, then open a fresh Orchestrator
-   session. Old sessions keep their original ownership.
+- **Add no options.** Those in `--help` are for things the user asks for in
+  words, such as making Orchestrator the default agent of an installation
+  that uses another one (`--orchestrator`).
+- **Use the folder as it is.** Pull or change it only if the user asks.
+- **When it succeeds,** tell the user the version line, the owner, what was
+  `added`, the backup, the server SHA-256, each feature that is `off`,
+  `idle` or `blocked`, and the `Next` line. If there is a `Needs attention`
+  section, pass on every item and ask before acting on one. If graph memory
+  is `idle`, ask whether the site has a reader tool for its records. Leave
+  the restart to the user.
+- **When it says the version is current** and the user expected a newer one,
+  tell them this folder has not received the newer release.
+- **When it fails,** the OpenCode config is unchanged. Tell the user what the
+  message says. It names the file and the remedy. Do not work around it with
+  downloads, the other installers in this repository, or edits to the
+  bundle, credentials or permissions.
 
-After restart, an explicit request for ALG diagnostics can be answered by
-calling `alg_investigation` with `{"action":"diagnostics"}` in the owner
-session and comparing `runtimeSha256` with the installer output. No data
-queries or paid test runs are needed to install. See the
+OpenCode 1.x uses the separate V1 plugin at the repository root. The command
+says so and stops. Then follow the
+[V1 runbook](docs/agent-install-upgrade-runbook.md).
+
+After the restart, the user can ask the owner for ALG diagnostics. Call
+`alg_investigation` with `{"action":"diagnostics"}` and compare
+`runtimeSha256` with the server SHA-256 that the command printed. Installing
+needs no data queries or paid test runs. Details are in the
 [Linux guide](packages/v2-preview/README.md#linux-install-and-update).
