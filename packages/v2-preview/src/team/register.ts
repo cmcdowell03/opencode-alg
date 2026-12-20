@@ -6,10 +6,13 @@ import { DISPATCH_POLICY, modelKey, specialistModel, TEAM_TOOL_NAME, teamConfigS
   type TeamConfigInput } from "./config.ts"
 import { renderDigest, renderTask, teamActivity } from "./digest.ts"
 import { activity } from "../progress.ts"
-import { HARD_LIMIT_MS, message, PlanError, planRun, reopen, runIdFor, TeamRunner, type PromptSizes, type SizingPlan, type WorkerPort,
+import { acceptanceCommands, applyAcceptance, linkRun, milestoneBrief, nextMilestone, projectBriefing, ProjectError, renderProject, revise,
+  type Milestone, type PlanInput, type Project } from "./project.ts"
+import { HARD_LIMIT_MS, message, PlanError, planRun, reopen, runIdFor, TeamRunner, WriterTurn, type PromptSizes, type SizingPlan, type WorkerPort,
   type WorkerReply } from "./runner.ts"
-import { fewFailures, noTokens, sliceSize, TeamStore, trustedRecord, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
+import { fewFailures, noTokens, sliceSize, TeamStore, TERMINAL, trustedRecord, TRUSTED_PASSES, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type RunState,
   type TokenUse } from "./store.ts"
+import { commandDirectory, commandFailure, commandProblem } from "./verify.ts"
 
 type Context = Plugin.Context
 type Session = Awaited<ReturnType<Context["session"]["get"]>>
@@ -25,7 +28,16 @@ export const RESULT_MAX_CHARS = 1800
 /** How much of the owner's request is kept to restate after a compaction. */
 export const REQUEST_MAX_CHARS = 4000
 const actions = ["roster", "run", "wait", "status", "retry", "read", "feedback", "lessons", "promote", "retire", "cancel"] as const
-type Action = typeof actions[number]
+const developmentActions = ["plan", "complete"] as const
+type Action = typeof actions[number] | typeof developmentActions[number]
+/** The permission action OpenCode checks for its shell tool, and those it checks for changing files. */
+const SHELL_ACTION = "shell"
+const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
+/** A rejection that OpenCode wants to end the turn with. It is passed on, not turned into a tool result. */
+class HostStop extends Error {
+  constructor(readonly reason: unknown) { super("host stop") }
+}
+type ToolCall = { sessionID: string; agent: string; messageID?: string; id?: string }
 
 /** The newest digest per run, in transcript order from oldest to newest. */
 function visibleRunStatuses(messages: SessionContext["messages"]) {
@@ -88,6 +100,20 @@ export function ownerBriefing(contextTokens?: number) {
     "If the set is smaller than that, read it yourself: a team costs several times more.",
   ].join(" ")
 }
+
+/** Told to the owner when the team can build software. */
+export const DEVELOPMENT_BRIEFING = [
+  "ALG development: workers marked [changes files] write code in this project, one at a time. Each of their tasks needs verify: commands the plugin " +
+    "runs itself after the worker's report. A failing command sends the worker back with its output, and the task is done only when all of them pass.",
+  "For work of more than a few tasks, first record a plan with action plan: the goal, and milestones in the order to build them, each a few tasks in size, " +
+    "with criteria someone else can check in the files and commands that fail until it works. The plugin keeps the plan across compactions and sessions.",
+  "Then, milestone by milestone: dispatch its tasks with action run and milestone, and give each worker the files, interfaces and decisions it needs, " +
+    "since it sees nothing else. When they are done, call action complete. The plugin runs the milestone's commands, runs those of earlier " +
+    "milestones again, and has an independent checker judge the criteria. Only that marks a milestone done.",
+  "Go on to the next milestone without asking, until all are done, a decision is the user's to make, or a milestone keeps failing. " +
+    "Record decisions that later work depends on with action plan and notes. Do not change files yourself while a worker is writing. " +
+    "A small change needs neither a plan nor a worker.",
+].join(" ")
 
 /** Order of lesson statuses in the lessons action: what is being tried first, then what waits. */
 const STATUS_ORDER = ["trial", "inbox", "promoted", "retired"]
@@ -352,7 +378,7 @@ function hostPort(ctx: Context, owner: Session, reserved: string[], compacted: R
 }
 
 /** Options of one task. Written beside tasks they are refused, never ignored. */
-const TASK_OPTIONS = ["check", "reduce", "range", "items", "depends_on"] as const
+const TASK_OPTIONS = ["check", "reduce", "range", "items", "depends_on", "verify", "cwd"] as const
 
 const toolInput = {
   type: "object",
@@ -390,13 +416,40 @@ const toolInput = {
   },
 } as const
 
-function describe(specialists: Specialist[], limits: { workers: number; concurrency: number }): string {
-  const roster = specialists.map(s => s.id + (s.kind === "checker" ? " [checker]" : "") + (s.tier ? " (" + s.tier + ")" : "") + ": " + s.when)
+const commandsInput = (description: string) => ({ type: "array", minItems: 1, maxItems: 5, items: { type: "string", maxLength: 500 }, description }) as const
+const cwdInput = { type: "string", maxLength: 200, description: "Folder to run verify in, relative to the project. Defaults to the project folder." } as const
+const VERIFY_RULES = "Plain commands only, no pipes or &&: list several, or run a script."
+/** The same tool, with what building software adds. Configurations without it keep the schema they had. */
+const developmentInput = {
+  ...toolInput,
+  properties: {
+    ...toolInput.properties,
+    action: { type: "string", enum: [...actions, ...developmentActions] },
+    goal: { type: "string", maxLength: 1000, description: "For run: the overall goal shared with every worker. For plan: what the project is to become." },
+    tasks: { ...toolInput.properties.tasks, items: { ...toolInput.properties.tasks.items, properties: { ...toolInput.properties.tasks.items.properties,
+      verify: commandsInput("Commands the plugin runs after the worker's report; the task is done only if all exit 0. Required for workers that change files. " + VERIFY_RULES),
+      cwd: cwdInput } } },
+    milestone: { type: "string", maxLength: 32, description: "For run: the plan's milestone these tasks belong to. For complete: the milestone to accept." },
+    milestones: { type: "array", maxItems: 40, description: "For plan: milestones to add, or to change by id. The others stay as they are.",
+      items: { type: "object", required: ["id", "title", "criteria", "verify"], additionalProperties: false, properties: {
+        id: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" }, title: { type: "string", maxLength: 200 },
+        criteria: { type: "array", minItems: 1, maxItems: 12, items: { type: "string", maxLength: 400 }, description: "What must be true when it is done, checkable in the files." },
+        verify: commandsInput("Commands that fail until the milestone works. " + VERIFY_RULES), cwd: cwdInput } } },
+    remove: { type: "array", maxItems: 40, items: { type: "string", maxLength: 32 }, description: "For plan: open milestones to drop." },
+    notes: { type: "array", maxItems: 10, items: { type: "string", maxLength: 300 }, description: "For plan: decisions later sessions and workers need." },
+    replace: { type: "boolean", description: "For plan: drop the open plan for a new goal. Only when the user wants that." },
+    close: { type: "boolean", description: "For plan: stop working on the plan. It is kept." },
+  },
+} as const
+
+function describe(specialists: Specialist[], limits: { workers: number; concurrency: number }, development = false): string {
+  const roster = specialists.map(s => s.id + (s.kind === "checker" ? " [checker]" : "") + (s.writes ? " [changes files]" : "") + (s.tier ? " (" + s.tier + ")" : "") + ": " + s.when)
   return [
     "Dispatch a team of specialist sub-agents and read back a short result instead of their work.",
     "run: start tasks (depends_on, range or items fan-out, reduce, check) and wait. wait/status: follow a run.",
     "retry: re-dispatch only the tasks of a run that did not finish. read: one full report.",
     "feedback: rate a report. roster: specialists with track records. lessons/promote/retire: manage what specialists learn.",
+    ...(development ? ["plan: read, write or revise the project plan; with no other input it shows the plan. complete: have a milestone run its commands and be judged."] : []),
     "Policy: " + DISPATCH_POLICY.slice(0, 4).join(" "),
     "Limits: one run holds at most " + limits.workers + " workers (every fan-out slice is one), " + limits.concurrency + " at a time.",
     "Specialists: " + roster.join("; "),
@@ -410,7 +463,11 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
   for (const specialist of config.specialists) {
     if (reserved.includes(specialist.agent.toLowerCase())) throw new Error("TEAM_AGENT_RESERVED")
   }
-  const roster = new Map(config.specialists.map(s => [s.id, s]))
+  const development = config.development
+  // With workers that write, the others must not: only writers take turns.
+  const roster = new Map(config.specialists.map(s => [s.id, development && !s.writes ? { ...s, deny: [...new Set([...s.deny, ...EDIT_ACTIONS])] } : s]))
+  const acceptor = config.specialists.find(s => s.kind === "checker" && (!development?.checker || s.id === development.checker))
+  const writer = new WriterTurn()
   const store = new TeamStore(host.directory, ctx.location.project.id)
   const lifecycle = new AbortController()
   type Listener = (run: RunState) => void
@@ -470,6 +527,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
 
   function runner(owner: Session, listeners?: Set<Listener>) {
     return new TeamRunner({ port: hostPort(ctx, owner, reserved, compactedWorkers), store, config, roster, newId, sessionPrefix: TEAM_SESSION_PREFIX,
+      writer, directory: host.directory,
       onProgress(run) { listeners?.forEach(notify => notify(run)) },
       ...(owner.model ? { ownerModel: owner.model as ModelRef } : {}) })
   }
@@ -484,6 +542,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     const listeners = new Set<Listener>()
     const team = runner(owner, listeners)
     const promise = team.execute(run, run.created + HARD_LIMIT_MS, controller.signal)
+      .then(async finished => { await settleAcceptance(finished); return finished })
       .finally(() => {
         lifecycle.signal.removeEventListener("abort", abort)
         if (active.get(run.runId)?.promise === promise) active.delete(run.runId)
@@ -547,8 +606,152 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
     }
   }
 
-  async function execute(action: Action, args: Record<string, unknown>, owner: Session, signal: AbortSignal, notify: Listener): Promise<string> {
+  // Building software -------------------------------------------------------
+
+  /**
+   * Ask the user's permission rules about commands exactly as OpenCode asks them for its own shell tool, prompting when a
+   * rule says so. The plugin runs nothing that this has not allowed in the same process.
+   */
+  async function authorize(call: ToolCall, commands: string[]) {
+    const resources = [...new Set(commands)]
+    if (!resources.length) return
+    // A journal read back from disk gets the same test as a new request.
+    for (const command of resources) {
+      const problem = commandProblem(command)
+      if (problem) throw new PlanError("Command \"" + command.slice(0, 80) + "\" " + problem)
+    }
+    type Request = Parameters<Context["permission"]["assert"]>[0]
+    try {
+      await ctx.permission.assert({ sessionID: call.sessionID, agent: call.agent, action: SHELL_ACTION, resources, save: resources,
+        metadata: { command: resources.join("\n"), alg: "verify" },
+        ...(call.messageID && call.id ? { source: { type: "tool", messageID: call.messageID, id: call.id } } : {}) } as Request)
+    } catch (error) {
+      if ((error as { _tag?: unknown } | null)?._tag !== "Tool.Error") throw new HostStop(error)
+      throw new PlanError("OpenCode's permission rules do not let " + call.agent + " run " + resources.map(c => "`" + c + "`").join(", ") + ": " +
+        message(error) + " Nothing was started. Use commands that are allowed, or ask the user to allow these.")
+    }
+  }
+  const commandsOf = (tasks: RunState["tasks"]) => tasks.flatMap(task => task.verify?.commands.map(c => c.command) ?? [])
+  /** Before a journaled run continues in this process, what it would run is allowed again. */
+  async function authorizeResume(call: ToolCall, run: RunState) {
+    if (run.status === "running" && !active.has(run.runId)) await authorize(call, commandsOf(run.tasks.filter(task => !TERMINAL.has(task.status))))
+  }
+
+  function openPlan(): Project {
+    const project = store.project()
+    if (project?.status !== "open") throw new PlanError(project ? "The project plan is " + project.status + ". Add or change milestones with action plan to open it again."
+      : "This project has no plan. Record one with action plan first.")
+    return project
+  }
+  function milestoneOf(project: Project, id: unknown): Milestone {
+    const milestone = project.milestones.find(m => m.id === id)
+    if (!milestone) throw new PlanError("Unknown milestone; the plan has " + project.milestones.map(m => m.id).join(", "))
+    if (milestone.status === "done") throw new PlanError("Milestone " + milestone.id + " is already done. Change its criteria or commands with action plan to reopen it.")
+    return milestone
+  }
+
+  /** What an acceptance run found, in the terms the plan records. */
+  function verdictOf(run: RunState) {
+    const task = run.tasks[0]!
+    const broken = (task.verified ?? []).flatMap((result, i) => result.exit === 0 ? [] : [{ result, milestones: task.verify!.commands[i]?.milestones ?? [] }])
+    const verdict = task.checkerReport?.verdict
+    const result = run.status === "done" && task.status === "done" && verdict?.result === "pass" ? "accepted" as const
+      : run.status === "done" && (broken.length || verdict?.result === "fail") ? "rejected" as const : "inconclusive" as const
+    return { result,
+      failures: result === "accepted" ? [] : broken.length ? broken.map(b => commandFailure(b.result, 600))
+        : result === "rejected" ? verdict!.failures : [task.error ?? task.checkerReport?.summary ?? "the check gave no verdict"],
+      regressed: run.status !== "done" ? [] : [...new Set(broken.filter(b => !b.milestones.includes(run.milestone!)).flatMap(b => b.milestones))] }
+  }
+
+  /** Record a finished acceptance run in the plan. Safe to call again, such as after a crash between the two writes. */
+  async function settleAcceptance(run: RunState) {
+    if (!run.acceptance || run.status === "running") return
+    const outcome = verdictOf(run)
+    const accepted = await store.updateProject(project => {
+      const milestone = project?.milestones.find(m => m.id === run.milestone)
+      if (!project || !milestone) return { value: false }
+      // The plan may have moved on while the check ran. What was judged is then not what is asked for.
+      const judged = JSON.parse(run.brief!) as { criteria: string[]; commands: string[] }
+      const same = JSON.stringify([judged.criteria, judged.commands]) === JSON.stringify([milestone.criteria, milestone.verify])
+      const changed = applyAcceptance(project, { milestone: milestone.id, run: run.runId, ...outcome,
+        ...(same ? {} : { result: "inconclusive" as const, failures: ["the milestone changed while it was being checked"] }) })
+      return { ...(changed ? { project } : {}), value: changed && same && outcome.result === "accepted" }
+    })
+    if (accepted) await store.renewDispatches(run.owner)
+  }
+
+  function renderAcceptance(run: RunState): string {
+    const task = run.tasks[0]!
+    const project = store.project()
+    const last = project?.milestones.find(m => m.id === run.milestone)?.last
+    const { result, failures, regressed } = verdictOf(run)
+    const recorded = last?.run === run.runId && last.result !== "regressed" ? last : { result, failures }
+    const checker = task.checkerReport
+    return JSON.stringify({ run_id: run.runId, status: run.status, milestone: run.milestone, result: recorded.result,
+      commands: (task.verified ?? []).map(r => ({ command: r.command, exit: r.exit, ms: r.ms })),
+      ...(recorded.failures.length ? { failures: recorded.failures } : {}),
+      ...(regressed.length ? { broke_milestones: regressed } : {}),
+      ...(checker ? { check: { verdict: checker.verdict?.result, summary: checker.summary.slice(0, 400),
+        ...(checker.open_questions.length ? { open_questions: checker.open_questions } : {}) } } : {}),
+      ...(project ? { milestones_done: project.milestones.filter(m => m.status === "done").length + " of " + project.milestones.length } : {}),
+      next: recorded.result === "rejected" ? (regressed.length ? "Commands of milestones that were done fail now, so those are open again. " : "") +
+          "Dispatch work that fixes the cause of each failure, then call complete again." +
+          ((project?.milestones.find(m => m.id === run.milestone)?.failed ?? 0) >= 3 ? " It has been rejected at least three times: first tell the user what keeps failing and ask how to go on." : "")
+        : recorded.result === "inconclusive" ? "The milestone stays open. Deal with the reason given, then call complete again." : project ? nextMilestone(project) : "" })
+  }
+  async function render(run: RunState): Promise<string> {
+    if (!run.acceptance || run.status === "running") return renderDigest(run)
+    await settleAcceptance(run)
+    return renderAcceptance(run)
+  }
+
+  /** What the milestone's workers reported, for the checker to verify. */
+  function claims(milestone: Milestone) {
+    return milestone.runs.flatMap(id => store.readRun(id)?.tasks ?? []).filter(task => task.writes && task.status === "done" && task.report).slice(-12)
+      .map(task => ({ claim: task.report!.summary.slice(0, 400), confidence: "medium" as const,
+        evidence: task.report!.findings.flatMap(f => f.evidence.slice(0, 2)).slice(0, 8) }))
+  }
+
+  async function execute(action: Action, args: Record<string, unknown>, owner: Session, signal: AbortSignal, notify: Listener, call: ToolCall): Promise<string> {
     switch (action) {
+      case "plan": {
+        const input = Object.fromEntries(["goal", "milestones", "remove", "notes", "replace", "close"]
+          .flatMap(key => args[key] === undefined || args[key] === null ? [] : [[key, args[key]]])) as PlanInput
+        if (!Object.keys(input).length) {
+          const project = store.project()
+          return project ? renderProject(project) : JSON.stringify({ project: null, next: "No plan is recorded. Create one with goal and milestones." })
+        }
+        // Checked before the user is asked about its commands, and again against the plan as it is when it is written.
+        revise(store.project(), input, newId)
+        await authorize(call, (input.milestones ?? []).flatMap(m => m.verify as string | string[]))
+        return renderProject(await store.updateProject(existing => {
+          const change = revise(existing, input, newId)
+          return { ...change, value: change.project }
+        }))
+      }
+      case "complete": {
+        const project = openPlan()
+        const milestone = milestoneOf(project, args.milestone)
+        const running = [...active.values()].map(entry => entry.run).filter(run => run.status === "running")
+        const judging = running.find(run => run.acceptance && run.milestone === milestone.id && run.owner === owner.id)
+        if (judging) return render(await follow(owner, judging, signal, notify))
+        const writing = running.find(run => run.tasks.some(task => task.writes && !TERMINAL.has(task.status)))
+        if (writing) throw new PlanError("Run " + writing.runId + " is still changing files. Wait for it, then call complete.")
+        const commands = acceptanceCommands(project, milestone)
+        for (const { cwd } of commands) commandDirectory(host.directory, cwd)
+        await authorize(call, commands.map(c => c.command))
+        const now = Date.now()
+        const run: RunState = { version: 1, runId: runIdFor(owner.id, newId()), owner: owner.id, goal: project.goal, created: now, updated: now,
+          status: "running", acceptance: true, milestone: milestone.id, brief: milestoneBrief(project, milestone), tasks: [{
+            id: "accept-" + milestone.id, group: milestone.id, specialist: acceptor!.id, task: "Decide whether milestone " + milestone.id + " is done.",
+            depends_on: [], status: "waiting", attempt: 1, repaired: false, playbook: "none", model: "plugin", tokens: noTokens(), ms: 0, history: [],
+            accept: true, verify: { commands, max_attempts: 1 },
+            report: { summary: "Milestone " + milestone.id + " reported complete", findings: claims(milestone), open_questions: [], lessons: [], skills_used: [] },
+            check: { specialist: acceptor!.id, max_attempts: 1 } }] }
+        store.writeRun(run)
+        await store.registerRun(owner.id, run.runId)
+        return render(await follow(owner, run, signal, notify))
+      }
       case "roster": {
         return JSON.stringify({ ...roster_(), dispatches: { used: store.dispatches(owner.id), limit: config.maxDispatchesPerSession } })
       }
@@ -559,30 +762,47 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         if (misplaced.length) throw new PlanError(misplaced.join(", ") + (misplaced.length === 1 ? " belongs" : " belong") +
           " inside a task, next to its id and specialist, not beside tasks. Nothing was dispatched.")
         const runId = runIdFor(owner.id, newId())
-        const run = planRun({ ...(typeof args.goal === "string" ? { goal: args.goal } : {}), tasks: args.tasks as never },
+        const project = args.milestone !== undefined && args.milestone !== null ? openPlan() : undefined
+        const milestone = project && milestoneOf(project, args.milestone)
+        const goal = typeof args.goal === "string" ? args.goal : project?.goal
+        const run = planRun({ ...(goal ? { goal } : {}), tasks: args.tasks as never },
           roster, config, owner.id, runId, owner.model as ModelRef | undefined, await sizingPlan(owner))
+        for (const task of run.tasks) for (const { cwd } of task.verify?.commands ?? []) commandDirectory(host.directory, cwd)
+        await authorize(call, commandsOf(run.tasks))
+        if (project && milestone) {
+          run.milestone = milestone.id
+          run.brief = milestoneBrief(project, milestone)
+        }
         store.writeRun(run)
         await store.registerRun(owner.id, runId)
-        return renderDigest(await follow(owner, run, signal, notify))
+        if (milestone) await store.updateProject(stored => {
+          if (stored) linkRun(stored, milestone.id, runId)
+          return { ...(stored ? { project: stored } : {}), value: undefined }
+        })
+        return render(await follow(owner, run, signal, notify))
       }
       case "wait": case "status": {
         const run = liveRun(owner, args.run_id as string | undefined)
+        await authorizeResume(call, run)
         if (action === "status") {
           if (run.status === "running") ensure(owner, run)
           notify(run)
-          return renderDigest(run)
+          return render(run)
         }
-        return renderDigest(await follow(owner, run, signal, notify))
+        return render(await follow(owner, run, signal, notify))
       }
       case "retry": {
         const run = liveRun(owner, args.run_id as string | undefined)
-        if (run.status === "running") return renderDigest(await follow(owner, run, signal, notify))
+        if (run.acceptance && run.status !== "running") throw new PlanError("Call action complete to judge the milestone again")
+        await authorizeResume(call, run)
+        if (run.status === "running") return render(await follow(owner, run, signal, notify))
+        await authorize(call, commandsOf(run.tasks.filter(task => task.status !== "done" && !task.superseded)))
         if ((run.status === "cancelled" && active.has(run.runId)) || !reopen(run)) {
           notify(run)
           return renderDigest(run)
         }
         store.writeRun(run)
-        return renderDigest(await follow(owner, run, signal, notify))
+        return render(await follow(owner, run, signal, notify))
       }
       case "read": {
         const run = liveRun(owner, args.run_id as string | undefined)
@@ -633,7 +853,7 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         entry?.controller.abort()
         await (entry?.runner ?? runner(owner)).cancel(run)
         notify(run)
-        return renderDigest(run)
+        return render(run)
       }
     }
   }
@@ -716,6 +936,12 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
         store.checkRecords().filter(r => roster.get(r.specialist)?.kind === "worker")))
       const notes = config.learning.promotion === "verified" ? notesBriefing(store.drafts()) : undefined
       if (notes) add(notes)
+      if (development) {
+        add(DEVELOPMENT_BRIEFING)
+        const project = store.project()
+        const plan = project && projectBriefing(project)
+        if (plan) add(plan)
+      }
       const turn = turnOf(request.sessionID)
       if (turn.dispatched) return
       const share = limit ? estimateTokens(request.messages) / limit : 0
@@ -787,8 +1013,8 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
       if (editor.get(TEAM_TOOL_NAME)) throw new Error("V2_PREVIEW_TOOL_COLLISION")
       editor.add({
         name: TEAM_TOOL_NAME,
-        description: describe(config.specialists, { workers: config.maxWorkersPerRun, concurrency: config.concurrency }),
-        input: toolInput,
+        description: describe(config.specialists, { workers: config.maxWorkersPerRun, concurrency: config.concurrency }, !!development),
+        input: development ? developmentInput : toolInput,
         options: { permission: TEAM_TOOL_NAME, codemode: false },
         async execute(raw, call) {
           const stream = activity(call)
@@ -796,15 +1022,18 @@ export async function registerTeam(ctx: Context, host: InvestigationHost, input:
             if (disposed || call.signal.aborted) throw new PlanError("Team unavailable")
             const args = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
             const action = args.action as Action
-            if (!actions.includes(action)) throw new PlanError("Unknown action")
+            if (!(actions as readonly string[]).includes(action) && !(development && (developmentActions as readonly string[]).includes(action))) {
+              throw new PlanError("Unknown action")
+            }
             const owner = await host.liveOwner(call)
-            const content = await execute(action, args, owner, call.signal, run => stream.update(teamActivity(run)))
+            const content = await execute(action, args, owner, call.signal, run => stream.update(teamActivity(run)), call)
             if (action === "run") turnOf(owner.id).dispatched = true // Reached only when the plan was accepted.
             const metadata = stream.finish()
             return { content, ...(metadata && { metadata }) }
           } catch (error) {
             stream.finish()
-            const reason = error instanceof PlanError ? error.message
+            if (error instanceof HostStop) throw error.reason
+            const reason = error instanceof PlanError || error instanceof ProjectError ? error.message
               : error instanceof Error && error.message === "OWNER_REQUIRED" ? "Only the investigation owner can use the team"
               : "Team operation refused: " + message(error)
             return { content: JSON.stringify({ error: reason }) }

@@ -22,7 +22,7 @@ test("the relocated preview loads in a fresh process without a registry or check
     const relocated = join(scratch, "relocated with spaces")
     renameSync(prepared, relocated)
     const pkg = JSON.parse(readFileSync(join(relocated, "package.json"), "utf8"))
-    expect(pkg.version).toBe("0.1.0-preview.44")
+    expect(pkg.version).toBe("0.1.0-preview.45")
     expect(pkg.engines.opencode).toBe(">=2.3.0 <3.0.0")
     expect(receipt.host_version_range).toBe(pkg.engines.opencode)
     expect(receipt.sdk_version).toBe("2.3.2")

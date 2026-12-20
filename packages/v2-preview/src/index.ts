@@ -1512,6 +1512,9 @@ async function setup(ctx: Context): Promise<() => Promise<void>> {
             Object.assign(question, { memory: graphReferences(selected) })
           }
         }
+        // A team that builds software answers most requests without an investigation. Until this session has one,
+        // "create the investigation" would stand between the owner and its project.
+        if (!view && config.team?.development) return
         if (!route) graph.project(request, question, runtimeSha256, compacting)
         else if (route.mode === "active" && participation) {
           // Source reads can receive a new call ID while returning the same data.

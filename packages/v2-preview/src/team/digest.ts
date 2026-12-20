@@ -1,6 +1,7 @@
 import { UNITS_READ } from "./prompt.ts"
 import { normalizedAnswer, sumData } from "./report.ts"
 import { TERMINAL, type RunState, type TaskState } from "./store.ts"
+import { passed } from "./verify.ts"
 
 export const DIGEST_MAX_CHARS = 6000
 
@@ -11,6 +12,8 @@ type DigestTask = {
   status: TaskState["status"]
   attempts: number
   out_of_context?: true
+  commands?: "pass" | "fail"
+  output?: string
   check?: string
   summary?: string
   answer?: string
@@ -71,7 +74,7 @@ export function teamActivity(run: RunState): string {
     for (const task of active) {
       const kind = task.stage!.kind
       const role = (kind === "check" || kind === "recheck" ? task.check?.specialist : undefined) ?? task.specialist
-      const label = kind === "work" && (task.attempt > 1 || task.retried) ? "retry" : kind
+      const label = kind === "verify" ? "test" : kind === "work" && (task.attempt > 1 || task.retried) ? "retry" : kind
       const key = label + " " + role.slice(0, 22)
       groups.set(key, [...(groups.get(key) ?? []), task.id.slice(0, 28)])
     }
@@ -149,6 +152,10 @@ function nextStep(run: RunState, disagreements: number, fans: ReturnType<typeof 
   if (open) return open + (open === 1 ? " slice" : " slices") + " did not finish, so the totals are incomplete. " +
     "Call alg_team with action retry and this run_id to re-dispatch only those; do not read them yourself."
   if (disagreements) return "Workers disagree; check the cited evidence or dispatch a checker before answering."
+  if (run.milestone && current(run).every(t => t.status === "done")) return "When nothing is left to do for milestone " + run.milestone +
+    ", call alg_team with action complete and that milestone. Until then dispatch the rest of its work."
+  if (current(run).some(t => t.verified && !passed(t.verified))) return "A task's commands still fail, so it does not count as done. Read its output, " +
+    "then dispatch the work again with what you learned from it, or use action retry."
   if (current(run).some(t => t.status !== "done")) return "Some tasks did not finish. Use action retry to re-dispatch them, or read with task_id for details."
   const checked = fans.filter(fan => fan.units_checked !== undefined)
   if (fans.length) return "The totals cover every slice." + (checked.length ? " The plugin checked each slice's " + UNITS_READ +
@@ -182,6 +189,8 @@ export function renderDigest(run: RunState, maxChars = DIGEST_MAX_CHARS): string
     const tasks: DigestTask[] = listed.slice(0, shown).map(task => ({
       id: task.id, specialist: task.specialist, ...(task.item && level.item ? { item: clip(task.item, level.item) } : {}),
       status: task.status, attempts: task.attempt, ...(task.overflowed ? { out_of_context: true as const } : {}),
+      ...(task.verified ? { commands: passed(task.verified) ? "pass" as const : "fail" as const } : {}),
+      ...(task.verified && !passed(task.verified) && level.summary ? { output: task.verified.filter(r => r.exit !== 0).map(r => r.output.slice(-level.summary * 2)).join("\n") } : {}),
       ...(task.checkerReport?.verdict ? { check: task.checkerReport.verdict.result } : {}),
       ...(task.report && level.summary ? { summary: clip(task.report.summary, level.summary) } : {}),
       ...(task.report?.answer ? { answer: clip(task.report.answer, level.answer) } : {}),
@@ -224,6 +233,7 @@ export function renderTask(run: RunState, task: TaskState, maxChars = 12_000): s
     task: task.task, status: task.status, attempts: task.attempt, model: task.model, playbook: task.playbook,
     tokens: task.tokens, ms: task.ms, ...(task.error ? { error: task.error } : {}),
     ...(task.report ? { report: task.report } : {}),
+    ...(task.verified ? { commands: task.verified } : {}),
     ...(task.checkerReport ? { check: task.checkerReport } : {}),
     history: task.history,
   }

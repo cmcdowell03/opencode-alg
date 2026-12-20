@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { atomicWriteFile, runContainedPath } from "../../../../src/store.ts"
+import type { Project } from "./project.ts"
 import type { Lesson, LessonKind, Report, VerdictResult } from "./report.ts"
+import type { CommandResult } from "./verify.ts"
 
 export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex")
 
@@ -12,11 +14,14 @@ export function addTokens(into: TokenUse, add: TokenUse): TokenUse {
   return into
 }
 
-export type StageKind = "work" | "repair" | "check" | "recheck" | "confirm"
+/** verify: the plugin runs the task's commands. fix: the worker is sent back, in its own session, because one failed. */
+export type StageKind = "work" | "repair" | "check" | "recheck" | "confirm" | "verify" | "fix"
 export type Stage = { kind: StageKind; sessionId: string; promptId: string; started: number; agent: string; model: string }
-export type TaskStatus = "waiting" | "working" | "repairing" | "checking" | "done" | "failed" | "invalid" | "blocked" | "skipped"
+export type TaskStatus = "waiting" | "working" | "repairing" | "verifying" | "checking" | "done" | "failed" | "invalid" | "blocked" | "skipped"
 export const TERMINAL: ReadonlySet<TaskStatus> = new Set(["done", "failed", "invalid", "blocked", "skipped"])
-export type AttemptRecord = { attempt: number; worker: string; checker?: string; verdict?: VerdictResult; invalid?: boolean; error?: string }
+export type AttemptRecord = { attempt: number; worker: string; checker?: string; verdict?: VerdictResult; invalid?: boolean; error?: string
+  /** Whether the plugin's run of the task's commands passed. */
+  commands?: "pass" | "fail" }
 
 export type TaskState = {
   id: string
@@ -62,6 +67,18 @@ export type TaskState = {
   confirming?: { lesson: string; text: string }[]
   /** This task's worker was asked to confirm lessons. */
   confirmAsked?: boolean
+  /** The worker may change files, so no other task that does, or that runs commands, runs at the same time. */
+  writes?: true
+  /** Commands the plugin runs on the project once the worker has reported. Every one must exit 0 before any check. */
+  verify?: { commands: { command: string; cwd?: string; milestones?: string[] }[]; max_attempts: number }
+  /** What the plugin's latest run of those commands gave. */
+  verified?: CommandResult[]
+  /** Attempts sent back because a command failed; they do not count against the check's attempts. */
+  verifyFails?: number
+  /** What sent the latest attempt back, when it was a command and not a checker. */
+  feedbackFrom?: "commands"
+  /** Judges a milestone instead of doing work: its commands run, then the checker decides. */
+  accept?: true
 }
 
 /** How the plugin cut a range fan-out. */
@@ -105,6 +122,11 @@ export type RunState = {
   tasks: TaskState[]
   /** Fan-out tasks by id. With reduce, the host combines the slices' data. */
   fans?: Record<string, FanState>
+  /** The project milestone this run works on, and what its workers and checkers are told about it. */
+  milestone?: string
+  brief?: string
+  /** This run decides whether its milestone is done. */
+  acceptance?: true
   /** Notes this run's tasks adopted or retired at the end of a trial. */
   learned?: { lesson: string; result: "adopted" | "retired"; reason: string }[]
 }
@@ -502,6 +524,33 @@ export class TeamStore {
       counts[owner] = used + 1
       this.write("dispatches.json", counts)
       return true
+    })
+  }
+
+  /** Accepted milestones renew the budget: it stops a session that gets nowhere, not a long one that does. */
+  renewDispatches(owner: string) {
+    return this.serial(() => {
+      const counts = this.read<Record<string, number>>("dispatches.json", () => ({}))
+      delete counts[owner]
+      this.write("dispatches.json", counts)
+    })
+  }
+
+  // Project plan --------------------------------------------------------------
+
+  project(): Project | undefined {
+    const project = this.read<Project | undefined>("project.json", () => undefined)
+    return project?.version === 1 && Array.isArray(project.milestones) ? project : undefined
+  }
+
+  /** Replace the plan with what `work` returns. A plan it replaces is kept beside it. */
+  updateProject<T>(work: (project: Project | undefined) => { project?: Project; replaced?: Project; value: T }): Promise<T> {
+    return this.serial(() => {
+      if (existsSync(this.path("project.json")) && !this.project()) throw new Error("project.json in the team store is unreadable; it was left as it is")
+      const { project, replaced, value } = work(this.project())
+      if (replaced) this.write(replaced.id + ".json", replaced)
+      if (project) this.write("project.json", project)
+      return value
     })
   }
 

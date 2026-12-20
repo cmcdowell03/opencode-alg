@@ -75,6 +75,7 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
     permission: { hook, async assert({ action, resources }: { action: string; resources: string[] }) {
       if (!allowed || (!allowedNativeUse && action === "tool.use" && resources.includes(TOOL)) || (action === sourceTool && !allowSourceRead)) throw new Error("PERMISSION_DENIED")
     } },
+    model: { list: async () => ({ data: [] }) },
     tool: { hook, transform },
   } as unknown as Plugin.Context)
   return {
@@ -89,7 +90,7 @@ async function fixture(directory: string, overrides: Record<string, unknown> = {
     },
     async request(kind = "context", extra: unknown[] = []) {
       const messages = [...extra, { role: "user", content: [{ type: "text", text: "Continue." }] }] as SessionContext["messages"]
-      const request = { sessionID, agent, messages,
+      const request = { sessionID, agent, messages, model: { providerID: "test", id: "test" },
         system: [] as { type: "text"; text: string }[], tools: { [TOOL]: { description: "", input } } }
       for (const callback of hooks.get(kind) ?? []) await callback(request)
       return request
@@ -172,6 +173,24 @@ test("a fresh user turn stays independent of a durable investigation and can dis
       support: [{ reference: "calibrations.json#c7" }] })
   } finally {
     await host.detach()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("a team that builds software is not asked to open an investigation, and sees the question once it has one", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alg-graph-building-"))
+  const team = (development?: object) => ({ specialists: [
+    { id: "checker", agent: "alg-checker", kind: "checker", instructions: "Check.", when: "Checks" }], ...(development ? { development } : {}) })
+  const plain = await fixture(directory, { graphLoop: true, team: team() })
+  const building = await fixture(directory, { graphLoop: true, team: team({}) })
+  try {
+    expect(graphFrame(await plain.request())).toMatchObject({ reason: "initialize" })
+    expect(graphFrame(await building.request())).toBeUndefined()
+    await building.call("create")
+    expect(graphFrame(await building.request())).toBeDefined()
+  } finally {
+    await plain.detach()
+    await building.detach()
     await rm(directory, { recursive: true, force: true })
   }
 })

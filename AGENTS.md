@@ -17,7 +17,8 @@ backup beside it, and is safe to run again.
 
 - **Add no options.** Those in `--help` are for things the user asks for in
   words, such as making Orchestrator the default agent of an installation
-  that uses another one (`--orchestrator`).
+  that uses another one (`--orchestrator`), or having ALG build software
+  (`--development`, which adds a worker that edits files and runs commands).
 - **Use the folder as it is.** Pull or change it only if the user asks.
 - **When it succeeds,** tell the user the version line, the owner, what was
   `added`, the backup, the server SHA-256, each feature that is `off`,

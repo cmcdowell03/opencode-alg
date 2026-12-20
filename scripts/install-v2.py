@@ -27,11 +27,17 @@ RELEASE_PREFIX = "alg-v2-offline-"
 OWNER = "orchestrator"
 WORKER = "alg-v2-worker"
 CHECKER = "alg-v2-checker"
+IMPLEMENTER = "alg-v2-implementer"
 CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
 # References only. Neither setting stores source text or makes an extra model request.
 GRAPH = {"graphLoop": True, "graphMemory": "references"}
 # The team setting behind the published benchmark results.
 SIZING = {"mode": "measured"}
+# Opt-in: workers that change files, and how often a failing command sends one back.
+DEVELOPMENT = {"verifyAttempts": 3, "verifyTimeoutMs": 600000}
+BUILDER = {"id": "implementer", "agent": IMPLEMENTER, "kind": "worker", "writes": True,
+           "instructions": "Make the assigned change in the project's own style, with tests that prove it, and run them.",
+           "when": "Any change to files: features, fixes, tests, refactoring and documentation."}
 VERSION = re.compile(
     r"(?:opencode[ \t]+)?v?2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
@@ -165,17 +171,22 @@ def permits(tools):
     return [entry for tool in tools for entry in (rule("tool.use", tool), rule(tool))]
 
 
-def initial_setup(evidence_tool):
+def initial_setup(evidence_tool, development=False):
     read = permits(("read", "glob", "grep"))
     worker_permissions = [rule("*", effect="deny"), *read]
     tools = ["alg_team", "alg_investigation"]
     if evidence_tool:
         tools.append(evidence_tool)
     profiles = {
-        OWNER: {"mode": "primary", "description": "ALG orchestrator with read-only investigation and delegation",
+        OWNER: {"mode": "primary", "description": "ALG orchestrator: investigates, delegates to a team and checks its results",
                 "permissions": [*read, *permits(tools)]},
         WORKER: {"mode": "subagent", "description": "Read-only ALG evidence worker", "permissions": worker_permissions},
         CHECKER: {"mode": "subagent", "description": "Read-only ALG independent checker", "permissions": worker_permissions},
+        # It starts from the user's own rules, as OpenCode's build agent does, so it can never do more than they allow.
+        # It works unattended: the plugin refuses whatever those rules would ask about.
+        IMPLEMENTER: {"mode": "subagent", "description": "ALG worker that edits files and runs commands",
+                      "permissions": [entry for tool in ("subagent", "question")
+                                      for entry in (rule("tool.use", tool, "deny"), rule(tool, effect="deny"))]},
     }
     options = {
         "enabled": True, "investigationMode": "read-only", "ownerAgent": OWNER, **GRAPH,
@@ -188,6 +199,9 @@ def initial_setup(evidence_tool):
              "when": "Independent checks of evidence, conclusions, and arithmetic."},
         ], "sizing": SIZING},
     }
+    if development:
+        options["team"]["specialists"].insert(1, BUILDER)
+        options["team"]["development"] = DEVELOPMENT
     if evidence_tool:
         options["readOnlyEvidenceTools"] = [evidence_tool]
     return profiles, options
@@ -382,6 +396,22 @@ def missing_options(options, owner, initial, args, notes):
     return added
 
 
+def development_parts(team):
+    """What an existing team lacks to build software: (settings, specialists). Its own entries stay as they are."""
+    rows = [row for row in team.get("specialists") or [] if isinstance(row, dict)]
+    if any(row.get("writes") for row in rows):
+        specialists = []
+    elif any(row.get("id") == BUILDER["id"] for row in rows):
+        raise InstallError(f"--development needs a team member that may change files, and the name {BUILDER['id']!r} is taken by "
+                           'one that may not. Rename it, or add "writes": true to a worker, in the OpenCode config')
+    else:
+        specialists = [BUILDER]
+    if not any(row.get("kind") == "checker" for row in rows):
+        raise InstallError("--development needs a checker in the team, which decides whether a milestone is done. "
+                           "Add one in the OpenCode config")
+    return {} if "development" in team else {"development": DEVELOPMENT}, specialists
+
+
 def recovery_options(options):
     if not options.get("readOnlyEvidenceTools"):
         raise InstallError("--graph-recovery also needs --evidence-tool NAME, the site's reader that returns receipts")
@@ -417,7 +447,7 @@ def merge(doc, path, runtime, registration, args, others=(), files=frozenset()):
     overriding = [(where, other["default_agent"]) for where, other, later in others if later and other.get("default_agent")]
     inherited = [other["default_agent"] for _, other, later in others if not later and other.get("default_agent")]
 
-    profiles, initial = initial_setup(args.evidence_tool)
+    profiles, initial = initial_setup(args.evidence_tool, args.development)
     edits, root_additions, notes, added = [], {}, [], []
     if args.graph_recovery and not (matches and matches[0].options):
         initial.update(recovery_options(initial))
@@ -450,10 +480,21 @@ def merge(doc, path, runtime, registration, args, others=(), files=frozenset()):
                              if key not in options)
             edits.extend(doc.append(old.value["options"], properties(extra)))
             team = get(options, "team")
-            if isinstance(team, dict) and "sizing" not in team:
-                edits.extend(doc.append(options["team"], properties({"sizing": SIZING})))
-                final["team"]["sizing"] = SIZING
-                added.append("team.sizing")
+            if isinstance(team, dict):
+                settings = {} if "sizing" in team else {"sizing": SIZING}
+                if args.development:
+                    development, specialists = development_parts(final["team"])
+                    settings.update(development)
+                    if specialists:
+                        edits.extend(doc.append(team["specialists"], [json_text(row) for row in specialists]))
+                        final["team"]["specialists"].extend(specialists)
+                        added.extend(f"team member {row['id']}" for row in specialists)
+                if settings:
+                    edits.extend(doc.append(options["team"], properties(settings)))
+                    final["team"].update(settings)
+                    added.extend(f"team.{key}" for key in settings)
+            elif args.development and "team" not in extra:
+                raise InstallError("--development needs an ALG team, and none could be added: " + " ".join(notes))
             final.update(extra)
             added.extend(sorted(extra))
     else:
@@ -913,6 +954,8 @@ def features(options, blocked):
     rows = [
         ("alg_team", "sub-agent team", bool(team.get("specialists"))),
         ("alg_team", "measured sizing of fan-outs", (team.get("sizing") or {}).get("mode") == "measured"),
+        ("alg_team", "application development (optional: adds a worker that edits files and runs commands, see --development)",
+         "development" in team and any(row.get("writes") for row in team.get("specialists") or [])),
         ("alg_investigation", "investigation ledger", ledger),
         ("alg_investigation", "investigation graph", graph),
         ("alg_investigation", "graph memory" + ("" if reader else " (waits for the site's reader tool, see --evidence-tool)"),
@@ -1022,8 +1065,10 @@ def main():
     parser.add_argument("--evidence-tool", metavar="NAME", help="existing reader tool whose results carry receipts")
     parser.add_argument("--graph-recovery", action="store_true",
                         help="restore evidence after compaction; stores the source text the reader returns in the project")
+    parser.add_argument("--development", action="store_true",
+                        help="add a team member that edits files and runs commands, and project plans with tested milestones")
     args = parser.parse_args()
-    if args.package_only and (args.orchestrator or args.evidence_tool or args.graph_recovery):
+    if args.package_only and (args.orchestrator or args.evidence_tool or args.graph_recovery or args.development):
         parser.error("--package-only keeps the existing options, so it cannot be combined with an option that changes them")
     if args.evidence_tool and (not re.fullmatch(r"[\w-]{1,128}", args.evidence_tool, re.ASCII)
                                or args.evidence_tool in {"alg_investigation", "alg_read_only_review", "alg_team"}):

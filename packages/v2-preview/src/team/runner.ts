@@ -1,9 +1,11 @@
 import { z } from "zod"
 import { modelKey, specialistIdSchema, specialistModel, type ModelRef, type Specialist, type TeamConfig } from "./config.ts"
-import { checkerPrompt, confirmPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
+import { commandsSchema } from "./project.ts"
+import { acceptancePrompt, checkerPrompt, confirmPrompt, fixPrompt, playbookText, UNITS_READ, workerPrompt } from "./prompt.ts"
 import { DATA_REQUIRED, normalizedAnswer, parseConfirms, parseReport, repairPrompt, type ParsedReport, type Report } from "./report.ts"
 import { addTokens, noTokens, playbookRevision, predictPeak, sha256, sliceSize, trustedRecord, AGREEMENT, CONFIRM_ASKS, TERMINAL, TRUSTED_SAMPLE, type CheckRecord, type FactEntry, type FanSizing, type RunState, type StageKind,
   type TaskState, type TeamStore, type TokenUse } from "./store.ts"
+import { commandDirectory, commandFailure, passed, runCommand, type CommandResult } from "./verify.ts"
 
 /** Prompt tokens of a worker's first and fullest request, as the host counted them. */
 export type PromptSizes = { first: number; peak: number }
@@ -25,6 +27,9 @@ export const taskInputSchema = z.object({
   id: taskId,
   specialist: specialistIdSchema,
   task: z.string().trim().min(1).max(4000),
+  /** Commands the plugin runs after the worker's report. The task is done only if all exit 0. */
+  verify: commandsSchema.optional(),
+  cwd: z.string().trim().min(1).max(200).optional(),
   depends_on: z.array(taskId).max(8).optional(),
   items: z.array(z.string().trim().min(1).max(300)).min(1).max(24).optional(),
   /** Fan out over a numbered range: one slice of `size` per worker, both ends included. */
@@ -112,6 +117,12 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
         throw new PlanError("Task " + task.id + " cannot be checked by its own specialist or agent")
       }
     }
+    if ((task.verify || task.cwd) && !config.development) throw new PlanError("Task " + task.id + " uses verify, which this configuration does not have")
+    if (task.cwd && !task.verify) throw new PlanError("Task " + task.id + " has cwd without verify")
+    if (specialist.writes && !task.verify) {
+      throw new PlanError("Task " + task.id + " changes files, so it needs verify: commands that fail while the work is wrong, such as a test, a build or a type check")
+    }
+    if (task.range && (task.verify || specialist.writes)) throw new PlanError("Task " + task.id + " changes files or runs commands; use items, not range")
     if (task.items && task.range) throw new PlanError("Task " + task.id + " has both items and range; use one")
     if (task.range) {
       if (task.range.to < task.range.from) throw new PlanError("Task " + task.id + " range ends before it starts")
@@ -197,6 +208,9 @@ export function planRun(input: RunInput, roster: Map<string, Specialist>, config
       group, specialist: task.specialist, task: task.task, depends_on: depends,
       status: "waiting" as const, attempt: 1, repaired: false, playbook: "none",
       model: modelKey(specialistModel(config, specialist, ownerModel)), tokens: noTokens(), ms: 0, history: [],
+      ...(specialist.writes ? { writes: true as const } : {}),
+      ...(task.verify ? { verify: { commands: task.verify.map(command => ({ command, ...(task.cwd ? { cwd: task.cwd } : {}) })),
+        max_attempts: config.development!.verifyAttempts } } : {}),
     }
     if (!items) { states.push({ ...base, ...check, id: task.id }); continue }
     const cut = cuts.get(task.id)
@@ -236,7 +250,7 @@ export function unitsProblem(task: TaskState, data: Report["data"]): string | un
 
 /** Re-open the tasks of a finished run that did not finish, so the same run can be continued. */
 export function reopen(run: RunState): number {
-  if (run.expired) return 0
+  if (run.expired || run.acceptance) return 0
   let reopened = 0
   for (const task of run.tasks) {
     if (!TERMINAL.has(task.status) || task.status === "done" || task.superseded) continue
@@ -245,13 +259,41 @@ export function reopen(run: RunState): number {
     task.stage = undefined
     task.retried = 0
     task.repaired = false
+    // Its commands get their attempts again. What failed last stays in the next worker's prompt.
+    if (task.verify) { task.attempt = 1; task.verifyFails = 0 }
     reopened++
   }
   if (reopened) run.status = "running"
   return reopened
 }
 
-type Settled = { task: TaskState; stage: NonNullable<TaskState["stage"]>; reply: WorkerReply }
+/** The plugin's own run of a task's commands. */
+type Verified = { state: "verified"; results: CommandResult[] }
+type Settled = { task: TaskState; stage: NonNullable<TaskState["stage"]>; reply: WorkerReply | Verified }
+
+/** Workers share one set of files. Whoever changes them, or judges them by running commands, does so alone in its project. */
+export class WriterTurn {
+  private holder: string | undefined
+  private next = Promise.withResolvers<void>()
+  get held() { return this.holder !== undefined }
+  take(key: string) {
+    if (this.holder !== undefined && this.holder !== key) return false
+    this.holder = key
+    return true
+  }
+  release(key: string) {
+    if (this.holder !== key) return
+    this.holder = undefined
+    const { resolve } = this.next
+    this.next = Promise.withResolvers<void>()
+    resolve()
+  }
+  released() { return this.next.promise }
+}
+const exclusive = (task: TaskState) => !!(task.writes || task.verify || task.accept)
+const turnKey = (run: RunState, task: TaskState) => run.runId + "/" + task.id
+/** Acceptance checks may go this far past a spent budget, so that finished work can still be accepted. */
+const ACCEPTANCE_RESERVE = 8
 
 export type RunnerDeps = {
   port: WorkerPort
@@ -262,16 +304,27 @@ export type RunnerDeps = {
   sessionPrefix: string
   ownerModel?: ModelRef
   onProgress?(run: RunState): void
+  /** Shared by every run of a project. */
+  writer?: WriterTurn
+  /** The project folder, where commands run. */
+  directory?: string
+  execute?: typeof runCommand
 }
 
 export const HARD_LIMIT_MS = 4 * 3_600_000
 const expired = (run: RunState) => Date.now() >= run.created + HARD_LIMIT_MS
 
 export class TeamRunner {
-  constructor(private readonly deps: RunnerDeps) {}
+  private readonly writer: WriterTurn
+  constructor(private readonly deps: RunnerDeps) { this.writer = deps.writer ?? new WriterTurn() }
 
   /** Advance the run until every task is terminal, the deadline passes or the signal aborts. */
   async execute(run: RunState, until: number, signal: AbortSignal): Promise<RunState> {
+    try { return await this.advance(run, until, signal) }
+    finally { for (const task of run.tasks) this.writer.release(turnKey(run, task)) }
+  }
+
+  private async advance(run: RunState, until: number, signal: AbortSignal): Promise<RunState> {
     // A short observation window can be resumed. The run's absolute limit
     // still applies after restart, before reading or launching any children.
     if (expired(run)) {
@@ -283,19 +336,31 @@ export class TeamRunner {
     const watch = (task: TaskState) => {
       if (run.status !== "running" || signal.aborted || !task.stage) return
       const stage = task.stage
-      inflight.set(task.id, this.deps.port.reply({ sessionId: stage.sessionId, promptId: stage.promptId,
-        since: stage.started, until, signal })
+      inflight.set(task.id, (stage.kind === "verify" ? this.runCommands(task, until, signal)
+        : this.deps.port.reply({ sessionId: stage.sessionId, promptId: stage.promptId, since: stage.started, until, signal }))
         .catch((error: unknown) => ({ state: "failed" as const, reason: message(error), tokens: noTokens() }))
         .then(reply => ({ task, stage, reply })))
     }
-    for (const task of run.tasks) if (task.stage && !TERMINAL.has(task.status)) watch(task)
+    for (const task of run.tasks) if (task.stage && !TERMINAL.has(task.status)) {
+      if (exclusive(task) && !this.writer.take(turnKey(run, task))) {
+        // Another run took the turn while this one was not being followed. Its worker stops, and the task waits again.
+        const { sessionId } = task.stage
+        task.stage = undefined
+        task.status = "waiting"
+        if (sessionId) await this.deps.port.stop?.(sessionId)
+      } else watch(task)
+    }
     // A run resumed after a restart may hold a probe that finished while nothing was cutting the rest.
     for (const task of [...run.tasks]) if (task.fan && run.fans?.[task.fan]?.sizing?.pending) await this.adapt(run, task)
 
     while (!signal.aborted && run.status === "running" && Date.now() < until) {
-      await this.launchReady(run, inflight.size, watch, signal)
-      if (!inflight.size || signal.aborted || run.status !== "running") break
-      const next = await Promise.race(inflight.values())
+      const queued = await this.launchReady(run, inflight.size, watch, signal)
+      if ((!inflight.size && !queued) || signal.aborted || run.status !== "running") break
+      const waiting = new AbortController()
+      const next = await Promise.race([...inflight.values(),
+        ...(queued ? [this.turnFree(until, AbortSignal.any([signal, waiting.signal]))] : [])])
+      waiting.abort()
+      if (!next) continue
       inflight.delete(next.task.id)
       if (expired(run)) break
       if (next.reply.state === "pending") {
@@ -305,7 +370,9 @@ export class TeamRunner {
       }
       // A cancelled or superseded stage is ignored.
       if (next.task.stage !== next.stage || run.status !== "running") continue
-      await this.settle(run, next.task, next.stage, next.reply, watch)
+      if (next.reply.state === "verified") await this.settleCommands(run, next.task, next.stage, next.reply.results, watch)
+      else await this.settle(run, next.task, next.stage, next.reply, watch)
+      if (TERMINAL.has(next.task.status)) this.writer.release(turnKey(run, next.task))
       if (run.status !== "running") break
       await this.adapt(run, next.task)
       await this.scoreNotes(run, next.task)
@@ -331,7 +398,7 @@ export class TeamRunner {
       task.stage = undefined
       task.status = "skipped"
       task.error = timedOut ? "team time limit reached" : "cancelled"
-      if (stage) sessions.push(stage.sessionId)
+      if (stage?.sessionId) sessions.push(stage.sessionId)
     }
     // Close the ledger and notify waiters before the first interrupt can block.
     this.persist(run)
@@ -343,13 +410,16 @@ export class TeamRunner {
     try { this.deps.onProgress?.(run) } catch { /* A display problem cannot invalidate a committed transition. */ }
   }
 
-  private async launchReady(run: RunState, active: number, watch: (task: TaskState) => void, signal: AbortSignal) {
+  /** Start what can start. True when a task only waits for its turn to change files or run commands. */
+  private async launchReady(run: RunState, active: number, watch: (task: TaskState) => void, signal: AbortSignal): Promise<boolean> {
     const byId = new Map(run.tasks.map(task => [task.id, task]))
     let changed = true
+    let queued = false
     while (changed && !signal.aborted) {
       changed = false
+      queued = false
       for (const task of run.tasks) {
-        if (signal.aborted || run.status !== "running" || expired(run)) return
+        if (signal.aborted || run.status !== "running" || expired(run)) return false
         if (task.status !== "waiting") continue
         const deps = task.depends_on.map(id => byId.get(id)!)
         const broken = deps.find(dep => TERMINAL.has(dep.status) && dep.status !== "done")
@@ -360,11 +430,81 @@ export class TeamRunner {
           continue
         }
         if (!deps.every(dep => dep.status === "done")) continue
-        if (active >= this.deps.config.concurrency) return
-        if (await this.start(run, task, "work")) { watch(task); active++ }
+        if (active >= this.deps.config.concurrency) return queued
+        if (exclusive(task) && !this.writer.take(turnKey(run, task))) { queued = true; continue }
+        if (task.accept) { this.beginCommands(run, task, ""); watch(task); active++ }
+        else if (await this.start(run, task, "work")) { watch(task); active++ }
+        else this.writer.release(turnKey(run, task))
         changed = true
       }
     }
+    return queued
+  }
+
+  /** Resolves when the turn is free, or at once when it already is. */
+  private async turnFree(until: number, signal: AbortSignal): Promise<undefined> {
+    const ms = until - Date.now()
+    if (!this.writer.held || signal.aborted || ms <= 0) return undefined
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener("abort", () => resolve(), { once: true })
+    await Promise.race([this.writer.released(), promise])
+    clearTimeout(timer)
+    return undefined
+  }
+
+  // Commands --------------------------------------------------------------
+
+  private beginCommands(run: RunState, task: TaskState, sessionId: string) {
+    task.stage = { kind: "verify", sessionId, promptId: "", started: Date.now(), agent: "plugin", model: task.model }
+    task.status = "verifying"
+    this.persist(run)
+  }
+
+  private async runCommands(task: TaskState, until: number, signal: AbortSignal): Promise<Verified | { state: "pending" }> {
+    const { directory, config, execute = runCommand } = this.deps
+    const results: CommandResult[] = []
+    for (const { command, cwd } of task.verify!.commands) {
+      try {
+        results.push(await execute(command, { cwd: commandDirectory(directory!, cwd), signal,
+          timeoutMs: Math.max(1, Math.min(config.development?.verifyTimeoutMs ?? 600_000, until - Date.now())) }))
+      } catch (error) {
+        results.push({ command, exit: 126, ms: 0, output: message(error) })
+      }
+      if (signal.aborted || Date.now() >= until) return { state: "pending" }
+      // A worker fixes one failure at a time; a milestone's verdict names all of them.
+      if (results.at(-1)!.exit !== 0 && !task.accept) break
+    }
+    return { state: "verified", results }
+  }
+
+  private async settleCommands(run: RunState, task: TaskState, stage: NonNullable<TaskState["stage"]>, results: CommandResult[],
+      watch: (task: TaskState) => void) {
+    if (run.status !== "running") return
+    task.stage = undefined
+    task.ms += Date.now() - stage.started
+    task.verified = results
+    const last = task.history.at(-1)
+    const ok = passed(results)
+    if (last) last.commands = ok ? "pass" : "fail"
+    if (ok) {
+      if (!task.accept && await this.askConfirm(run, task, stage.sessionId)) { watch(task); return }
+      await this.checkOrFinish(run, task, watch)
+      return
+    }
+    const failed = results.filter(result => result.exit !== 0)
+    const reason = failed.map(result => commandFailure({ ...result, output: "" }).replace(" and printed nothing", "")).join("; ")
+    if (task.accept) { this.end(task, "failed", reason); return }
+    task.verifyFails = (task.verifyFails ?? 0) + 1
+    task.feedback = failed.map(result => commandFailure(result))
+    task.feedbackFrom = "commands"
+    if (task.verifyFails >= task.verify!.max_attempts) {
+      this.end(task, "failed", reason + " after " + task.verifyFails + (task.verifyFails === 1 ? " attempt" : " attempts"))
+      return
+    }
+    task.attempt++
+    // The worker that made the changes knows them best, so it is sent back in its own session.
+    if (await this.start(run, task, "fix", { error: "", sessionId: stage.sessionId })) watch(task)
   }
 
   private specialistFor(task: TaskState, kind: StageKind) {
@@ -384,7 +524,7 @@ export class TeamRunner {
     if (!specialist) return this.end(task, "failed", "specialist is no longer configured")
     const checking = kind === "check" || kind === "recheck"
     const fresh = kind === "work" || kind === "check"
-    if (fresh && !await store.reserveDispatch(run.owner, config.maxDispatchesPerSession)) {
+    if (fresh && !await store.reserveDispatch(run.owner, config.maxDispatchesPerSession + (task.accept ? ACCEPTANCE_RESERVE : 0))) {
       if (stopped()) return false
       return this.end(task, "skipped", "session dispatch budget of " + config.maxDispatchesPerSession + " is spent")
     }
@@ -409,11 +549,14 @@ export class TeamRunner {
     let text: string
     const units = !fresh || !checksUnits(run, task) ? {} : { units: { count: task.units!, from: bounds(task.item!).from, to: bounds(task.item!).to } }
     if (kind === "confirm") text = confirmPrompt((task.confirming ?? []).map(note => note.text))
+    else if (kind === "fix") text = fixPrompt(task.feedback ?? [], { data })
     else if (!fresh) text = repairPrompt(repair!.error, checking ? "checker" : "worker", { data })
-    else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...units, ...(notes ? { playbook: notes } : {}) })
+    else if (task.accept) text = acceptancePrompt({ specialist, task, brief: run.brief!, ...(notes ? { playbook: notes } : {}) })
+    else if (checking) text = checkerPrompt({ specialist, task, report: task.report!, ...units, ...(run.brief ? { brief: run.brief } : {}),
+      ...(notes ? { playbook: notes } : {}) })
     else {
       const byId = new Map(run.tasks.map(t => [t.id, t]))
-      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), data, ...(run.fans ? { fans: run.fans } : {}), ...units,
+      text = workerPrompt({ specialist, task, ...(run.goal ? { goal: run.goal } : {}), ...(run.brief ? { brief: run.brief } : {}), data, ...(run.fans ? { fans: run.fans } : {}), ...units,
         dependencies: task.depends_on.map(id => byId.get(id)!), ...(notes ? { playbook: notes } : {}) })
     }
     // A child admitted between cancel() and publication of task.stage would
@@ -438,13 +581,16 @@ export class TeamRunner {
       return this.end(task, "failed", "dispatch failed: " + message(error))
     }
     task.stage = { kind, sessionId, promptId, started: Date.now(), agent: specialist.agent, model: modelKey(model) }
-    task.status = kind === "work" || kind === "confirm" ? "working" : kind === "repair" ? "repairing" : "checking"
+    task.status = kind === "work" || kind === "confirm" || kind === "fix" ? "working" : kind === "repair" ? "repairing" : "checking"
     if (kind === "work") {
       task.playbook = book.revision
       task.model = modelKey(model)
       task.repaired = false
       task.history.push({ attempt: task.attempt, worker: sessionId })
       await store.score(this.workerKey(task), { dispatched: 1 })
+    } else if (kind === "fix") {
+      task.repaired = false
+      task.history.push({ attempt: task.attempt, worker: sessionId })
     } else if (kind === "check") {
       const last = task.history.at(-1)
       if (last) last.checker = sessionId
@@ -486,6 +632,7 @@ export class TeamRunner {
     addTokens(task.tokens, reply.tokens)
     task.ms += ms
     const checking = stage.kind === "check" || stage.kind === "recheck"
+    const working = stage.kind === "work" || stage.kind === "fix"
     const checker = checking ? this.specialistFor(task, stage.kind)! : undefined
     const key = checker ? { specialist: checker.id, playbook: store.playbook(checker.id).revision, model: stage.model } : this.workerKey(task)
     const usage = { tokens_in: reply.tokens.input, tokens_out: reply.tokens.output, ms }
@@ -501,8 +648,9 @@ export class TeamRunner {
       return
     }
     // The host compacted the worker while it worked: what it read no longer fits, so its report may not cover the task.
-    if (reply.overflowed && !checking) task.overflowed = (task.overflowed ?? 0) + 1
-    if (stage.kind === "work" || stage.kind === "repair") task.workTokens = (task.workTokens ?? 0) + reply.tokens.input + (reply.tokens.cacheRead ?? 0)
+    // Where commands judge the work, a long session that was compacted is as good as a short one.
+    if (reply.overflowed && !checking && !task.verify) task.overflowed = (task.overflowed ?? 0) + 1
+    if (working || stage.kind === "repair") task.workTokens = (task.workTokens ?? 0) + reply.tokens.input + (reply.tokens.cacheRead ?? 0)
     // How full the worker got. Only a work stage starts from the task's own prompt, so only it measures the slice.
     if (stage.kind === "work") {
       if (reply.context) task.context = { ...reply.context, ...(reply.overflowed ? { overflowed: true as const } : {}) }
@@ -516,7 +664,7 @@ export class TeamRunner {
         // A broken checker session does not discredit the worker's report; record an inconclusive check.
         task.checkerReport = { summary: "Checker session failed: " + reply.reason, findings: [], open_questions: [],
           lessons: [], skills_used: [], verdict: { result: "inconclusive", failures: [] } }
-        await store.score(this.workerKey(task), { check_inconclusive: 1 })
+        await this.judged(task, "inconclusive")
         const last = task.history.at(-1)
         if (last) { last.verdict = "inconclusive"; last.error = reply.reason }
         if (run.status === "running") task.status = "done"
@@ -536,7 +684,7 @@ export class TeamRunner {
     }
     if (!checking) {
       if (!parsed.ok) {
-        if (stage.kind === "work" && !task.repaired) {
+        if (working && !task.repaired) {
           task.repaired = true
           await store.score(key, usage)
           if (await this.start(run, task, "repair", { error: parsed.error, sessionId: stage.sessionId })) watch(task)
@@ -550,10 +698,12 @@ export class TeamRunner {
         return
       }
       task.report = parsed.report
-      await store.score(key, { reported: 1, ...usage })
+      await store.score(key, { ...(stage.kind === "fix" ? {} : { reported: 1 }), ...usage })
       if (run.status !== "running") return
       await this.learn(run, task, task.specialist, parsed.report)
       await this.observe(run, task)
+      // Commands come first: there is nothing to confirm or check in work that does not run.
+      if (task.verify) { this.beginCommands(run, task, stage.sessionId); watch(task); return }
       if (await this.askConfirm(run, task, stage.sessionId)) { watch(task); return }
       await this.checkOrFinish(run, task, watch)
       return
@@ -568,7 +718,7 @@ export class TeamRunner {
       await store.score(key, { invalid: 1, ...usage })
       task.checkerReport = { summary: "Checker report invalid: " + parsed.error, findings: [], open_questions: [], lessons: [],
         skills_used: [], verdict: { result: "inconclusive", failures: [] } }
-      await store.score(this.workerKey(task), { check_inconclusive: 1 })
+      await this.judged(task, "inconclusive")
       const last = task.history.at(-1)
       if (last) last.verdict = "inconclusive"
       if (run.status === "running") task.status = "done"
@@ -580,17 +730,22 @@ export class TeamRunner {
     const verdict = parsed.report.verdict!
     const last = task.history.at(-1)
     if (last) last.verdict = verdict.result
-    await store.score(this.workerKey(task), verdict.result === "pass" ? { check_pass: 1 } :
-      verdict.result === "fail" ? { check_fail: 1 } : { check_inconclusive: 1 })
+    await this.judged(task, verdict.result)
     if (run.status !== "running") return
-    if (verdict.result === "fail" && task.attempt < task.check!.max_attempts) {
+    if (verdict.result === "fail" && task.attempt - (task.verifyFails ?? 0) < task.check!.max_attempts) {
       task.attempt++
       task.feedback = verdict.failures
+      delete task.feedbackFrom
       if (await this.start(run, task, "work")) watch(task)
       return
     }
     if (verdict.result === "fail") this.end(task, "failed", "checker rejected attempt " + task.attempt)
     else task.status = "done"
+  }
+
+  /** A verdict counts toward the record of the specialist that did the work; a milestone has no such specialist. */
+  private async judged(task: TaskState, result: "pass" | "fail" | "inconclusive") {
+    if (!task.accept) await this.deps.store.score(this.workerKey(task), { [("check_" + result) as "check_pass"]: 1 })
   }
 
   private async checkOrFinish(run: RunState, task: TaskState, watch: (task: TaskState) => void) {
@@ -730,7 +885,7 @@ export class TeamRunner {
     // limit failed 16 slices of one run, which counted as problems on both sides of a trial; under the regression rule
     // an outage like that could also retire an adopted note.
     if (sessionsOnly(task)) return
-    const problem = task.status !== "done" || task.repaired || (task.mismatched ?? 0) > 0 || (task.overflowed ?? 0) > 0 ||
+    const problem = task.status !== "done" || task.repaired || (task.mismatched ?? 0) > 0 || (task.overflowed ?? 0) > 0 || (task.verifyFails ?? 0) > 0 ||
       task.history.some(h => h.verdict === "fail" || h.invalid)
     const changed = await this.deps.store.trialOutcome({ specialist: task.specialist, notes: task.notes, problem,
       tokens: task.workTokens ?? 0, ...(task.units !== undefined ? { units: task.units } : {}), tasks: this.deps.config.learning.trialTasks, max: this.deps.config.learning.trialMax })

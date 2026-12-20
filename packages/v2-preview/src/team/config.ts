@@ -24,7 +24,10 @@ export const specialistSchema = z.object({
   deny: z.array(actionName).max(16).default([]),
   instructions: z.string().trim().min(1).max(2000),
   when: z.string().trim().min(1).max(280),
+  /** May change project files. Needs `development`; one such worker runs at a time in a project. */
+  writes: z.literal(true).optional(),
 }).strict().refine(s => !(s.tier && s.model), { message: "tier and model are exclusive" })
+  .refine(s => !(s.writes && s.kind === "checker"), { message: "a checker cannot have writes" })
 export type Specialist = z.output<typeof specialistSchema>
 
 export const teamConfigSchema = z.object({
@@ -61,7 +64,26 @@ export const teamConfigSchema = z.object({
     mode: z.enum(["off", "measured"]).default("off"),
     target: z.number().min(0.1).max(0.6).default(0.33),
   }).strict().default({ mode: "off", target: 0.33 }),
+  /**
+   * Building software over many runs. Off unless present. Adds workers that change files, commands the plugin runs itself
+   * to decide whether work passed, and a project plan of milestones that outlives the session.
+   */
+  development: z.object({
+    /** Checker that accepts milestones; the first checker in the roster when absent. */
+    checker: specialistIdSchema.optional(),
+    verifyTimeoutMs: z.number().int().min(1_000).max(3_600_000).default(600_000),
+    /** Attempts a task gets to make its commands pass. */
+    verifyAttempts: z.number().int().min(1).max(6).default(3),
+  }).strict().optional(),
 }).strict().superRefine((config, issues) => {
+  const writer = config.specialists.find(s => s.writes)
+  if (writer && !config.development) issues.addIssue({ code: "custom", message: "development is required by " + writer.id + ", which has writes" })
+  if (!config.development) return
+  const { checker } = config.development
+  if (!config.specialists.some(s => s.kind === "checker" && (!checker || s.id === checker))) {
+    issues.addIssue({ code: "custom", message: checker ? "development.checker must name a checker specialist"
+      : "development needs a checker specialist, which decides whether a milestone is done" })
+  }
   for (const specialist of config.specialists) {
     if (specialist.tier && !config.models[specialist.tier]) {
       issues.addIssue({ code: "custom", message: `models.${specialist.tier} is required by ${specialist.id}` })
